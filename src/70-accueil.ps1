@@ -319,10 +319,16 @@ function Initialize-InfoPage {
     $InfoUI.AllSearchBtn.ToolTip = 'Lance en même temps la recherche Windows Update et la recherche constructeur'
     $InfoUI.AllSearchBtn.Add_Click({ Start-AllUpdateSearch })
     [Windows.Controls.DockPanel]::SetDock($InfoUI.AllSearchBtn, 'Right'); [void]$ad.Children.Add($InfoUI.AllSearchBtn)
+    # « Tout installer » : Windows Update puis constructeur, à la suite (chaque carte garde son propre bouton d'installation)
+    $InfoUI.AllInstBtn = New-Button 'Tout installer' 'ActionBtn'; $InfoUI.AllInstBtn.IsEnabled = $false
+    $InfoUI.AllInstBtn.Margin = New-Thickness 12 0 0 0; $InfoUI.AllInstBtn.VerticalAlignment = 'Center'
+    $InfoUI.AllInstBtn.ToolTip = 'Installe toutes les mises à jour trouvées : Windows Update d''abord, puis constructeur'
+    $InfoUI.AllInstBtn.Add_Click({ Start-AllUpdateInstall })
+    [Windows.Controls.DockPanel]::SetDock($InfoUI.AllInstBtn, 'Right'); [void]$ad.Children.Add($InfoUI.AllInstBtn)
     $ai = New-Text ([string][char]0xE895); $ai.Style = $Window.FindResource('CardIcon'); [void]$ad.Children.Add($ai)
     $at = [Windows.Controls.StackPanel]::new(); $at.VerticalAlignment = 'Center'
     $t1 = New-Text 'Toutes les mises à jour'; $t1.FontSize = 14; $t1.FontWeight = [Windows.FontWeights]::SemiBold; [void]$at.Children.Add($t1)
-    $t2 = New-Text 'Windows Update et constructeur en une seule recherche' 'Muted'; $t2.TextWrapping = 'Wrap'; [void]$at.Children.Add($t2)
+    $t2 = New-Text 'Windows Update et constructeur : une seule recherche, une seule installation' 'Muted'; $t2.TextWrapping = 'Wrap'; [void]$at.Children.Add($t2)
     [void]$ad.Children.Add($at); [void]$Ui.InfoRight.Children.Add($ab)
 
     $c = New-Card 'Mises à jour Windows' '' ([string][char]0xE895)
@@ -340,8 +346,7 @@ function Initialize-InfoPage {
         if (-not (Confirm-List $msg @($selU | ForEach-Object { $_.Title }) 'Un redémarrage du poste peut être nécessaire à la fin.' 'Installer' 'ActionBtn')) {
             return
         }
-        $Sync.WuSel = @($selU | Where-Object { $_.Id } | ForEach-Object { $_.Id })
-        [void](Start-Worker @('WuInstall'))
+        [void](Request-Run @{ Kind = 'Worker'; Ids = @('WuInstall'); WuSel = @($selU | Where-Object { $_.Id } | ForEach-Object { $_.Id }); Label = 'Mises à jour Windows' })
     })
     $InfoUI.WuSearchBtn = New-Button 'Rechercher' 'PrimaryBtn'
     $InfoUI.WuSearchBtn.Add_Click({ Start-WuOnlineSearch })
@@ -381,7 +386,7 @@ function Initialize-InfoPage {
         if (-not (Confirm-List $msg $names 'Un redémarrage du poste peut être nécessaire à la fin. BIOS et firmware : sur un portable, brancher le secteur avant l''installation.' 'Installer' 'ActionBtn')) {
             return
         }
-        Start-OemInstall $ids
+        [void](Request-Run @{ Kind = 'Oem'; Ids = @($ids); Label = 'Mises à jour constructeur' })
     })
     [void]$bar.Children.Add($InfoUI.OemInstBtn)
     $InfoUI.OemToolBtn = New-Button 'Installer l''outil' 'PrimaryBtn'; $InfoUI.OemToolBtn.Visibility = 'Collapsed'
@@ -753,10 +758,26 @@ function Update-InfoMerged {
     if ($f['Windows'].Text -ne $w) { $f['Windows'].Text = $w }
     $d = "$($f['Dernier démarrage'].Text)" + $(if ($f['Allumé depuis'].Text) { '  ' + [char]0x00B7 + '  allumé depuis ' + $f['Allumé depuis'].Text } else { '' })
     if ($f['Démarré le'].Text -ne $d) { $f['Démarré le'].Text = $d; $f['Démarré le'].Foreground = $f['Allumé depuis'].Foreground }
-    $p = $env:COMPUTERNAME + $(if ("$($f['Domaine'].Text)".Trim()) { '  ' + [char]0x00B7 + '  domaine ' + $f['Domaine'].Text } else { '' })
+    $p = 'Poste ' + $env:COMPUTERNAME + $(if ("$($f['Domaine'].Text)".Trim()) { '  ' + [char]0x00B7 + '  Domaine : ' + $f['Domaine'].Text } else { '' })
     if ($f['Poste'].Text -ne $p) { $f['Poste'].Text = $p }
-    $fab = "$($f['Fabricant'].Text)"; $mo = "$($InfoUI.ModelRaw)"
+    $fab = Get-BrandShort "$($f['Fabricant'].Text)"; $mo = "$($InfoUI.ModelRaw)"
     if ($mo) { $m = $(if ($fab -and $fab -notmatch '^non renseign' -and $mo -notmatch ('^' + [regex]::Escape($fab))) { "$fab $mo" } else { $mo }); if ($f['Modèle'].Text -ne $m) { $f['Modèle'].Text = $m } }
+}
+# Nom court du fabricant pour la ligne Modèle : « ASUSTeK COMPUTER INC. » > ASUS, « Micro-Star International Co., Ltd. »
+# > MSI, « LENOVO » > Lenovo, « Hewlett-Packard » > HP... Inconnu : formes juridiques et mots génériques retirés
+$BrandShort = [ordered]@{
+    '(?i)^asus' = 'ASUS'; '(?i)micro-?star|^msi\b' = 'MSI'; '(?i)gigabyte' = 'Gigabyte'; '(?i)asrock' = 'ASRock'
+    '(?i)hewlett|^hp\b' = 'HP'; '(?i)^dell' = 'Dell'; '(?i)^lenovo' = 'Lenovo'; '(?i)^acer' = 'Acer'; '(?i)^microsoft' = 'Microsoft'
+    '(?i)fujitsu' = 'Fujitsu'; '(?i)dynabook' = 'Dynabook'; '(?i)toshiba' = 'Toshiba'; '(?i)samsung' = 'Samsung'
+    '(?i)supermicro|super micro' = 'Supermicro'; '(?i)biostar' = 'Biostar'; '(?i)^intel' = 'Intel'; '(?i)medion' = 'Medion'
+    '(?i)panasonic' = 'Panasonic'; '(?i)getac' = 'Getac'; '(?i)huawei' = 'Huawei'; '(?i)^apple' = 'Apple'; '(?i)^nzxt' = 'NZXT'
+    '(?i)^xiaomi' = 'Xiaomi'; '(?i)^razer' = 'Razer'; '(?i)^framework' = 'Framework'; '(?i)^vmware' = 'VMware'; '(?i)^innotek|virtualbox' = 'VirtualBox'
+}
+function Get-BrandShort([string]$Name) {
+    $n = $Name.Trim(); if (-not $n -or $n -match '^non renseign') { return $n }
+    foreach ($k in $BrandShort.Keys) { if ($n -match $k) { return $BrandShort[$k] } }
+    $t = ($n -replace '(?i)[,.]?\s*\b(inc|corp|corporation|co|ltd|limited|gmbh|s\.?a\.?s?|computer|computers|technology|technologies|international|electronics)\b\.?', '').Trim(' ', ',', '.')
+    $(if ($t) { $t } else { $n })
 }
 function Update-Uptime {
     if (-not $InfoUI.F -or -not $BootTime -or $BootTime -eq [DateTime]::MinValue) { return }

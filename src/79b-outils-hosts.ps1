@@ -42,6 +42,15 @@ function Split-HostsContent([string]$Text) {
     @{ Own = (($own -join "`r`n").TrimEnd()); Block = @($blk) }
 }
 function Write-HostsFile([string]$Own, [string[]]$Block) {
+    # contenu actuel gardé à chaque modification (20 dernières versions), restaurable depuis les Paramètres
+    try {
+        if (Test-Path -LiteralPath $HostsFile) {
+            [void][IO.Directory]::CreateDirectory($HostsBakDir)
+            Copy-Item -LiteralPath $HostsFile -Destination (Join-Path $HostsBakDir ('hosts_{0:yyyyMMdd-HHmmss-fff}.txt' -f (Get-Date))) -Force -ErrorAction Stop
+            Get-ChildItem -LiteralPath $HostsBakDir -Filter 'hosts_*.txt' -File | Sort-Object Name -Descending | Select-Object -Skip 20 | Remove-Item -Force -ErrorAction SilentlyContinue
+        }
+    } catch { Write-Ignored 'Sauvegarde datée du fichier hosts' $_ }
+    Update-HostsBackupButton
     if (-not (Test-Path -LiteralPath $HostsBackup)) { try { [void][IO.Directory]::CreateDirectory((Split-Path $HostsBackup)); Copy-Item -LiteralPath $HostsFile -Destination $HostsBackup -Force } catch { Write-Ignored 'Sauvegarde du fichier hosts' $_ } }
     $fi = [IO.FileInfo]::new($HostsFile); if ($fi.Exists -and $fi.IsReadOnly) { $fi.IsReadOnly = $false }
     $txt = $Own.TrimEnd() + "`r`n" + $(if ($Block -and $Block.Count) { "`r`n" + ($Block -join "`r`n").TrimEnd() + "`r`n" } else { '' })
@@ -104,32 +113,6 @@ function Save-HostsOwn([string]$Own, $Block, [string]$What) {
     }
     Update-HostsCard
 }
-# DNS AdGuard (94.140.14.14 : blocage des pubs et traqueurs côté serveur) réglé sur toutes les cartes réseau actives ; ancien
-# blocage par liste encore présent dans le fichier hosts retiré au passage
-function Switch-HostsToAdGuard {
-    if ($BgJobs.ContainsKey('Dns')) { Show-Info 'Un changement de DNS est déjà en cours.'; return }
-    $dom = try { [bool](Get-CimInstance Win32_ComputerSystem -Property PartOfDomain -ErrorAction Stop).PartOfDomain } catch { $false }
-    if ($dom) { Show-Info 'Poste joint à un domaine : ses serveurs DNS doivent rester ceux du domaine (DNS AdGuard refusé).' 'Warn'; return }
-    $p = Read-HostsPart; if (-not $p) { return }; $old = $p.Block.Count -gt 0
-    $msg = "Régler le DNS AdGuard ?`n`nLes serveurs DNS de toutes les cartes réseau actives passent sur AdGuard (94.140.14.14), qui bloque les pubs, traqueurs et sites malveillants connus pour tout le PC. Retour possible dans Sécurité > Réseau > Serveurs DNS (Automatique)." +
-        $(if ($old) { "`n`nL'ancien blocage par liste est aussi retiré du fichier hosts (vos entrées personnelles sont gardées) : coupure réseau possible une dernière fois (environ 5 minutes), le service Client DNS de Windows relit le fichier." } else { '' }) +
-        "`n`nUn navigateur réglé sur son propre DNS sécurisé (DoH) contourne AdGuard : le laisser sur « Automatique » ou le désactiver."
-    if (-not (Confirm-Action $msg)) { return }
-    if ($old) {
-        try { Write-HostsFile $p.Own @(); Write-UiLog 'Fichier hosts : ancien blocage des pubs et traqueurs retiré (passage au DNS AdGuard).' 'OK' }
-        catch { Write-UiLog "Fichier hosts : $($_.Exception.Message)" 'ERROR'; Show-Info "Écriture du fichier hosts impossible.`n`n$($_.Exception.Message)" 'Error'; Update-HostsCard; return }
-    }
-    # DNS : ligne du réglage « Serveurs DNS » utilisée si elle existe (état « en cours », relecture à la fin), sinon application directe
-    try {
-        if (-not $Lazy.Done) { New-DeferredPage }
-        $row = @($TweakRows | Where-Object { $_.Tweak -and $_.Tweak.Id -eq 'DnsProvider' })[0]
-        if ($row) { Invoke-TweakChange $row 'AdGuard' } else { Set-DnsProvider 'AdGuard' }
-        Write-UiLog 'DNS : passage sur AdGuard lancé (toutes les cartes réseau actives).' 'APP'
-        Add-SessionEvent 'Outils' 'Blocage des pubs' 'DNS AdGuard' 'ok'
-        Show-Toast 'DNS AdGuard en cours d''application'
-    } catch { Write-UiLog "DNS AdGuard : $($_.Exception.Message)" 'ERROR'; Show-Info "Réglage du DNS AdGuard impossible.`n`n$($_.Exception.Message)" 'Error' }
-    Update-HostsCard
-}
 function Update-HostsCard {
     $b = $ToolsUI.HostsBody; $b.Children.Clear()
     $p = try { Split-HostsContent (Read-HostsFile) } catch {
@@ -141,23 +124,10 @@ function Update-HostsCard {
     }
     $nb = 0; foreach ($x in $p.Block) { if ($x.StartsWith('0.0.0.0 ') -or $x.StartsWith("0.0.0.0`t")) { $nb += @($x.Trim() -split '\s+').Count - 1 } }
     # blocage des pubs et traqueurs : par le DNS AdGuard (Sécurité > Réseau > Serveurs DNS), plus par le fichier hosts
-    # « actif » seulement s'il est constaté : chaque carte reliée à Internet réglée sur AdGuard ET un domaine publicitaire
-    # (doubleclick.net) résolu en 0.0.0.0 par le DNS (fichier hosts ignoré). Avant : réglage lu sur une seule carte, affiché
-    # actif sans vérifier que Windows passait vraiment par AdGuard. Vérification en arrière-plan (Test-AdGuardBlock)
-    $dns = try { Get-DnsProvider } catch { '' }
-    $ck = $HostsUI.AdgCheck
-    if ($dns -ne 'AdGuard' -and -not ($ck -and $ck.Cards.Count -and -not $ck.Other.Count)) { $txt = 'inactif (DNS AdGuard non réglé)'; $br = '' }
-    elseif (-not $ck -or $BgJobs.ContainsKey('AdgCheck')) { $txt = 'DNS AdGuard réglé  ·  vérification en cours...'; $br = 'MutedBrush' }
-    elseif ($ck.Other.Count) { $txt = 'partiel : carte(s) hors AdGuard (' + ($ck.Other -join ', ') + ')'; $br = 'WarnFgBrush' }
-    elseif ($ck.Blocked -eq $true) { $txt = 'actif : DNS AdGuard (vérifié, pubs bloquées)'; $br = 'OkFgBrush' }
-    elseif ($ck.Blocked -eq $false) { $txt = 'DNS AdGuard réglé mais blocage non constaté (domaine de test non bloqué : cache DNS, VPN ou DNS forcé ?)'; $br = 'WarnFgBrush' }
-    else { $txt = 'DNS AdGuard réglé, blocage non vérifiable (' + "$($ck.Error)" + ')'; $br = 'WarnFgBrush' }
-    [void](Add-KV $b 'Blocage pubs et traqueurs' $txt $br)
-    if (-not $ck -or ([DateTime]::Now - $ck.Time).TotalSeconds -gt 60) { Start-AdGuardCheck }
     if ($nb) {
         # ancien blocage par liste (versions précédentes) : relu à chaque démarrage par le service Client DNS (mesuré sur un poste :
         # 140 s de processeur, session inutilisable et sans réseau ~3 min)
-        $w = New-Text ('Ancien blocage par liste encore présent dans le fichier ({0:N0} domaines) : à chaque démarrage, le service Client DNS de Windows doit le relire en entier, le PC rame et reste sans réseau plusieurs minutes. À retirer : le DNS AdGuard bloque les pubs et traqueurs sans ce coût.' -f $nb)
+        $w = New-Text ('Ancien blocage par liste encore présent dans le fichier ({0:N0} domaines) : à chaque démarrage, le service Client DNS de Windows doit le relire en entier, le PC rame et reste sans réseau plusieurs minutes. À retirer : Restaurer l''original (le DNS AdGuard de Sécurité > Serveurs DNS bloque les pubs sans ce coût).' -f $nb)
         $w.TextWrapping = 'Wrap'; $w.Margin = New-Thickness 46 6 18 6; $w.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'WarnFgBrush'); [void]$b.Children.Add($w)
     }
     try { $fi = [IO.FileInfo]::new($HostsFile); [void](Add-KV $b 'Fichier hosts' ('{0}  ·  modifié le {1:dd/MM/yyyy HH:mm}' -f (Format-SizeUi $fi.Length), $fi.LastWriteTime)) } catch { Write-Ignored 'Date du fichier hosts' $_ }
@@ -172,11 +142,9 @@ function Update-HostsCard {
     }
     if ($ents.Count -gt 12) { $t = New-Text ('+ {0} autres entrées (Modifier le texte)' -f ($ents.Count - 12)) 'Muted'; $t.Margin = New-Thickness 46 2 10 0; [void]$b.Children.Add($t) }
     $btns = @()
-    if ($nb) { $btns += New-ToolButton 'Retirer l''ancien blocage et passer au DNS AdGuard' $null { Switch-HostsToAdGuard } 'PrimaryBtn'; $btns += New-ToolButton 'Retirer l''ancien blocage' $null { Remove-HostsLegacyBlock } }
-    elseif ($dns -ne 'AdGuard') { $btns += New-ToolButton 'Régler le DNS AdGuard' $null { Switch-HostsToAdGuard } 'PrimaryBtn' }
     $btns += New-ToolButton 'Ajouter une entrée' $null { Add-HostsEntry }
     $btns += New-ToolButton 'Modifier le texte' $null { Edit-HostsFile }
-    if (Test-Path -LiteralPath $HostsBackup) { $btns += New-ToolButton 'Restaurer l''original' $null { Restore-HostsFile } }
+    $btns += New-ToolButton 'Restaurer l''original' $null { Restore-HostsFile }
     [void]$b.Children.Add((New-ToolBar $btns))
 }
 function Add-HostsEntry {
@@ -211,13 +179,6 @@ function Remove-HostsLegacyTask {
     foreach ($x in 'hosts-maj.ps1', 'hosts-maj.log') { try { $fp = Join-Path $env:ProgramData "Oliv_Maintenance\Outils\$x"; if (Test-Path -LiteralPath $fp) { Remove-Item -LiteralPath $fp -Force } } catch { Write-Ignored 'Ancien script de mise à jour du fichier hosts' $_ } }
 }
 [void]$Window.Dispatcher.BeginInvoke([Action]{ Remove-HostsLegacyTask }, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
-function Remove-HostsLegacyBlock {
-    if (-not (Confirm-Action "Retirer l'ancien blocage des pubs et traqueurs du fichier hosts ?`n`nVos entrées personnelles sont gardées.`n`nCoupure réseau possible une dernière fois (environ 5 minutes) : le service Client DNS de Windows doit relire le fichier.")) { return }
-    $p = Read-HostsPart; if (-not $p) { return }
-    try { Write-HostsFile $p.Own @(); Write-UiLog 'Fichier hosts : ancien blocage des pubs et traqueurs retiré.' 'OK'; Show-Toast 'Ancien blocage retiré du fichier hosts' }
-    catch { Write-UiLog "Fichier hosts : $($_.Exception.Message)" 'ERROR'; Show-Info "Écriture du fichier hosts impossible.`n`n$($_.Exception.Message)" 'Error' }
-    Update-HostsCard
-}
 function Edit-HostsFile {
     $p = Read-HostsPart; if (-not $p) { return }
     $v = Read-ToolInput "Fichier hosts : mes entrées (texte)`n`nUne entrée par ligne : adresse IP, espace, nom (ex. 192.168.1.20 nas.maison ; 0.0.0.0 site-a-bloquer.com). Lignes commençant par # = commentaires. La liste de blocage, si elle est active, est conservée à part. Récapitulatif des changements avant enregistrement." @(@{ V = $p.Own; M = $true; H = 380 }) 'Suivant' 860
@@ -225,46 +186,59 @@ function Edit-HostsFile {
     $new = "$($v[0])"
     if (Confirm-HostsChange $p.Own $new 'Enregistrer ces changements ?') { Save-HostsOwn $new $p.Block 'édition du texte' }
 }
+# fichier hosts livré par Microsoft avec Windows (texte d'exemple, aucune entrée active : localhost est résolu par le DNS)
+$HostsMicrosoft = @(
+    '# Copyright (c) 1993-2009 Microsoft Corp.', '#', '# This is a sample HOSTS file used by Microsoft TCP/IP for Windows.', '#',
+    '# This file contains the mappings of IP addresses to host names. Each', '# entry should be kept on an individual line. The IP address should',
+    '# be placed in the first column followed by the corresponding host name.', '# The IP address and the host name should be separated by at least one',
+    '# space.', '#', '# Additionally, comments (such as these) may be inserted on individual', '# lines or following the machine name denoted by a ''#'' symbol.',
+    '#', '# For example:', '#', '#      102.54.94.97     rhino.acme.com          # source server', '#       38.25.63.10     x.acme.com              # x client host',
+    '', '# localhost name resolution is handled within DNS itself.', "#`t127.0.0.1       localhost", "#`t::1             localhost") -join "`r`n"
+# Restaurer l'original : fichier d'origine de Microsoft (et non plus la copie prise avant la 1re modification par
+# l'application) ; contenu actuel sauvegardé avant (Paramètres > Sauvegarde et réinitialisation > Fichier hosts)
 function Restore-HostsFile {
-    if (-not (Confirm-Action "Remettre le fichier hosts d'origine (sauvegardé avant la 1re modification par l'application) ?`n`nVos entrées et le blocage ajoutés depuis sont retirés.")) { return }
+    if (-not (Confirm-Action "Remettre le fichier hosts d'origine de Microsoft ?`n`nToutes les entrées sont retirées (sites bloqués, noms locaux, ancien blocage). Le contenu actuel est sauvegardé et restaurable depuis Paramètres > Sauvegarde et réinitialisation.")) { return }
     try {
-        $fi = [IO.FileInfo]::new($HostsFile); if ($fi.Exists -and $fi.IsReadOnly) { $fi.IsReadOnly = $false }
-        Copy-Item -LiteralPath $HostsBackup -Destination $HostsFile -Force; try { Start-Process -FilePath (Join-Path $env:windir 'System32\ipconfig.exe') -ArgumentList '/flushdns' -WindowStyle Hidden } catch { Write-Ignored 'Vidage du cache DNS' $_ }
-        Write-UiLog 'Fichier hosts d''origine restauré.' 'OK'
-    } catch { Show-Info "Restauration impossible.`n`n$($_.Exception.Message)" 'Error' }
+        Write-HostsFile $HostsMicrosoft @()
+        try { Start-Process -FilePath (Join-Path $env:windir 'System32\ipconfig.exe') -ArgumentList '/flushdns' -WindowStyle Hidden } catch { Write-Ignored 'Vidage du cache DNS' $_ }
+        Write-UiLog 'Fichier hosts d''origine de Microsoft restauré (contenu précédent sauvegardé).' 'OK'; Add-SessionEvent 'Réglages' 'Fichier hosts' 'original de Microsoft restauré' 'ok'
+        Show-Toast 'Fichier hosts d''origine restauré'
+    } catch { Write-UiLog "Restauration du fichier hosts : $($_.Exception.Message)" 'ERROR'; Show-Info "Restauration impossible.`n`n$($_.Exception.Message)" 'Error' }
     Update-HostsCard
 }
 
 
-# ---------- Vérification réelle du blocage AdGuard (arrière-plan) : cartes reliées à Internet (passerelle) et leurs DNS IPv4,
-# puis résolution de doubleclick.net par le DNS seul (-NoHostsFile : un 0.0.0.0 du fichier hosts ne compte pas).
-# AdGuard DNS répond 0.0.0.0 pour un domaine bloqué
-$HostsUI = @{ AdgCheck = $null }
-$AdgCheckScript = @'
-$r = @{ Cards = @(); Other = @(); Blocked = $null; Error = ''; Time = [DateTime]::Now }
-$adg = @('94.140.14.14', '94.140.15.15')
-try {
-    foreach ($c in @(Get-NetIPConfiguration -ErrorAction Stop | Where-Object { $_.IPv4DefaultGateway })) {
-        $sv = @((Get-DnsClientServerAddress -InterfaceIndex $c.InterfaceIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue).ServerAddresses | Where-Object { $_ })
-        $r.Cards += $c.InterfaceAlias
-        if (-not $sv.Count -or @($sv | Where-Object { $_ -notin $adg }).Count) { $r.Other += $c.InterfaceAlias }
+# Restauration d'une version sauvegardée du fichier hosts (Paramètres > Sauvegarde et réinitialisation) : 20 dernières
+# versions, prises avant chaque modification ; la version actuelle est elle-même sauvegardée avant d'être remplacée
+function Show-HostsBackupMenu($Btn) {
+    $cm = [Windows.Controls.ContextMenu]::new(); $cm.PlacementTarget = $Btn; $cm.Placement = 'Bottom'
+    $fs = @(Get-HostsBackupFile)
+    if (-not $fs.Count) { Update-HostsBackupButton; return }
+    foreach ($f in $fs) {
+        $mi = [Windows.Controls.MenuItem]::new()
+        $mi.Header = 'Version du {0:dd/MM/yyyy à HH:mm:ss}  ·  {1}' -f $f.LastWriteTime, (Format-SizeUi $f.Length); $mi.Tag = $f.FullName
+        $mi.Add_Click({ param($s, $e) Restore-HostsBackup $s.Tag })
+        [void]$cm.Items.Add($mi)
     }
-} catch { $r.Error = $_.Exception.Message }
-try {
-    Clear-DnsClientCache -ErrorAction SilentlyContinue
-    $ips = @(Resolve-DnsName -Name 'doubleclick.net' -Type A -DnsOnly -NoHostsFile -QuickTimeout -ErrorAction Stop | Where-Object { "$($_.Type)" -eq 'A' } | ForEach-Object { "$($_.IPAddress)" })
-    $r.Blocked = $ips.Count -gt 0 -and -not @($ips | Where-Object { $_ -ne '0.0.0.0' }).Count
-} catch { if (-not $r.Error) { $r.Error = $_.Exception.Message } }
-$Sync.AdgCheck = $r
-'@
-function Start-AdGuardCheck {
-    if ($BgJobs.ContainsKey('AdgCheck')) { return }
-    $Sync.AdgCheck = $null
-    $BgJobDone['AdgCheck'] = {
-        $r = $Sync.AdgCheck
-        $HostsUI.AdgCheck = $(if ($r) { $r } else { @{ Cards = @(); Other = @(); Blocked = $null; Error = 'vérification interrompue'; Time = [DateTime]::Now } })
-        if ($HostsUI.AdgCheck.Error) { Write-FileLog "Vérification du blocage AdGuard : $($HostsUI.AdgCheck.Error)" 'WARN' }
-        try { if ($ToolsUI.Built -and $ToolsUI.HostsBody) { Update-HostsCard } } catch { Write-Ignored 'Carte du fichier hosts' $_ }
-    }
-    Start-BgJob 'AdgCheck' $AdgCheckScript
+    $cm.IsOpen = $true
+}
+function Restore-HostsBackup([string]$File) {
+    $fi = [IO.FileInfo]::new($File)
+    if (-not (Confirm-Action ("Remettre le fichier hosts dans sa version du {0:dd/MM/yyyy à HH:mm:ss} ?`n`nLe contenu actuel est sauvegardé avant." -f $fi.LastWriteTime))) { return }
+    try {
+        Write-HostsFile ([IO.File]::ReadAllText($File, [Text.Encoding]::Default)) @()
+        try { Start-Process -FilePath (Join-Path $env:windir 'System32\ipconfig.exe') -ArgumentList '/flushdns' -WindowStyle Hidden } catch { Write-Ignored 'Vidage du cache DNS' $_ }
+        Write-UiLog ('Fichier hosts restauré (version du {0:dd/MM/yyyy HH:mm:ss}).' -f $fi.LastWriteTime) 'OK'; Add-SessionEvent 'Réglages' 'Fichier hosts' 'version sauvegardée restaurée' 'ok'
+        Show-Toast 'Fichier hosts restauré'
+    } catch { Write-UiLog "Restauration du fichier hosts : $($_.Exception.Message)" 'ERROR'; Show-Info "Restauration impossible.`n`n$($_.Exception.Message)" 'Error' }
+    try { if ($ToolsUI.Built -and $ToolsUI.HostsBody) { Update-HostsCard } } catch { Write-Ignored 'Carte du fichier hosts' $_ }
+}
+# bouton « Fichier hosts... » des Paramètres : grisé tant qu'aucune version n'est sauvegardée (rien à restaurer)
+function Get-HostsBackupFile { @(Get-ChildItem -LiteralPath $HostsBakDir -Filter 'hosts_*.txt' -File -ErrorAction SilentlyContinue | Sort-Object Name -Descending) }
+function Update-HostsBackupButton {
+    $b = $SetUI.HostsBakBtn; if (-not $b) { return }
+    $n = @(Get-HostsBackupFile).Count
+    $b.IsEnabled = $n -gt 0
+    $b.ToolTip = $(if ($n) { 'Remettre le fichier hosts dans une version sauvegardée ({0} {1})' -f $n, (Get-Plural $n 'version' 'versions') } else { 'Aucune version sauvegardée : le fichier hosts n''a pas encore été modifié par l''application' })
+    [Windows.Controls.ToolTipService]::SetShowOnDisabled($b, $true)
 }

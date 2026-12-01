@@ -150,6 +150,12 @@ $GpRows = [Collections.ArrayList]::new()
 function Complete-TweakChange($R, $Want, $Now) {
     $tw = $R.Tweak
     $R.Current = $Now
+    # réglages de l'Explorateur et du menu Démarrer pris en compte tout de suite : notification de changement diffusée
+    # (barre des tâches, menu Démarrer, recherche) puis fenêtres de l'Explorateur rafraîchies, comme le fait Paramètres
+    if ($R.Effect -in 'I', 'E') {
+        foreach ($sec in 'TraySettings', 'ImmersiveColorSet', 'Policy') { try { [void][_OlivM.Shell]::NotifySettingChange($sec) } catch { Write-Ignored 'Notification du changement de réglage' $_ } }
+        try { [_OlivM.Shell]::NotifyShellRefresh() } catch { Write-Ignored 'Rafraîchissement de l''Explorateur' $_ }
+    }
     Set-RowDisplay $R $Now
     if ("$Now" -ne "$Want") {
         Write-UiLog ('{0} : écrit mais relu « {1} » (stratégie de groupe prioritaire ?)' -f $tw.Label, (Format-TweakValue $tw $Now)) 'WARN'
@@ -226,16 +232,19 @@ function Update-Footer {
     $sel = (-not $run) -and [int]$Sync.SelCount -gt 0 -and $Sync.CurPage -notin 'Info', 'Settings'
     $keep = (-not $run) -and [bool]$Sync.FooterKeep
     $set = { param($el, [bool]$on) $v = $(if ($on) { 'Visible' } else { 'Collapsed' }); if ("$($el.Visibility)" -ne $v) { $el.Visibility = $v } }
-    & $set $Ui.Footer ($run -or $sel -or $keep)
-    & $set $Ui.RunBtn $sel
+    # onglets de réglages : pied de page toujours là pour « Appliquer les recommandations », même sans sélection
+    $rec = $Sync.CurPage -in 'Perf', 'Perso', 'Secu'
+    & $set $Ui.Footer ($run -or $sel -or $keep -or $rec)
+    & $set $Ui.RunBtn ($sel -or ($rec -and -not $run))
+    if ($Ui.RecBtn) { & $set $Ui.RecBtn $rec }
     & $set $Ui.StopBtn $run
     & $set $Ui.AutoReboot ($run -and [bool]$Sync.RebootPossible)
     & $set $Ui.FooterStatus ($run -or $keep)
     & $set $Ui.FooterClose $keep
-    $m = New-Thickness $(if ($sel) { 0 } else { 14 }) 10 8 10
+    $m = New-Thickness $(if ($sel -or $rec) { 0 } else { 14 }) 10 8 10
     if ("$($Ui.StopBtn.Margin)" -ne "$m") { $Ui.StopBtn.Margin = $m }
     # sans bouton à gauche : même marge que le contenu des pages
-    $sm = New-Thickness $(if ($sel -or $run) { 10 } else { 20 }) 12 16 12
+    $sm = New-Thickness $(if ($sel -or $run -or $rec) { 10 } else { 20 }) 12 16 12
     if ("$($Ui.FooterStatus.Margin)" -ne "$sm") { $Ui.FooterStatus.Margin = $sm }
     # pendant une tâche : barre cliquable (ouvre la fenêtre Logiciels ou l'onglet Journal, voir 87-logiciels.ps1)
     $soft = $run -and $Sync.Selected -contains 'SoftUpgrade'
@@ -260,7 +269,8 @@ function Update-ApplyButton {
         $lbl = $(if ($Resp.Short) { $verb } else { "$verb la sélection" })
         $Ui.RunBtn.Content = $(if ($n) { "$lbl ($n)" } else { $lbl })
     }
-    $Ui.RunBtn.IsEnabled  = ($n -gt 0) -and -not $Sync.Running
+    # pendant une tâche : réglages appliqués tout de suite, nettoyage et désinstallation mis en file d'attente
+    $Ui.RunBtn.IsEnabled  = $n -gt 0
     $Ui.RunBtn.ToolTip = $(if ($Sync.Running) { 'Une exécution est déjà en cours' } elseif (-not $n) { 'Aucun élément sélectionné' } else { $null })
     $Sync.SelCount = $n
     try { Update-TabBadge } catch { Write-Ignored 'Compteurs des onglets' $_ }
@@ -385,7 +395,7 @@ function Add-TweakCardCore([string]$Page, $LeftPanel, $RightPanel, [string[]]$Ri
             # précision entre parenthèses du libellé (« LLMNR (résolution de noms locale) ») : dans l'aide « ? », libellé court
             $lbl = "$($tw.Label)"; $pre = ''
             if ($lbl -match '^(.+?)\s*\(([^()]+)\)$') { $lbl = $Matches[1]; $pre = $Matches[2].Substring(0, 1).ToUpper() + $Matches[2].Substring(1) + '.' + "`n`n" }
-            $r = New-SettingRow $lbl $desc ("{0}{1}`n`n{2}" -f $pre, $tw.Desc, $tw.Tip) $tw.Effect
+            $r = New-SettingRow $lbl $desc ("{0}{1}`n`n{2}" -f $pre, $tw.Desc, $tw.Tip) $tw.Effect $TweakRec["$($tw.Id)"]
             $r.Tweak = $tw; $r.Enabled = $true
             try { $r.Orig = Get-TweakValue $tw } catch { $r.Orig = $null }
             $r.Current = $r.Orig; $r.Staged = $null
@@ -799,8 +809,69 @@ $DnsJobDone = {
     # Accueil : carte Réseau relue tout de suite (serveurs DNS affichés par carte)
     try { Update-InfoFast -Force } catch { Write-Ignored 'Accueil (réseau)' $_ }
     # Outils : carte du fichier hosts (état du blocage par le DNS AdGuard)
-    try { $HostsUI.AdgCheck = $null; if ($ToolsUI.Built -and $ToolsUI.HostsBody) { Update-HostsCard } } catch { Write-Ignored 'Carte du fichier hosts' $_ }
+    try { if ($ToolsUI.Built -and $ToolsUI.HostsBody) { Update-HostsCard } } catch { Write-Ignored 'Carte du fichier hosts' $_ }
     # ligne du réglage : valeur relue et état final
     # $row et non $R : PowerShell ne distingue pas la casse, $R écrasait le résultat $r (échec traité comme une réussite)
     if ($DnsUI.Row) { $row = $DnsUI.Row; $DnsUI.Row = $null; $now = try { Get-DnsProvider } catch { $null }; if ($r -and -not $r.Error) { Complete-TweakChange $row $key $now } else { $row.Current = $now; Set-RowDisplay $row $now; Set-Badge $row 'error' }; Update-PendingBar }
+}
+
+# ---------- « Appliquer les recommandations » : sélection d'un coup des réglages selon leur pastille ($TweakRec), valeur
+# conseillée de $TweakRecValue, sur les onglets Système, Personnalisation et Sécurité (pages construites). Rien n'est
+# écrit : les lignes passent en « à appliquer » et la confirmation habituelle d'« Appliquer la sélection » liste tout
+function Show-RecMenu($Btn) {
+    if (-not $Lazy.Done) { New-DeferredPage }
+    $cm = [Windows.Controls.ContextMenu]::new(); $cm.PlacementTarget = $Btn; $cm.Placement = 'Top'
+    foreach ($o in @(@('Recommandé (pastilles vertes)', @('V')), @('Recommandé et selon l''usage (vertes et orange)', @('V', 'O')), @('Tout, besoins précis compris (vertes, orange et rouges)', @('V', 'O', 'R')))) {
+        $n = @(Get-RecTarget $o[1]).Count; $tot = @(Get-RecTarget $o[1] -All).Count
+        # 0 à changer = tous les réglages de ces pastilles sont déjà à la valeur conseillée sur ce poste (dit clairement)
+        $mi = [Windows.Controls.MenuItem]::new(); $mi.Tag = $o[1]; $mi.IsEnabled = $n -gt 0
+        $mi.Header = $(if ($n) { '{0}  ·  {1} à changer sur {2}' -f $o[0], $n, $tot } else { '{0}  ·  déjà appliqué ({1} sur {1})' -f $o[0], $tot })
+        $mi.Add_Click({ param($s, $e) Select-RecLevel @($s.Tag) })
+        [void]$cm.Items.Add($mi)
+    }
+    [void]$cm.Items.Add([Windows.Controls.Separator]::new())
+    $n = @(Get-StagedRow).Count + @(Get-CleanSelection).Count + @(Get-AppxChecked).Count
+    $mi = [Windows.Controls.MenuItem]::new(); $mi.Header = $(if ($n) { 'Annuler la sélection en attente  ·  {0} {1}' -f $n, (Get-Plural $n 'élément' 'éléments') } else { 'Annuler la sélection en attente' }); $mi.IsEnabled = $n -gt 0
+    $mi.Add_Click({ Clear-StagedSelection })
+    [void]$cm.Items.Add($mi)
+    $cm.IsOpen = $true
+}
+# lignes de réglage à changer pour ces niveaux : valeur conseillée connue et différente de la valeur actuelle
+function Get-RecTarget([string[]]$Levels, [switch]$All) {
+    foreach ($r in @($TweakRows)) {
+        if (-not $r.Tweak -or -not $r.Enabled) { continue }
+        $id = "$($r.Tweak.Id)"
+        if ($TweakRec[$id] -notin $Levels -or -not $TweakRecValue.ContainsKey($id)) { continue }
+        $v = $TweakRecValue[$id]
+        if ($r.Tweak.Kind -eq 'Choice') { if (-not @($r.Tweak.Options | Where-Object { "$($_.V)" -eq "$v" -and -not $_.H }).Count) { continue } }
+        if ($All -or "$v" -ne "$($r.Current)") { @{ Row = $r; V = $v } }
+    }
+}
+function Select-RecLevel([string[]]$Levels) {
+    $t = @(Get-RecTarget $Levels)
+    if (-not $t.Count) { Show-Toast 'Rien à changer : ces réglages sont déjà comme conseillé'; return }
+    foreach ($x in $t) { Set-RowDisplay $x.Row $x.V; Set-Staged $x.Row $x.V }
+    $lbl = $(if ($Levels -contains 'R') { 'tout' } elseif ($Levels -contains 'O') { 'vertes et orange' } else { 'vertes' })
+    Write-UiLog ('Recommandations ({0}) : {1} {2} en attente, à valider par « Appliquer la sélection ».' -f $lbl, $t.Count, (Get-Plural $t.Count 'réglage' 'réglages')) 'APP'
+    Show-Toast ('{0} {1} : valider par « Appliquer la sélection »' -f $t.Count, (Get-Plural $t.Count 'réglage sélectionné' 'réglages sélectionnés'))
+}
+$Ui.RecBtn.Add_Click({ param($s, $e) Show-RecMenu $s })
+# « Annuler la sélection en attente » : tout ce qui serait appliqué par « Appliquer la sélection » est retiré pour de bon
+# (réglages et applications au démarrage remis à leur valeur actuelle, cases du nettoyage et des applications décochées),
+# vérifié ensuite : le bouton du bas repasse à « Appliquer la sélection » grisé
+function Clear-StagedSelection {
+    $n = 0
+    foreach ($r in @(Get-StagedRow)) {
+        $r.Staged = $null; $n++
+        try { Set-RowDisplay $r $r.Current } catch { Write-Ignored 'Annulation de la sélection (affichage)' $_ }
+        Set-Badge $r $(if ($r.Pending) { 'pending' } elseif ($r.BadgeState) { $r.BadgeState } else { 'idle' })
+    }
+    foreach ($k in @(Get-CleanSelection)) { $CleanUI[$k].Check.IsChecked = $false; $n++ }
+    if ($GroupUI) { foreach ($g in @($GroupUI.Keys)) { try { Update-GroupState $g } catch { Write-Ignored 'Annulation de la sélection (nettoyage)' $_ } } }
+    foreach ($a in @(Get-AppxChecked)) { $a.Tag.Check.IsChecked = $false; $n++ }
+    try { Update-CleanSummary } catch { Write-Ignored 'Annulation de la sélection (résumé du nettoyage)' $_ }
+    Update-ApplyButton
+    $left = @(Get-StagedRow).Count + @(Get-CleanSelection).Count + @(Get-AppxChecked).Count
+    if ($left) { Write-UiLog "Annulation de la sélection : $left élément(s) encore sélectionné(s)." 'WARN'; Show-Toast 'Sélection incomplètement annulée (voir le Journal)' $false }
+    else { Write-UiLog ('Sélection annulée : {0} {1} retiré{2}, rien ne sera appliqué.' -f $n, (Get-Plural $n 'élément' 'éléments'), $(if ($n -gt 1) { 's' } else { '' })) 'APP'; Show-Toast 'Sélection annulée : rien ne sera appliqué' }
 }

@@ -27,6 +27,7 @@ function Show-Page([string]$Name) {
     $Sync.UiStep = "ouverture de l'onglet $Name"
     foreach ($p in $PageNames) { $Ui["Nav$p"].Tag = $(if ($p -eq $Name) { 'on' } else { '' }) }
     $Sync.CurPage = $Name
+    Update-Footer
     if ($Name -eq 'Settings') { $Ui.TabIndicator.Opacity = 0; Show-PageContent $Name; return }
     $Sync.LastPage = $Name
     $back = $Ui.TabIndicator.Opacity -eq 0; $Ui.TabIndicator.Opacity = 1

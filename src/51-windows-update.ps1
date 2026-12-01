@@ -523,6 +523,7 @@ function Start-AllUpdateSearch {
     Update-AllSearchButton
 }
 function Update-AllSearchButton {
+    Update-AllInstallButton
     if ($InfoUI.AllSearchBtn) {
         $InfoUI.AllSearchBtn.IsEnabled = -not $Sync.Running -and -not ($Sync.WuSearching -and ($Sync.OemRunning -or $Sync.OemInstalling))
     }
@@ -567,7 +568,8 @@ function Update-WuInstallButton {
     if (-not $InfoUI.WuBtn) { return }
     $all = @($Sync.WuPending.Items | Where-Object { $_ })
     $InfoUI.WuBtn.Content = Get-InstallLabel $all.Count @(Get-WuChecked).Count
-    $InfoUI.WuBtn.IsEnabled = ($all.Count -gt 0) -and -not $Sync.Running
+    $InfoUI.WuBtn.IsEnabled = $all.Count -gt 0
+    Update-AllInstallButton
 }
 # Libellé court d'une mise à jour Windows (titre complet en info-bulle) : produit et version.
 # Retirés : n° KB (« KB2267602 », « 2267602 Ko » des titres français), « (version ...) » repris à part, canal de diffusion

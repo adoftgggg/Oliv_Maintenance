@@ -3,6 +3,7 @@
 $ToolsUI = @{ Built = $false }
 $HostsFile = Join-Path $env:windir 'System32\drivers\etc\hosts'
 $HostsBackup = Join-Path (Get-LogPath 'Etat') 'hosts.sauvegarde'
+$HostsBakDir = Join-Path (Get-LogPath 'Etat') 'hosts-sauvegardes'
 $HostsMarkA = '# >>> Oliv_Maintenance : blocage pubs et traqueurs'
 $HostsMarkB = '# <<< Oliv_Maintenance'
 

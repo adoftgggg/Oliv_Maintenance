@@ -7,7 +7,8 @@ function Set-Busy([bool]$Busy) {
     $Ui.CleanRescan.IsEnabled = -not $Busy
     foreach ($c in @($RepDism, $RepSfc, $RepChk)) { $c.IsEnabled = -not $Busy }
     Update-RepairButton
-    if ($InfoUI.WuBtn) { $InfoUI.WuBtn.IsEnabled = (-not $Busy) -and $Sync.WuPending -and (@($Sync.WuPending.Items).Count -gt 0) }
+    # installation Windows Update possible pendant une tâche : mise en file d'attente (96-file-attente.ps1)
+    if ($InfoUI.WuBtn) { $InfoUI.WuBtn.IsEnabled = $Sync.WuPending -and (@($Sync.WuPending.Items).Count -gt 0) }
     Update-AllSearchButton
     # mises à jour constructeur : ni recherche ni installation pendant une tâche (même règle que Windows Update)
     if ($InfoUI.OemBtn -and -not $Sync.OemRunning -and -not $Sync.OemInstalling) { $InfoUI.OemBtn.IsEnabled = -not $Busy }
@@ -93,7 +94,8 @@ function Complete-Run {
     $kind = $(if ($nErr) { 'Error' } elseif ($Sync.Aborted) { 'Warning' } else { 'Info' })
     $names = @($Sync.Selected | ForEach-Object { $Sync.Labels[$_] }) -join ', '
     Send-AppNotification $title ('{0}  ·  durée {1:hh\:mm\:ss}' -f $names, $dur) $kind $dur
-    if ($Sync.Selected -contains 'AppxRemove') { Update-AppxList }
+    # applications préinstallées retirées : liste relue, et inventaire de Mes applications actualisé (lignes disparues)
+    if ($Sync.Selected -contains 'AppxRemove') { Update-AppxList; try { Start-SoftSearch -ListOnly } catch { Write-Ignored 'Actualisation de Mes applications' $_ } }
     if ($Sync.Selected -contains 'AppInstall') { try { Complete-AppsInstall } catch { Write-Ignored 'Onglet Applications' $_ } }
     if ($Sync.Selected -contains 'SoftUpgrade') {
         try { Update-SoftRunRow } catch { Write-Ignored 'Fenêtre Logiciels' $_ }
@@ -165,5 +167,8 @@ function Complete-Run {
         }
         Update-RepairButton
     }
+    # file d'attente : action suivante lancée une fois cette fin traitée (vidée si la tâche a été interrompue)
+    if ($Sync.Aborted) { Clear-RunQueue 'tâche interrompue' }
+    [void]$Window.Dispatcher.BeginInvoke([Action]{ try { Start-NextQueued } catch { Write-UiLog "File d'attente : $($_.Exception.Message)" 'ERROR' } }, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
 }
 

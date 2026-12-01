@@ -158,10 +158,11 @@ function Show-AppxList {
     $script:AppxShown = $r.Stamp
     $AppxList.Children.Clear()
     $inst = @($r.Inst); $prov = @($r.Prov)
-    $count = 0; $more = [Windows.Controls.StackPanel]::new()
+    $count = 0
     foreach ($a in (Get-SortedByLabel $AppxCatalog 'L')) {
         if (($inst -contains $a.N) -or ($prov -contains $a.N)) {
-            $cb = New-HoverCheck $(if ($count -lt $ListMax) { $AppxList } else { $more }) ('{0}  ({1})' -f $a.L, $a.N) $(if ($a.C) { 'Application souvent utilisée (assistance, messagerie, jeux) : ne la supprimer que si elle ne sert pas sur ce poste.' } else { '' }) $AppxAfter
+            # liste complète affichée (plus de repli « Afficher tout »)
+            $cb = New-HoverCheck $AppxList ('{0}  ({1})' -f $a.L, $a.N) $(if ($a.C) { 'Application souvent utilisée (assistance, messagerie, jeux) : ne la supprimer que si elle ne sert pas sur ce poste.' } else { '' }) $AppxAfter
             $cb.Uid = '{0}  ({1})' -f $a.L, $a.N
             if ($a.C) {
                 $sp = [Windows.Controls.StackPanel]::new(); $sp.Orientation = 'Horizontal'
@@ -180,7 +181,6 @@ function Show-AppxList {
         $t.Margin = New-Thickness 8 4 0 4
         [void]$AppxList.Children.Add($t)
     }
-    Add-FoldMore $AppxList $more $count 'Appx'
     Update-AppxRemoveBtn
     Write-UiLog $(if ($r.Error) { "Applications préinstallées : $($r.Error)" } else { "Applications préinstallées : $count de la liste $(Get-Plural $count 'présente' 'présentes')." }) $(if ($r.Error) { 'WARN' } else { 'APP' })
 }

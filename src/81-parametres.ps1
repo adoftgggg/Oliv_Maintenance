@@ -198,6 +198,11 @@ function New-SettingsPage {
     $fb.ToolTip = 'Remet tous les réglages gérés par l''application à leur valeur par défaut de Windows'
     $fb.Add_Click({ Restore-TweakDefault })
     [void]$bar.Children.Add($fb)
+    # fichier hosts : versions sauvegardées avant chaque modification (Outils > Fichier hosts), choix par date
+    $hb = New-Button 'Fichier hosts...'; $hb.MinWidth = 96; $hb.Margin = New-Thickness 8 0 0 0
+    $hb.ToolTip = 'Remettre le fichier hosts dans une version sauvegardée avant une modification'
+    $hb.Add_Click({ param($s, $e) Show-HostsBackupMenu $s })
+    [void]$bar.Children.Add($hb); $SetUI.HostsBakBtn = $hb; Update-HostsBackupButton
     [void]$bar.Children.Add($SetUI.SnapDel)
     [void]$bar.Children.Add($SetUI.SnapBtn); [void]$c.Body.Children.Add($bar)
     & $setFoot $c $bar; & $setCell $c 1 0

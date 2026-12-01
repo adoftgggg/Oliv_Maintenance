@@ -129,7 +129,6 @@ function Remove-SoftOrphan($Items) {
 function Invoke-SoftUpgrade($Items) {
     $sel = @($Items | Where-Object { $_ -and $_.To -and $_.Src })
     if (-not $sel.Count) { return }
-    if ($Sync.Running) { Show-Info 'Une tâche est déjà en cours. Relancer la mise à jour une fois terminée.'; return }
     $one = $sel.Count -eq 1
     $head = $(if ($one) { 'Installer la mise à jour de {0} ?' -f (Get-SoftShortName $sel[0].Name) } else { "Installer ces $($sel.Count) mises à jour ?" })
     $lines = @($sel | ForEach-Object { '{0}  ·  {1} > {2}  ·  {3}' -f $_.Name, $_.From, $_.To, $_.SrcLabel })
@@ -138,8 +137,8 @@ function Invoke-SoftUpgrade($Items) {
     $open = Get-SoftOpenName $sel
     if ($open.Count) { $foot += ' Programmes ouverts qui bloquent la mise à jour, fermés juste avant (travail non enregistré perdu) : ' + (@($open.Values | Select-Object -Unique) -join ', ') + '.' }
     if (-not (Confirm-List $head $lines $foot 'Installer' 'ActionBtn')) { return }
-    $Sync.Params = @{ Soft = @($sel | ForEach-Object { @{ Name = "$($_.Name)"; Id = "$($_.Id)"; Src = "$($_.Src)"; Pfn = "$($_.Pfn)"; From = "$($_.From)"; To = "$($_.To)"; Match = [bool]$_.Match; Unknown = [bool]$_.Unknown; User = (Test-SoftUserScope $_); Lock = (Get-SoftLockInfo $_) } }) }
-    [void](Start-Worker @('SoftUpgrade'))
+    $prm = @{ Soft = @($sel | ForEach-Object { @{ Name = "$($_.Name)"; Id = "$($_.Id)"; Src = "$($_.Src)"; Pfn = "$($_.Pfn)"; From = "$($_.From)"; To = "$($_.To)"; Match = [bool]$_.Match; Unknown = [bool]$_.Unknown; User = (Test-SoftUserScope $_); Lock = (Get-SoftLockInfo $_) } }) }
+    [void](Request-Run @{ Kind = 'Worker'; Ids = @('SoftUpgrade'); Params = $prm; Label = $(if ($one) { 'Mise à jour de ' + (Get-SoftShortName $sel[0].Name) } else { "Mises à jour de $($sel.Count) logiciels" }) })
     Update-SoftStatus
 }
 # carte Logiciels de Maintenance retirée (mises à jour dans l'onglet Applications) : texte de résumé gardé hors écran,

@@ -169,7 +169,7 @@ function Update-AvActivity {
     $el = [DateTime]::Now - $Sync.AvScanStart
     $txt = 'Analyse {0} {1} {2}  ·  {3:hh\:mm\:ss} écoulées' -f $Sync.AvScanLabel, $Sync.AvScanName, $(if ($Sync.AvCancel) { 'en cours d''arrêt' } else { 'en cours' }), $el
     $stop = $(if ($Sync.AvScanName -eq 'Microsoft Defender' -and -not $Sync.AvCancel -and (Test-Path -LiteralPath $MpCmdRun)) { { Stop-AvScan } } else { $null })
-    Set-BgActivity 'AvScan' $txt -1 ("$($Sync.AvScanName) ne publie pas l'avancement d'une analyse en cours (ni pourcentage ni nombre de fichiers) : seul le temps écoulé réel est affiché. Résultat à la fin de l'analyse.") $stop
+    Set-BgActivity 'AvScan' $txt -1 ("$($Sync.AvScanName) ne publie pas d'avancement exploitable pour une analyse en cours : seul le temps écoulé réel est affiché (aucun pourcentage estimé). Résultat à la fin de l'analyse.") $stop
 }
 function Stop-AvScan {
     if (-not (Confirm-Action "Interrompre l'analyse $($Sync.AvScanLabel) Microsoft Defender ?")) { return }

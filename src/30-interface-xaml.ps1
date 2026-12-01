@@ -886,7 +886,7 @@
             <Button x:Name="AppsModeMine" Style="{StaticResource ActionBtn}" Height="34" Padding="16,0" Margin="0,0,8,0" Tag="on">
               <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8FD;" FontFamily="Segoe MDL2 Assets" FontSize="13" VerticalAlignment="Center" Margin="0,0,8,0"/><TextBlock x:Name="AppsModeMineTxt" Text="Mes applications" VerticalAlignment="Center"/></StackPanel>
             </Button>
-            <Button x:Name="AppsModePre" Style="{StaticResource ActionBtn}" Height="34" Padding="16,0" Margin="0,0,8,0">
+            <Button x:Name="AppsModePre" Style="{StaticResource ActionBtn}" Height="34" Padding="16,0" Margin="0,0,8,0" Visibility="Collapsed">
               <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE74D;" FontFamily="Segoe MDL2 Assets" FontSize="13" VerticalAlignment="Center" Margin="0,0,8,0"/><TextBlock Text="Préinstallées"/></StackPanel>
             </Button>
             <Button x:Name="AppsModeUpd" Style="{StaticResource ActionBtn}" Height="34" Padding="16,0">
@@ -1195,6 +1195,8 @@
           <ColumnDefinition Width="Auto"/>
         </Grid.ColumnDefinitions>
         <Button x:Name="RunBtn" Grid.Column="0" Content="Appliquer la sélection" Style="{StaticResource PrimaryBtn}" MinWidth="220" Margin="14,10,8,10" IsEnabled="False"/>
+        <Button x:Name="RecBtn" Grid.Column="1" Content="Appliquer les recommandations  &#x25BE;" Style="{StaticResource ActionBtn}" Margin="0,10,8,10" Visibility="Collapsed"
+                ToolTip="Sélectionne d'un coup les réglages selon leur pastille : verte, verte et orange, ou toutes (rouge comprise). Rien n'est appliqué avant « Appliquer la sélection »."/>
         <Button x:Name="StopBtn" Grid.Column="2" Content="Interrompre" Style="{StaticResource ActionBtn}" Margin="0,10,8,10" IsEnabled="False"/>
         <CheckBox x:Name="AutoReboot" Grid.Column="3" Style="{StaticResource TaskCheck}" Content="Redémarrer à la fin si nécessaire" VerticalAlignment="Center" Margin="8,0,8,0" Visibility="Collapsed"
                   ToolTip="Si une tâche demande un redémarrage (mises à jour, réinitialisation réseau...), le poste redémarre 2 minutes après la fin, sans question. Annulable dans la carte Mises à jour Windows."/>

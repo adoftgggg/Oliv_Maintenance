@@ -112,8 +112,10 @@ function Invoke-Task_WuInstall {
             }
             if (-not $u.EulaAccepted) { $u.AcceptEula() }
             $c = New-Object -ComObject Microsoft.Update.UpdateColl; [void]$c.Add($u)
-            if (-not $u.IsDownloaded) {
-                $d = $s.CreateUpdateDownloader(); $d.Updates = $c
+            # téléchargement (forcé : fichiers repris de zéro même si Windows les croit présents)
+            $dlRun = {
+                param([bool]$Force)
+                $d = $s.CreateUpdateDownloader(); $d.Updates = $c; if ($Force) { $d.IsForced = $true }
                 $job = $null
                 try { $job = $d.BeginDownload($null, $null, $null) } catch {}
                 if ($job) {
@@ -135,24 +137,44 @@ function Invoke-Task_WuInstall {
                     $dr = $d.EndDownload($job)
                     if ($tot -gt 0) { Write-TaskLog ('   Taille réelle téléchargée sur ce poste : {0:N1} Mo' -f ($tot / 1MB)) }
                 } else { $dr = $d.Download() }
+                $dr
+            }
+            # code réel de la mise à jour (GetUpdateResult) : le code global 0x80240022 dit seulement « tout a échoué »
+            $codeOf = { param($R) $h = [int64]$R.HResult; try { $h2 = [int64]$R.GetUpdateResult(0).HResult; if ($h2) { $h = $h2 } } catch {}; if ($h -lt 0) { $h += 4294967296 }; $h }
+            if (-not $u.IsDownloaded) {
+                $dr = & $dlRun $false
                 if ($dr.ResultCode -notin 2, 3) {
-                    Write-TaskLog ('   Téléchargement en échec (code {0}, 0x{1:X8}).' -f $dr.ResultCode, $dr.HResult) 'ERROR'
+                    Write-TaskLog ('   Téléchargement en échec (code {0}, 0x{1:X8}).' -f $dr.ResultCode, (& $codeOf $dr)) 'ERROR'
                     $ko++
                     continue
                 }
-            } else { Write-TaskLog '   Déjà téléchargée sur ce poste.' }
+            } else { Write-TaskLog '   Fichiers déjà présents sur ce poste (téléchargement précédent) : installation directe.' }
             $Sync.Status = 'Mise à jour {0}/{1}  {2}  -  installation' -f $i, $n, $(if ($kb) { $kb } else { '' })
             $Sync.TaskPct = 100 * ($i - 0.5) / $n
             $ins = $s.CreateUpdateInstaller(); $ins.Updates = $c
             $ir = $ins.Install()
+            $hc = & $codeOf $ir
+            # échec avec des fichiers annoncés présents mais absents ou incomplets (0x80246007 non téléchargée, 0x80240022 tout
+            # en échec, 0x8024200B / 0x80242006 fichiers invalides) : nouveau téléchargement forcé puis 2e et dernier essai.
+            # Avant : « Déjà téléchargée » puis échec à chaque essai, la mise à jour restait proposée sans explication
+            if ($ir.ResultCode -notin 2, 3 -and -not $Sync.Cancel -and ('{0:X8}' -f $hc) -in '80246007', '80240022', '8024200B', '80242006', '80246008') {
+                Write-TaskLog ('   Installation en échec (0x{0:X8}) : fichiers locaux absents ou abîmés, nouveau téléchargement complet...' -f $hc) 'WARN'
+                $dr = & $dlRun $true
+                if ($dr.ResultCode -in 2, 3) {
+                    $Sync.Status = 'Mise à jour {0}/{1}  {2}  -  installation (2e essai)' -f $i, $n, $(if ($kb) { $kb } else { '' })
+                    $ins = $s.CreateUpdateInstaller(); $ins.Updates = $c
+                    $ir = $ins.Install(); $hc = & $codeOf $ir
+                } else { Write-TaskLog ('   Nouveau téléchargement en échec (code {0}, 0x{1:X8}).' -f $dr.ResultCode, (& $codeOf $dr)) 'ERROR' }
+            }
             if ($ir.ResultCode -in 2, 3) {
                 $ok++
                 Write-TaskLog '   Installée.' 'OK'
             } else {
                 $ko++
-                Write-TaskLog ('   Installation en échec (code {0}, 0x{1:X8}).' -f $ir.ResultCode, $ir.HResult) 'ERROR'
+                $why = @{ '80246007' = 'fichiers de la mise à jour absents ou incomplets'; '80240022' = 'Windows Update a refusé l''installation'; '800F0922' = 'partition système réservée pleine ou connexion coupée pendant l''installation'; '80073701' = 'composants Windows manquants (DISM /RestoreHealth puis nouvel essai)'; '800F081F' = 'fichiers sources des composants introuvables (DISM /RestoreHealth)'; '80070002' = 'fichiers introuvables' }['{0:X8}' -f $hc]
+                Write-TaskLog ('   Installation en échec (code {0}, 0x{1:X8}{2}). Toujours proposée par Windows Update : si l''échec se répète, Maintenance > Dépannage > Composants Windows Update > Réinitialiser, puis nouvel essai.' -f $ir.ResultCode, $hc, $(if ($why) { " : $why" } else { '' })) 'ERROR'
             }
-            [void]$Sync.WuInstalled.Add(@{ Title = "$($u.Title)"; Kb = $kb; Ok = ($ir.ResultCode -in 2, 3); Code = ('0x{0:X8}' -f $ir.HResult) })
+            [void]$Sync.WuInstalled.Add(@{ Title = "$($u.Title)"; Kb = $kb; Ok = ($ir.ResultCode -in 2, 3); Code = ('0x{0:X8}' -f $hc) })
             if ($ir.RebootRequired) { $reboot = $true }
         } catch { $ko++; Write-TaskLog ('   ' + $_.Exception.Message) 'ERROR' }
     }

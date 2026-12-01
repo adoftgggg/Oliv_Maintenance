@@ -50,6 +50,32 @@ function Invoke-Native([string]$FilePath, [string[]]$ArgumentList) {
             $rc -eq 0
         } catch { Write-TaskLog "Installation de $Name : $($_.Exception.Message)" 'ERROR'; $false }
     }
+    # Lenovo.Client.Update sans PowerShellGet : dernière version lue dans le flux OData de PowerShell Gallery (mêmes contrôles
+    # de provenance : propriétaire lenovocdrt, sinon auteur Lenovo), paquet .nupkg (archive zip) téléchargé dans le dossier
+    # protégé de l'application puis extrait dans Program Files\WindowsPowerShell\Modules\Lenovo.Client.Update\<version>
+    function Install-LenovoModuleDirect {
+        $feed = "https://www.powershellgallery.com/api/v2/FindPackagesById()?id='Lenovo.Client.Update'&`$filter=IsLatestVersion"
+        $x = [xml](Invoke-WebRequest -Uri $feed -UseBasicParsing -TimeoutSec 60 -ErrorAction Stop).Content
+        $e = @($x.feed.entry)[0]; if (-not $e) { throw 'module Lenovo.Client.Update introuvable sur PowerShell Gallery.' }
+        $pr = $e.properties; $ver = "$($pr.Version)"
+        $own = "$($pr.Owners)"; $aut = "$($e.author.name) $($pr.Authors)"
+        if ($ver -notmatch '^\d+(\.\d+){1,3}$') { throw "version illisible dans le flux de la galerie ($ver)." }
+        if (($own -and $own -notmatch '(?i)\blenovocdrt\b') -or (-not $own -and $aut -notmatch '(?i)\bLenovo\b')) { throw "module Lenovo.Client.Update de la galerie publié par un autre compte ($own $aut) : installation refusée." }
+        $tmpd = Join-Path $env:ProgramData 'Oliv_Maintenance\Outils\Lenovo'
+        if (Test-Path -LiteralPath $tmpd) { Remove-Item -LiteralPath $tmpd -Recurse -Force -ErrorAction Stop }
+        [void][IO.Directory]::CreateDirectory($tmpd)
+        $pkg = Join-Path $tmpd 'module.zip'
+        Invoke-WebRequest -Uri "https://www.powershellgallery.com/api/v2/package/Lenovo.Client.Update/$ver" -OutFile $pkg -UseBasicParsing -TimeoutSec 180 -ErrorAction Stop
+        $ex = Join-Path $tmpd 'x'; Expand-Archive -LiteralPath $pkg -DestinationPath $ex -Force -ErrorAction Stop
+        foreach ($n in '_rels', 'package', '[Content_Types].xml') { $q = Join-Path $ex $n; if (Test-Path -LiteralPath $q) { Remove-Item -LiteralPath $q -Recurse -Force } }
+        Get-ChildItem -LiteralPath $ex -Filter '*.nuspec' -File | Remove-Item -Force
+        if (-not (Test-Path -LiteralPath (Join-Path $ex 'Lenovo.Client.Update.psd1'))) { throw 'paquet Lenovo.Client.Update incomplet (manifeste absent).' }
+        $dst = Join-Path $env:ProgramFiles "WindowsPowerShell\Modules\Lenovo.Client.Update\$ver"
+        [void][IO.Directory]::CreateDirectory($dst)
+        Copy-Item -Path (Join-Path $ex '*') -Destination $dst -Recurse -Force -ErrorAction Stop
+        Remove-Item -LiteralPath $tmpd -Recurse -Force -ErrorAction SilentlyContinue
+        Write-TaskLog "Lenovo.Client.Update $ver installé dans $dst (installation directe)." 'OK'
+    }
     # HP Image Assistant hors de Program Files (C:\HPIA, C:\SWSetup : modifiables par tout utilisateur avec les droits par
     # défaut de C:\ ; WinGet du profil) : dossier de l'outil copié dans C:\ProgramData\Oliv_Maintenance\Outils\HPIA
     # (écriture réservée aux administrateurs), exécuté depuis cette copie seulement si l'outil porte la signature de HP et
@@ -96,16 +122,24 @@ function Invoke-Native([string]$FilePath, [string[]]$ArgumentList) {
                 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
                 if (-not (Get-Module -ListAvailable -Name Lenovo.Client.Update)) {
                     Write-TaskLog 'Module Lenovo.Client.Update absent : installation depuis PowerShell Gallery (AllUsers).'
-                    if (-not (Get-PackageProvider -ListAvailable -Name NuGet -ErrorAction SilentlyContinue | Where-Object { $_.Version -ge [version]'2.8.5.201' })) {
-                        [void](Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force -Scope AllUsers -ErrorAction Stop)
+                    # PowerShellGet en priorité ; en échec (versions de PowerShellGet et PackageManagement incompatibles sur le poste :
+                    # « paramètre Provider introuvable »...), installation directe depuis le flux de PowerShell Gallery
+                    try {
+                        if (-not (Get-PackageProvider -ListAvailable -Name NuGet -ErrorAction SilentlyContinue | Where-Object { $_.Version -ge [version]'2.8.5.201' })) {
+                            [void](Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force -Scope AllUsers -ErrorAction Stop)
+                        }
+                        # module sans signature Authenticode vérifiable : version de la galerie contrôlée avant l'installation
+                        # (propriétaire du paquet sur PowerShell Gallery : compte lenovocdrt de Lenovo ; à défaut de cette
+                        # information, auteur Lenovo), puis installée exactement (chargée ensuite depuis Program Files seulement)
+                        $fm = Find-Module -Name Lenovo.Client.Update -Repository PSGallery -ErrorAction Stop
+                        $own = "$($fm.AdditionalMetadata.owners)"
+                        if (($own -and $own -notmatch '(?i)\blenovocdrt\b') -or (-not $own -and "$($fm.Author)" -notmatch '(?i)\bLenovo\b')) { throw "OWNER:module Lenovo.Client.Update de la galerie publié par un autre compte ($own $($fm.Author)) : installation refusée." }
+                        Install-Module -Name Lenovo.Client.Update -RequiredVersion $fm.Version -Repository PSGallery -Scope AllUsers -Force -ErrorAction Stop
+                    } catch {
+                        if ("$($_.Exception.Message)" -like 'OWNER:*') { throw $_.Exception.Message.Substring(6) }
+                        Write-TaskLog "PowerShellGet inutilisable sur ce poste ($($_.Exception.Message)) : installation directe depuis PowerShell Gallery." 'WARN'
+                        Install-LenovoModuleDirect
                     }
-                    # module sans signature Authenticode vérifiable : version de la galerie contrôlée avant l'installation
-                    # (propriétaire du paquet sur PowerShell Gallery : compte lenovocdrt de Lenovo ; à défaut de cette
-                    # information, auteur Lenovo), puis installée exactement (chargée ensuite depuis Program Files seulement)
-                    $fm = Find-Module -Name Lenovo.Client.Update -Repository PSGallery -ErrorAction Stop
-                    $own = "$($fm.AdditionalMetadata.owners)"
-                    if (($own -and $own -notmatch '(?i)\blenovocdrt\b') -or (-not $own -and "$($fm.Author)" -notmatch '(?i)\bLenovo\b')) { throw "module Lenovo.Client.Update de la galerie publié par un autre compte ($own $($fm.Author)) : installation refusée." }
-                    Install-Module -Name Lenovo.Client.Update -RequiredVersion $fm.Version -Repository PSGallery -Scope AllUsers -Force -ErrorAction Stop
                 }
                 Import-Module Lenovo.Client.Update -ErrorAction Stop
                 Write-TaskLog ('Lenovo.Client.Update {0} : recherche des pilotes, BIOS et firmware applicables (plusieurs minutes possibles)...' -f (Get-Module Lenovo.Client.Update).Version)
@@ -456,7 +490,9 @@ function Update-OemInstallButton {
     $all = @($Sync.OemResult.Items | Where-Object { $_ -and $_.Id })
     $chk = @($all | Where-Object { $InfoUI.OemSel -and $InfoUI.OemSel["$($_.Id)"] }).Count
     $InfoUI.OemInstBtn.Content = Get-InstallLabel $all.Count $chk
-    $InfoUI.OemInstBtn.IsEnabled = $all.Count -gt 0 -and -not $Sync.OemRunning -and -not $Sync.OemInstalling -and -not $Sync.Running
+    # pendant une tâche : installation mise en file d'attente
+    $InfoUI.OemInstBtn.IsEnabled = $all.Count -gt 0 -and -not $Sync.OemRunning -and -not $Sync.OemInstalling
+    Update-AllInstallButton
 }
 # texte et couleur d'état d'une mise à jour constructeur en cours d'installation (mêmes règles que les logiciels)
 function Get-OemItemText($It) {

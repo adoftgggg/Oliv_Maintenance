@@ -107,7 +107,7 @@ $Ui.RunBtn.Add_Click({
     $jobs = @(); $prm = @{}
     if ($sel.Count) { $jobs += 'Clean'; $prm.Clean = $sel }
     if ($apx.Count) { $jobs += 'AppxRemove'; $prm.Appx = @($apx | ForEach-Object { "$($_.Check.Tag)" }) }
-    if ($jobs.Count) { $Sync.Params = $prm; [void](Start-Worker $jobs) }
+    if ($jobs.Count) { [void](Request-Run @{ Kind = 'Worker'; Ids = $jobs; Params = $prm; Label = $(if ($sel.Count -and $apx.Count) { 'Nettoyage et désinstallation' } elseif ($sel.Count) { 'Nettoyage' } else { 'Désinstallation d''applications' }) }) }
 })
 function Confirm-RecentReport([string]$Btn, [string]$What) {
     $path = "$($Ui[$Btn].Tag)"

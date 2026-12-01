@@ -93,6 +93,8 @@ function Watch-Oem {
             Request-Reboot $(if ([int]$Sync.OemOkCount -lt 2) { 'Mise à jour constructeur installée : un redémarrage du poste est nécessaire pour la finaliser.' } else { 'Mises à jour constructeur installées : un redémarrage du poste est nécessaire pour les finaliser.' })
         }
     }
+    # file d'attente : installation constructeur terminée ou recherche finie, action suivante lancée
+    if ($RunQueue.Count -and -not (Test-RunBusy)) { Start-NextQueued }
 }
 
 # fenêtre réduite ou dans la zone de notification, sans tâche en cours : 1 passage du minuteur sur 4

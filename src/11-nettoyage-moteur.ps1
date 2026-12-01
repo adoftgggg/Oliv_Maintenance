@@ -56,6 +56,9 @@ $CleanItems = @(
     [pscustomobject]@{ Id='Dumps'; Group='Système'; Label='Fichiers de vidage mémoire'
         Tip='%windir%\MEMORY.DMP, Minidump, LiveKernelReports, %LOCALAPPDATA%\CrashDumps.'
         Targets={ @("F:$env:windir\MEMORY.DMP", "D:$env:windir\Minidump", "D:$env:windir\LiveKernelReports") + @(UP 'D' 'AppData\Local\CrashDumps') } }
+    [pscustomobject]@{ Id='RecallData'; Group='Système'; Label='Captures de Recall'
+        Tip='%LOCALAPPDATA%\CoreAIPlatform.00 (dont UKP) des profils : captures d''écran et index de Recall, à effacer après la désactivation de Recall (mots de passe et données affichés à l''écran peuvent y figurer). Dossier absent sans Recall.'
+        Targets={ @(UP 'D' 'AppData\Local\CoreAIPlatform.00') } }
     [pscustomobject]@{ Id='WER'; Group='Système'; Label='Rapports d''erreurs'
         Tip='%ProgramData%\Microsoft\Windows\WER\ReportArchive, ReportQueue, Temp + WER des profils.'
         Targets={ @("D:$env:ProgramData\Microsoft\Windows\WER\ReportArchive", "D:$env:ProgramData\Microsoft\Windows\WER\ReportQueue", "D:$env:ProgramData\Microsoft\Windows\WER\Temp") + @(UP 'D' 'AppData\Local\Microsoft\Windows\WER') } }

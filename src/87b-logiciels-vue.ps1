@@ -1,7 +1,7 @@
 # Logiciels : vue « Mes applications / Mettre à jour » (liste, sélection, lignes, états, historique)
 function Initialize-SoftView {
     $w = [Windows.Markup.XamlReader]::Load([System.Xml.XmlNodeReader]::new([xml]$SoftXaml))
-    foreach ($n in 'Stop', 'Go', 'Head', 'FUpd', 'FAll', 'FExcl', 'FHist', 'H0', 'H1', 'H2', 'H3', 'FindBox', 'SumBox', 'SumTot', 'SumWg', 'SumMs', 'SumNo', 'PWg', 'PMs', 'PNo', 'Find', 'FindHint', 'Scroll', 'List', 'Hint', 'Empty', 'HintIcon', 'HintLink', 'Prog', 'HistClear', 'RunStop', 'Run', 'Status') {
+    foreach ($n in 'FBloat', 'Stop', 'Go', 'Head', 'FUpd', 'FAll', 'FExcl', 'FHist', 'H0', 'H1', 'H2', 'H3', 'FindBox', 'SumBox', 'SumTot', 'SumWg', 'SumMs', 'SumNo', 'PWg', 'PMs', 'PNo', 'Find', 'FindHint', 'Scroll', 'List', 'Hint', 'Empty', 'HintIcon', 'HintLink', 'Prog', 'HistClear', 'RunStop', 'Run', 'Status') {
         $SoftUI[$n] = $w.FindName($n)
     }
     $SoftUI.Win = $w
@@ -34,6 +34,7 @@ function Initialize-SoftView {
     $SoftUI.FindBox.Add_MouseLeftButtonDown({ [void]$SoftUI.Find.Focus() })
     $root.Add_PreviewMouseLeftButtonDown($ClearTextFocus)
     $SoftUI.Go.Add_Click({ Start-SoftSearch })
+    $SoftUI.FBloat.Add_Click({ $SoftUI.BloatOnly = -not $SoftUI.BloatOnly; Update-SoftView })
     # pastilles de l'encart : filtre par gestionnaire (appui et relâchement sur la même pastille), nouveau clic : sans filtre
     foreach ($pb in $SoftUI.PWg, $SoftUI.PMs, $SoftUI.PNo) {
         $pb.Add_MouseEnter({ param($s, $e)
@@ -447,7 +448,8 @@ function Update-SoftStatus {
     # même libellé que les cartes de mises à jour de l'Accueil
     $SoftUI.Run.Content = $(if ($sel.Count) { "Installer la sélection ($($tg.Count))" } else { Get-InstallLabel $tg.Count 0 })
     $SoftUI.Run.ToolTip = $(if ($tg.Count) { (@($tg | Select-Object -First 15 | ForEach-Object { Get-SoftShortName $_.Name }) -join "`n") + $(if ($tg.Count -gt 15) { "`n..." } else { '' }) } else { $null })
-    $SoftUI.Run.IsEnabled = $tg.Count -gt 0 -and -not $busy
+    # pendant une autre tâche : mise en file d'attente (seule la recherche en cours bloque)
+    $SoftUI.Run.IsEnabled = $tg.Count -gt 0 -and -not $Sync.WgRunning
     if (-not $SoftUI.Run.IsEnabled) {
         $SoftUI.Run.ToolTip = $(if ($Sync.Running) { 'Une exécution est déjà en cours' } elseif ($Sync.WgRunning) { 'Recherche des mises à jour en cours' } else { 'Aucune mise à jour à installer' })
     }
@@ -467,6 +469,14 @@ function Update-SoftStatus {
 # Ligne de la liste des logiciels : construite une fois par inventaire et conservée (filtres, recherche, exclusions ne
 # recréent que les lignes qui changent). Signature = inventaire, exclusion, versions, source.
 # Mes applications : source non affichée (seul « reste d'installation » est signalé), actions sur la ligne à la place
+# application préinstallée par Windows (liste $AppxCatalog : Actualités, Clipchamp, Copilot...) : nom du paquet, sinon $null.
+# Dans Mes applications, signalée et désinstallée pour tous les utilisateurs, provisionnement compris (ancienne vue
+# « Préinstallées » de l'onglet Applications, fusionnée ici)
+$AppxNames = @{}; foreach ($a in $AppxCatalog) { $AppxNames["$($a.N)"] = $a }
+function Get-SoftAppx($App) {
+    foreach ($v in "$($App.Pfn)", "$($App.Id)", "$($App.LocalId)") { $n = ($v -split '_')[0]; if ($n -and $AppxNames.ContainsKey($n)) { return $AppxNames[$n] } }
+    $null
+}
 function Get-SoftSrcText($App) {
     if ($SoftUI.Filter -eq 'All') { return $(if ($App.Orphan) { 'reste d''installation' } else { '' }) }
     "$($App.SrcLabel)" + $(if ($App.Orphan) { '  ·  reste d''installation' } else { '' })
@@ -548,6 +558,13 @@ function Invoke-SoftModify($App) {
 }
 # Désinstaller : winget si le logiciel lui est connu, sinon page Applications installées de Windows
 function Invoke-SoftRowRemove($App) {
+    $ax = Get-SoftAppx $App
+    if ($ax) {
+        $msg = "Désinstaller {0} pour tous les utilisateurs ?`n`nApplication préinstallée par Windows : retirée aussi du provisionnement (pas de retour pour les nouveaux comptes). Réinstallation possible depuis le Microsoft Store ou winget.{1}" -f $ax.L, $(if ($ax.C) { "`n`nApplication souvent utilisée (assistance, messagerie, jeux) : ne la supprimer que si elle ne sert pas." } else { '' })
+        if (-not (Confirm-Action $msg)) { return }
+        [void](Request-Run @{ Kind = 'Worker'; Ids = @('AppxRemove'); Params = @{ Appx = @("$($ax.N)") }; Label = "Désinstallation de $($ax.L)" })
+        return
+    }
     if (Get-SoftLocalId $App) { Invoke-SoftRemove @($App) 'uninstall'; return }
     Start-Process 'ms-settings:appsfeatures'
     Show-Info ('{0} est inconnu de winget : désinstallation depuis Paramètres > Applications installées.' -f (Get-SoftShortName "$($App.Name)"))
@@ -584,7 +601,15 @@ function Get-SoftRowEntry($App, [bool]$Avail) {
     }
     $nm = [Windows.Controls.StackPanel]::new()
     $t1 = New-Text "$($App.Name)"; $t1.TextWrapping = 'NoWrap'; $t1.TextTrimming = 'CharacterEllipsis'; $t1.ToolTip = "$($App.Name)"
-    [void]$nm.Children.Add($t1)
+    # application préinstallée par Windows : étiquette sur la ligne du nom (la colonne de droite porte les boutons)
+    $ax = Get-SoftAppx $App
+    if ($ax) {
+        $hp = [Windows.Controls.StackPanel]::new(); $hp.Orientation = 'Horizontal'
+        [void]$hp.Children.Add($t1)
+        $tg = New-Text $(if ($ax.C) { 'préinstallée par Windows  ·  à conserver si utilisée' } else { 'préinstallée par Windows' }); $tg.FontSize = 11; $tg.Margin = New-Thickness 10 1 0 0; $tg.VerticalAlignment = 'Center'
+        $tg.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'WarnFgBrush')
+        [void]$hp.Children.Add($tg); [void]$nm.Children.Add($hp)
+    } else { [void]$nm.Children.Add($t1) }
     if ($App.Id -and $App.Id -ne $App.Name) {
         $t2 = New-Text "$($App.Id)" 'Muted'
         $t2.FontSize = 11
@@ -766,6 +791,11 @@ function Update-SoftView {
     if ($q) { $show = @($show | Where-Object { (Test-TextHas "$($_.Name)" $q) -or (Test-TextHas "$($_.Id)" $q) }) }
     $sf = $(if ($SoftUI.Filter -eq 'All') { $SoftUI.SrcFilter } else { $null })
     if ($sf) { $show = @($show | Where-Object { $kind[(Get-SoftKey $_)] -eq $sf }) }
+    # Mes applications : bascule « Bloatwares » (applications préinstallées par Windows seulement)
+    $nBl = @($apps | Where-Object { Get-SoftAppx $_ }).Count
+    $SoftUI.FBloat.Visibility = $(if ($SoftUI.Filter -eq 'All' -and $nBl) { 'Visible' } else { 'Collapsed' })
+    $SoftUI.FBloat.Content = 'Bloatwares ({0})' -f $nBl; $SoftUI.FBloat.Tag = $(if ($SoftUI.BloatOnly) { 'on' } else { '' })
+    if ($SoftUI.Filter -eq 'All' -and $SoftUI.BloatOnly) { $show = @($show | Where-Object { Get-SoftAppx $_ }) }
     $SoftUI.List.Children.Clear(); $SoftUI.Rows = @{}; $SoftUI.Order = [Collections.ArrayList]::new(); $SoftUI.SrcCells = @{}
     if (-not $SoftUI.SelSet) { $SoftUI.SelSet = [Collections.Generic.HashSet[string]]::new() }
     # nouvel inventaire : lignes conservées de l'inventaire précédent libérées

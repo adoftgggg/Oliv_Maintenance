@@ -187,11 +187,22 @@ function Add-SecretKeyRow($Body, [string]$Label, [string]$Key, [string]$Tip, [st
     [Windows.Controls.Grid]::SetColumn($sp, $col); [void]$g.Children.Add($sp)
     $v
 }
+$EyeTimers = @{}
 # Bouton œil : afficher / masquer un secret, icône et infobulle qui suivent l'état
 function Set-EyeState($Btn, [bool]$Shown) {
     $Btn.Content = [string][char]$(if ($Shown) { 0xED1A } else { 0xE7B3 })
     $Btn.ToolTip = $(if ($Shown) { 'Masquer' } else { 'Afficher' })
     if ($Shown) { $Btn.SetResourceReference([Windows.Controls.Control]::ForegroundProperty, 'AccentBrush') } else { $Btn.ClearValue([Windows.Controls.Control]::ForegroundProperty) }
+    # secret affiché : remasqué tout seul au bout de 20 s (même action qu'un clic sur l'œil, si toujours affiché)
+    $t = $EyeTimers[$Btn.GetHashCode()]; if ($t) { $t.Stop() }
+    if ($Shown) {
+        if (-not $t) {
+            $t = [Windows.Threading.DispatcherTimer]::new(); $t.Interval = [TimeSpan]::FromSeconds(20); $t.Tag = $Btn
+            $t.Add_Tick({ param($x, $e) $x.Stop(); $b = $x.Tag; if ($b.ToolTip -eq 'Masquer' -and $b.IsLoaded) { $b.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent, $b)) } })
+            $EyeTimers[$Btn.GetHashCode()] = $t
+        }
+        $t.Start()
+    }
 }
 
 $BrushCache = @{}
@@ -388,7 +399,13 @@ function New-LabelWithHelp($TextEl, [string]$Help) {
     $d = [Windows.Controls.DockPanel]::new(); $m = New-HelpMark $Help; [Windows.Controls.DockPanel]::SetDock($m, 'Right'); $m.VerticalAlignment = 'Top'; $m.Margin = New-Thickness 8 1 0 0
     $d.HorizontalAlignment = 'Left'; [void]$d.Children.Add($m); [void]$d.Children.Add($TextEl); $d
 }
-function New-SettingRow([string]$Label, [string]$Desc, [string]$Tip, [string]$Effect) {
+# pastilles de recommandation des réglages (Système, Personnalisation, Sécurité) : niveau par réglage dans $TweakRec (10-catalogue.ps1)
+$RecInfo = [ordered]@{
+    V = @{ Color = '#22A559'; Tip = 'Recommandé : à appliquer sans hésiter, aucun inconvénient connu pour un usage courant.' }
+    O = @{ Color = '#E8A317'; Tip = 'Selon l''usage : utile dans la plupart des cas, mais une fonction de Windows peut changer ou disparaître.' }
+    R = @{ Color = '#D64545'; Tip = 'À réserver à un besoin précis : peut gêner des logiciels, des fonctions ou la sécurité du poste.' }
+}
+function New-SettingRow([string]$Label, [string]$Desc, [string]$Tip, [string]$Effect, [string]$Rec) {
     $row = [Windows.Controls.Border]::new()
     $row.BorderThickness = New-Thickness 0 1 0 0
     $row.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'LineBrush')
@@ -410,6 +427,13 @@ function New-SettingRow([string]$Label, [string]$Desc, [string]$Tip, [string]$Ef
     $lb = New-Text $Label; $lb.TextWrapping = 'Wrap'
     [void]$sp.Children.Add((New-LabelWithHelp $lb $Tip))
     if ($Desc) { [void]$sp.Children.Add((New-Text $Desc 'Muted')) }
+    # pastille de recommandation (comme O&O ShutUp10++) dans la marge du libellé : vert conseillé, orange selon l'usage,
+    # rouge à réserver à un besoin précis
+    if ($Rec -and $RecInfo.Contains($Rec)) {
+        $dot = [Windows.Shapes.Ellipse]::new(); $dot.Width = 10; $dot.Height = 10; $dot.Margin = New-Thickness 12 0 0 0
+        $dot.HorizontalAlignment = 'Left'; $dot.VerticalAlignment = 'Center'; $dot.Fill = New-Brush $RecInfo[$Rec].Color; $dot.ToolTip = $RecInfo[$Rec].Tip
+        [void]$g.Children.Add($dot)
+    }
     $badge = [Windows.Controls.Border]::new()
     $badge.CornerRadius = [Windows.CornerRadius]::new(10)
     $badge.BorderThickness = New-Thickness 1 1 1 1

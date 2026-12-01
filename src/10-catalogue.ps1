@@ -104,12 +104,12 @@ $Tweaks = @(
         Reg=@(
             @{ P='HKCU\Software\Policies\Microsoft\Windows\Explorer'; N='DisableSearchBoxSuggestions'; T='DWord'; On=$null; Off=1; D=0 }
             @{ P='HKCU\Software\Microsoft\Windows\CurrentVersion\Search'; N='BingSearchEnabled'; T='DWord'; On=$null; Off=0; D=1 }) }
-    [pscustomobject]@{ Id='StoreSuggest'; Page='Perso'; Group='Menu démarrer'; MinBuild=26300; Effect='E'
+    [pscustomobject]@{ Id='StoreSuggest'; Page='Perso'; Group='Menu démarrer'; MinBuild=26300; Effect='I'
         Label='Suggestions du Microsoft Store dans la recherche'
         Desc='Applications du Store proposées dans les résultats de la recherche Windows (Windows 11 26H2, build 26300 et suivants).'
         Tip='HKCU\Software\Microsoft\Windows\CurrentVersion\SearchSettings\IsStoreSuggestionsEnabled : 1 affichées (défaut), 0 masquées.'
         Reg=@( @{ P='HKCU\Software\Microsoft\Windows\CurrentVersion\SearchSettings'; N='IsStoreSuggestionsEnabled'; T='DWord'; On=1; Off=0; D=1 }) }
-    [pscustomobject]@{ Id='StartReco'; Page='Perso'; Group='Menu démarrer'; MinBuild=22621; Effect='E'
+    [pscustomobject]@{ Id='StartReco'; Page='Perso'; Group='Menu démarrer'; MinBuild=22621; Effect='I'
         Label='Recommandations (astuces, raccourcis, nouvelles applications)'
         Desc='Suggestions promotionnelles dans la section « Recommandé » du menu Démarrer.'
         Tip='Explorer\Advanced\Start_IrisRecommendations (Windows 11 22H2+).'
@@ -123,7 +123,7 @@ $Tweaks = @(
             @{ P=$CDM; N='PreInstalledAppsEnabled'; T='DWord'; On=1; Off=0; D=1 }
             @{ P=$CDM; N='OemPreInstalledAppsEnabled'; T='DWord'; On=1; Off=0; D=1 }
             @{ P=$CDM; N='SubscribedContent-338388Enabled'; T='DWord'; On=1; Off=0; D=1 }) }
-    [pscustomobject]@{ Id='AccountNotif'; Page='Perso'; Group='Menu démarrer'; MinBuild=22621; Effect='E'
+    [pscustomobject]@{ Id='AccountNotif'; Page='Perso'; Group='Menu démarrer'; MinBuild=22621; Effect='I'
         Label='Notifications liées au compte Microsoft'
         Desc='Pastilles sur l''icône du compte dans le menu Démarrer (sauvegarde, OneDrive...).'
         Tip='Explorer\Advanced\Start_AccountNotifications (Windows 11 22H2+).'
@@ -133,25 +133,25 @@ $Tweaks = @(
         Desc='Ajoute l''option au menu. Nécessite la mise en veille prolongée active (onglet Système).'
         Tip='HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\FlyoutMenuSettings\ShowHibernateOption.'
         Reg=@( @{ P='HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\FlyoutMenuSettings'; N='ShowHibernateOption'; T='DWord'; On=1; Off=0; D=0 }) }
-    [pscustomobject]@{ Id='TrackDocs'; Page='Perso'; Group='Menu démarrer'; MinBuild=0; Effect='E'
+    [pscustomobject]@{ Id='TrackDocs'; Page='Perso'; Group='Menu démarrer'; MinBuild=0; Effect='I'
         Label='Fichiers récents'
         Desc='Affiche les derniers fichiers ouverts dans Démarrer, l''Explorateur et les listes de raccourcis.'
         Tip='Explorer\Advanced\Start_TrackDocs.'
         Reg=@( @{ P=$ADV; N='Start_TrackDocs'; T='DWord'; On=1; Off=0; D=1 }) }
 
-    [pscustomobject]@{ Id='TaskbarAlign'; Page='Perso'; Group='Barre des tâches'; MinBuild=22000; Effect='E'; Kind='Choice'
+    [pscustomobject]@{ Id='TaskbarAlign'; Page='Perso'; Group='Barre des tâches'; MinBuild=22000; Effect='I'; Kind='Choice'
         Label='Alignement des icônes'
         Desc='Position des icônes dans la barre des tâches.'
         Tip='Explorer\Advanced\TaskbarAl : 0 gauche, 1 centre.'
         Options=@( @{ L='Gauche'; V=0 }, @{ L='Centre'; V=1 })
         Reg=@( @{ P=$ADV; N='TaskbarAl'; T='DWord'; D=1 }) }
-    [pscustomobject]@{ Id='SearchMode'; Page='Perso'; Group='Barre des tâches'; MinBuild=0; Effect='E'; Kind='Choice'
+    [pscustomobject]@{ Id='SearchMode'; Page='Perso'; Group='Barre des tâches'; MinBuild=0; Effect='I'; Kind='Choice'
         Label='Recherche'
         Desc='Affichage de la recherche dans la barre des tâches.'
         Tip='Search\SearchboxTaskbarMode : 0 masquée, 1 icône, 2 zone de recherche, 3 icône et libellé (Windows 11). Absente : icône sous Windows 11, zone sous Windows 10.'
         Options=@( @{ L='Masquée'; V=0 }, @{ L='Icône'; V=1 }, @{ L='Zone'; V=2 }, @{ L='Icône et libellé'; V=3; H=($Build -lt 22621) })
         Reg=@( @{ P='HKCU\Software\Microsoft\Windows\CurrentVersion\Search'; N='SearchboxTaskbarMode'; T='DWord'; D=$(if ($Build -ge 22000) { 1 } else { 2 }) }) }
-    [pscustomobject]@{ Id='TaskView'; Page='Perso'; Group='Barre des tâches'; MinBuild=0; Effect='E'
+    [pscustomobject]@{ Id='TaskView'; Page='Perso'; Group='Barre des tâches'; MinBuild=0; Effect='I'
         Label='Bouton Vue des tâches'
         Desc='Bouton d''accès aux bureaux virtuels et fenêtres ouvertes.'
         Tip='Explorer\Advanced\ShowTaskViewButton.'
@@ -161,7 +161,7 @@ $Tweaks = @(
         Desc='Désactivé : widgets coupés pour tous les utilisateurs du poste.'
         Tip='HKLM\SOFTWARE\Policies\Microsoft\Dsh\AllowNewsAndInterests = 0 (TaskbarDa protégée sur les builds récentes).'
         Reg=@( @{ P='HKLM\SOFTWARE\Policies\Microsoft\Dsh'; N='AllowNewsAndInterests'; T='DWord'; On=$null; Off=0; D=1 }) }
-    [pscustomobject]@{ Id='EndTask'; Page='Perso'; Group='Barre des tâches'; MinBuild=22631; Effect='E'
+    [pscustomobject]@{ Id='EndTask'; Page='Perso'; Group='Barre des tâches'; MinBuild=22631; Effect='I'
         Label='« Fin de tâche » au clic droit'
         Desc='Ferme de force une application bloquée depuis son icône, sans passer par le Gestionnaire des tâches.'
         Tip='Explorer\Advanced\TaskbarDeveloperSettings\TaskbarEndTask (Windows 11 23H2+).'
@@ -188,12 +188,12 @@ $Tweaks = @(
         Tip='Explorer\Advanced\LaunchTo : 2 Accueil / Accès rapide, 1 Ce PC, 3 Téléchargements, 4 OneDrive (Windows 11).'
         Options=@( @{ L='Accueil'; V=2 }, @{ L='Ce PC'; V=1 }, @{ L='Téléchargements'; V=3; H=($Build -lt 22000) }, @{ L='OneDrive'; V=4; H=$true })
         Reg=@( @{ P=$ADV; N='LaunchTo'; T='DWord'; D=2 }) }
-    [pscustomobject]@{ Id='FileExt'; Page='Perso'; Group='Explorateur, souris et presse-papiers'; MinBuild=0; Effect='E'
+    [pscustomobject]@{ Id='FileExt'; Page='Perso'; Group='Explorateur, souris et presse-papiers'; MinBuild=0; Effect='I'
         Label='Afficher les extensions de fichiers'
         Desc='Affiche .pdf, .exe, .docx... Évite de confondre « facture.pdf.exe » avec un PDF.'
         Tip='Explorer\Advanced\HideFileExt = 0.'
         Reg=@( @{ P=$ADV; N='HideFileExt'; T='DWord'; On=0; Off=1; D=1 }) }
-    [pscustomobject]@{ Id='Hidden'; Page='Perso'; Group='Explorateur, souris et presse-papiers'; MinBuild=0; Effect='E'
+    [pscustomobject]@{ Id='Hidden'; Page='Perso'; Group='Explorateur, souris et presse-papiers'; MinBuild=0; Effect='I'
         Label='Afficher les fichiers cachés'
         Desc='Affiche les fichiers et dossiers marqués « caché » (AppData, etc.).'
         Tip='Explorer\Advanced\Hidden = 1 (affichés) / 2 (masqués).'
@@ -203,7 +203,7 @@ $Tweaks = @(
         Desc='Affiche directement toutes les options, sans passer par « Afficher plus d''options ».'
         Tip='HKCU\Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32 (défaut vide).'
         Reg=@( @{ P='HKCU\Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32'; T='Key'; KillPath='HKCU\Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}' }) }
-    [pscustomobject]@{ Id='SyncAds'; Page='Perso'; Group='Explorateur, souris et presse-papiers'; MinBuild=0; Effect='E'
+    [pscustomobject]@{ Id='SyncAds'; Page='Perso'; Group='Explorateur, souris et presse-papiers'; MinBuild=0; Effect='I'
         Label='Bandeaux publicitaires OneDrive / Microsoft 365'
         Desc='Messages promotionnels affichés en haut des fenêtres de l''Explorateur.'
         Tip='Explorer\Advanced\ShowSyncProviderNotifications.'
@@ -214,9 +214,9 @@ $Tweaks = @(
         Tip='HKLM\SYSTEM\CurrentControlSet\Control\FileSystem\LongPathsEnabled (applications longPathAware uniquement).'
         Reg=@( @{ P='HKLM\SYSTEM\CurrentControlSet\Control\FileSystem'; N='LongPathsEnabled'; T='DWord'; On=1; Off=0; D=0 }) }
 
-    [pscustomobject]@{ Id='SettingsAgent'; Need='CopilotPlus|Entreprise'; Page='Perso'; Group='Intelligence artificielle'; MinBuild=26100; Effect='P'
+    [pscustomobject]@{ Id='SettingsAgent'; Need='CopilotPlus'; Page='Perso'; Group='Intelligence artificielle'; MinBuild=26100; Effect='P'
         Label='Expérience de recherche agentique'
-        Desc='Agent IA de la recherche des Paramètres (langage naturel). Désactivé : recherche indexée et sémantique uniquement. Stratégie honorée sur Entreprise / Éducation, non prise en charge sur Pro.'
+        Desc='Agent IA de la recherche des Paramètres (langage naturel), PC Copilot+. Désactivé : recherche indexée et sémantique uniquement, à la réouverture des Paramètres (valeur de registre prise en compte sur toutes les éditions).'
         Tip='HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsAI\DisableSettingsAgent = 1 (Policy CSP WindowsAI).'
         Reg=@( @{ P='HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsAI'; N='DisableSettingsAgent'; T='DWord'; On=$null; Off=1; D=0 }) }
     [pscustomobject]@{ Id='Recall'; Need='CopilotPlus'; Page='Perso'; Group='Intelligence artificielle'; MinBuild=26100; Effect='R'
@@ -225,11 +225,13 @@ $Tweaks = @(
         Tip='HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsAI : AllowRecallEnablement = 0, DisableAIDataAnalysis = 1 (24H2 KB5055627+).'
         Reg=@( @{ P='HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsAI'; N='AllowRecallEnablement'; T='DWord'; On=$null; Off=0; D=1 }
                @{ P='HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsAI'; N='DisableAIDataAnalysis'; T='DWord'; On=$null; Off=1; D=0 }) }
-    [pscustomobject]@{ Id='ClickToDo'; Need='CopilotPlus'; Page='Perso'; Group='Intelligence artificielle'; MinBuild=26100; Effect='L'
+    [pscustomobject]@{ Id='ClickToDo'; Need='CopilotPlus'; Page='Perso'; Group='Intelligence artificielle'; MinBuild=26100; Effect='I'
         Label='Click to Do'
         Desc='Actions IA sur le contenu affiché (Win + clic, Win + Q). PC Copilot+ uniquement.'
-        Tip='HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsAI\DisableClickToDo = 1.'
-        Reg=@( @{ P='HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsAI'; N='DisableClickToDo'; T='DWord'; On=$null; Off=1; D=0 }) }
+        Tip='DisableClickToDo = 1 : stratégie machine (HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsAI), stratégie du compte (HKCU\Software\Policies\Microsoft\Windows\WindowsAI) et réglage du compte (HKCU\Software\Microsoft\Windows\Shell\ClickToDo, interrupteur de Paramètres > Confidentialité). Avant : stratégie machine seule, l''interrupteur du compte restait actif.'
+        Reg=@( @{ P='HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsAI'; N='DisableClickToDo'; T='DWord'; On=$null; Off=1; D=0 }
+               @{ P='HKCU\Software\Policies\Microsoft\Windows\WindowsAI'; N='DisableClickToDo'; T='DWord'; On=$null; Off=1; D=0 }
+               @{ P='HKCU\Software\Microsoft\Windows\Shell\ClickToDo'; N='DisableClickToDo'; T='DWord'; On=0; Off=1; D=0 }) }
     [pscustomobject]@{ Id='NotepadAI'; Need='Notepad'; Page='Perso'; Group='Intelligence artificielle'; MinBuild=22621; Effect='I'
         Label='Outils d''écriture du Bloc-notes'
         Desc='Réécrire, Résumer, Écrire (Copilot). Désactivé : toutes les fonctions IA du Bloc-notes masquées, effectif à la réouverture du Bloc-notes (11.2503.16.0+).'
@@ -248,6 +250,33 @@ $Tweaks = @(
         Tip='HKLM\SOFTWARE\Policies\Microsoft\Edge : HubsSidebarEnabled = 0 (barre latérale) et Microsoft365CopilotChatIconEnabled = 0 (bouton Copilot de la barre d''outils : selon Microsoft, seule stratégie qui le contrôle). Pris en compte au prochain lancement d''Edge.'
         Reg=@( @{ P='HKLM\SOFTWARE\Policies\Microsoft\Edge'; N='HubsSidebarEnabled'; T='DWord'; On=$null; Off=0; D=1 }
                @{ P='HKLM\SOFTWARE\Policies\Microsoft\Edge'; N='Microsoft365CopilotChatIconEnabled'; T='DWord'; On=$null; Off=0; D=1 }) }
+    [pscustomobject]@{ Id='WindowsCopilot'; Page='Perso'; Group='Intelligence artificielle'; MinBuild=22621; Effect='E'
+        Label='Copilot dans Windows'
+        Desc='Assistant Copilot de Windows (touche Copilot, Win + C, barre des tâches). Désactivé : Copilot coupé pour tous les comptes. L''application Copilot elle-même se retire depuis Applications préinstallées.'
+        Tip='TurnOffWindowsCopilot = 1 : HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot et HKCU\Software\Policies\Microsoft\Windows\WindowsCopilot ; bouton de la barre des tâches : Explorer\Advanced\ShowCopilotButton = 0.'
+        Reg=@( @{ P='HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot'; N='TurnOffWindowsCopilot'; T='DWord'; On=$null; Off=1; D=0 }
+               @{ P='HKCU\Software\Policies\Microsoft\Windows\WindowsCopilot'; N='TurnOffWindowsCopilot'; T='DWord'; On=$null; Off=1; D=0 }
+               @{ P=$ADV; N='ShowCopilotButton'; T='DWord'; On=$null; Off=0; D=1 }) }
+    [pscustomobject]@{ Id='ExplorerPreload'; Page='Perso'; Group='Explorateur, souris et presse-papiers'; MinBuild=26220; Effect='E'
+        Label='Préchargement de l''Explorateur de fichiers'
+        Desc='Explorateur gardé chargé en arrière-plan pour s''ouvrir plus vite (Options des dossiers > Affichage, « Activer le préchargement des fenêtres »). Désactivé : mémoire libérée, ouverture un peu plus lente.'
+        Tip='Explorer\Advanced\ShouldPrelaunchFileExplorer = 0 (Windows 11 25H2 à jour, fonction encore en déploiement).'
+        Reg=@( @{ P=$ADV; N='ShouldPrelaunchFileExplorer'; T='DWord'; On=1; Off=0; D=1 }) }
+    [pscustomobject]@{ Id='SettingsTips'; Page='Secu'; Group='Publicités et suggestions'; MinBuild=0; Effect='P'
+        Label='Astuces en ligne de l''application Paramètres'
+        Desc='Conseils, vidéos et liens chargés depuis Internet dans les pages de Paramètres.'
+        Tip='HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer\AllowOnlineTips = 0 (stratégie « Autoriser les astuces en ligne »), à la réouverture des Paramètres.'
+        Reg=@( @{ P='HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer'; N='AllowOnlineTips'; T='DWord'; On=$null; Off=0; D=1 }) }
+    [pscustomobject]@{ Id='DeviceSearchHistory'; Page='Secu'; Group='Confidentialité'; MinBuild=0; Effect='I'
+        Label='Historique de recherche sur l''appareil'
+        Desc='Recherches faites dans la barre de recherche de Windows gardées sur le poste pour les suggestions.'
+        Tip='HKCU\Software\Microsoft\Windows\CurrentVersion\SearchSettings\IsDeviceSearchHistoryEnabled = 0 (Paramètres > Confidentialité > Autorisations de recherche).'
+        Reg=@( @{ P='HKCU\Software\Microsoft\Windows\CurrentVersion\SearchSettings'; N='IsDeviceSearchHistoryEnabled'; T='DWord'; On=1; Off=0; D=1 }) }
+    [pscustomobject]@{ Id='UnpairedDevices'; Page='Secu'; Group='Confidentialité'; MinBuild=0; Effect='I'
+        Label='Communication avec des appareils non couplés'
+        Desc='Applications autorisées à échanger avec des appareils sans fil non couplés au poste (balises, objets connectés).'
+        Tip='HKLM\...\CapabilityAccessManager\ConsentStore\bluetoothSync\Value = Allow / Deny (niveau machine).'
+        Reg=@( @{ P='HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\bluetoothSync'; N='Value'; T='String'; On='Allow'; Off='Deny'; D='Allow' }) }
     [pscustomobject]@{ Id='Location'; Page='Secu'; Group='Confidentialité'; MinBuild=0; Effect='I'
         Label='Localisation'
         Desc='Accès à la position du poste pour Windows et les applications (Cartes, Météo, fuseau horaire automatique...).'
@@ -276,17 +305,17 @@ $Tweaks = @(
             @{ P='HKLM\SOFTWARE\Policies\Microsoft\Windows\System'; N='PublishUserActivities'; T='DWord'; On=$null; Off=0; D=1 }
             @{ P='HKLM\SOFTWARE\Policies\Microsoft\Windows\System'; N='UploadUserActivities'; T='DWord'; On=$null; Off=0; D=1 }
             @{ P='HKLM\SOFTWARE\Policies\Microsoft\Windows\System'; N='EnableActivityFeed'; T='DWord'; On=$null; Off=0; D=1 }) }
-    [pscustomobject]@{ Id='TrackProgs'; Page='Secu'; Group='Confidentialité'; MinBuild=0; Effect='E'
+    [pscustomobject]@{ Id='TrackProgs'; Page='Secu'; Group='Confidentialité'; MinBuild=0; Effect='I'
         Label='Suivi des applications lancées'
         Desc='Mémorise les applications utilisées pour « Les plus utilisées » et la recherche.'
         Tip='Explorer\Advanced\Start_TrackProgs.'
         Reg=@( @{ P=$ADV; N='Start_TrackProgs'; T='DWord'; On=1; Off=0; D=1 }) }
-    [pscustomobject]@{ Id='Inking'; Page='Secu'; Group='Confidentialité'; MinBuild=0; Effect='L'
+    [pscustomobject]@{ Id='Inking'; Page='Secu'; Group='Confidentialité'; MinBuild=0; Effect='I'
         Label='Envoi des données de saisie à Microsoft'
         Desc='Envoi de données de frappe et d''écriture manuscrite pour améliorer la reconnaissance.'
         Tip='HKCU\Software\Microsoft\Input\TIPC\Enabled.'
         Reg=@( @{ P='HKCU\Software\Microsoft\Input\TIPC'; N='Enabled'; T='DWord'; On=1; Off=0; D=1 }) }
-    [pscustomobject]@{ Id='InkPerso'; Page='Secu'; Group='Confidentialité'; MinBuild=0; Effect='L'
+    [pscustomobject]@{ Id='InkPerso'; Page='Secu'; Group='Confidentialité'; MinBuild=0; Effect='I'
         Label='Dictionnaire personnel de saisie'
         Desc='Apprentissage local des mots et contacts de l''utilisateur pour les suggestions de frappe.'
         Tip='InputPersonalization\RestrictImplicitInkCollection / RestrictImplicitTextCollection = 1, TrainedDataStore\HarvestContacts = 0, Personalization\Settings\AcceptedPrivacyPolicy = 0.'
@@ -415,7 +444,7 @@ $Tweaks = @(
               -not ($off -and $n) }
         Set={ param($on) $k = Open-RegKey 'HKLM\SYSTEM\CurrentControlSet\Services\NetBT\Parameters\Interfaces'
               if ($k) { try { foreach ($i in $k.GetSubKeyNames()) { Set-RegValue "HKLM\SYSTEM\CurrentControlSet\Services\NetBT\Parameters\Interfaces\$i" 'NetbiosOptions' $(if ($on) { 0 } else { 2 }) } } finally { $k.Close() } } } }
-    [pscustomobject]@{ Id='WDigest'; Page='Secu'; Group='Sécurité'; MinBuild=0; Effect='R'
+    [pscustomobject]@{ Id='WDigest'; Page='Secu'; Group='Sécurité'; MinBuild=0; Effect='L'
         Label='WDigest (mots de passe en clair en mémoire)'
         Desc='Garde le mot de passe de session lisible en mémoire, récupérable par un logiciel malveillant. Recommandé : désactivé (défaut de Windows 10 / 11).'
         Tip='HKLM\SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest\UseLogonCredential : 0 / absent désactivé, 1 activé.'
@@ -526,6 +555,43 @@ $Tweaks = @(
 # icône de la carte de chaque groupe de réglages (nom du groupe = champ Group des réglages ; le test « Groupes de réglages :
 # icône » vérifie qu'aucun groupe n'en manque). Avant : « Explorateur, souris et presse-papiers » sans icône, trois clés
 # d'anciens groupes et un champ Desc lu nulle part
+# Pastille de recommandation de chaque réglage (comme O&O ShutUp10++) : V vert = conseillé sans inconvénient, O orange = selon
+# l'usage (une fonction de Windows change ou disparaît), R rouge = à réserver à un besoin précis (logiciels, sécurité, mises
+# à jour). Réglage absent de la table : pas de pastille
+$TweakRec = @{
+    # vert : recommandé
+    WebSearch = 'V'; StoreSuggest = 'V'; StartReco = 'V'; SilentApps = 'V'; AccountNotif = 'V'; SyncAds = 'V'; FileExt = 'V'; EndTask = 'V'
+    LongPaths = 'V'; SettingsAgent = 'V'; Recall = 'V'; ClickToDo = 'V'; WindowsCopilot = 'V'; SettingsTips = 'V'; DeviceSearchHistory = 'V'; UnpairedDevices = 'V'
+    Telemetry = 'V'; AppTelemetry = 'V'; CEIP = 'V'; ActivityHistory = 'V'; Inking = 'V'; InkPerso = 'V'; Tailored = 'V'; AdId = 'V'
+    SettingsSuggest = 'V'; SuggestNotif = 'V'; LockTips = 'V'; Tips = 'V'; Welcome = 'V'; Scoobe = 'V'; Smb1 = 'V'; Llmnr = 'V'
+    WDigest = 'V'; AutoRun = 'V'; DefPua = 'V'
+    # orange : selon l'usage
+    FastStartup = 'O'; Hibernate = 'O'; BackgroundApps = 'O'; SearchIndex = 'O'; DeliveryOpt = 'O'; PowerPlan = 'O'; VisualFx = 'O'; Hags = 'O'
+    HibernateMenu = 'O'; TrackDocs = 'O'; TaskbarAlign = 'O'; SearchMode = 'O'; TaskView = 'O'; Widgets = 'O'; MousePrecision = 'O'; ClipHistory = 'O'
+    LaunchTo = 'O'; Hidden = 'O'; ClassicMenu = 'O'; NotepadAI = 'O'; PaintAI = 'O'; EdgeSidebar = 'O'; ExplorerPreload = 'O'; Location = 'O'
+    TrackProgs = 'O'; ErrorReports = 'O'; LockCamera = 'O'; OnlineSpeech = 'O'; SettingsHome = 'O'; GameModeWin = 'O'; DnsProvider = 'O'; NetBios = 'O'
+    DefNet = 'O'; PsLog = 'O'; Rdp = 'O'; SmbSign = 'O'; AdminShares = 'O'; LsaPpl = 'O'
+    # rouge : besoin précis seulement
+    Firewall = 'R'; DefCfa = 'R'; Wsh = 'R'; UacLevel = 'R'; CameraOSD = 'R'; WuPolicy = 'R'; TargetRelease = 'R'
+}
+
+# valeur appliquée par « Appliquer les recommandations » (barre du bas) : $true / $false = fonction activée / désactivée,
+# sinon valeur du choix. Réglage de pure préférence (alignement, plan d'alimentation, DNS...) : absent, jamais modifié
+$TweakRecValue = @{
+    # V
+    WebSearch = $false; StoreSuggest = $false; StartReco = $false; SilentApps = $false; AccountNotif = $false; SyncAds = $false; FileExt = $true; EndTask = $true
+    LongPaths = $true; SettingsAgent = $false; Recall = $false; ClickToDo = $false; WindowsCopilot = $false; SettingsTips = $false; DeviceSearchHistory = $false; UnpairedDevices = $false
+    Telemetry = $false; AppTelemetry = $false; CEIP = $false; ActivityHistory = $false; Inking = $false; InkPerso = $false; Tailored = $false; AdId = $false
+    SettingsSuggest = $false; SuggestNotif = $false; LockTips = $false; Tips = $false; Welcome = $false; Scoobe = $false; Smb1 = $false; Llmnr = $false
+    WDigest = $false; AutoRun = $false; DefPua = $true
+    # O
+    BackgroundApps = $false; DeliveryOpt = $false; FastStartup = $false; TrackDocs = $false; TaskView = $false; Widgets = $false; ClassicMenu = $true; NotepadAI = $false
+    PaintAI = $false; EdgeSidebar = $false; Location = $false; TrackProgs = $false; ErrorReports = $false; LockCamera = $false; OnlineSpeech = $false; SettingsHome = $false
+    NetBios = $false; DefNet = $true; PsLog = $true; Rdp = $false; SmbSign = $true; AdminShares = $false; LsaPpl = $true
+    # R
+    DefCfa = $true; Wsh = $false; UacLevel = 'Always'; WuPolicy = 'Secu'
+}
+
 $GroupInfo = @{
     'Performances et alimentation'          = @{ Glyph=[string][char]0xE7E8 }
     'Menu démarrer'                         = @{ Glyph=[string][char]0xE8A9 }

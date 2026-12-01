@@ -331,6 +331,9 @@ $SoftXaml = @'
     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
     <DockPanel Margin="0,0,0,10">
       <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+        <!-- Mes applications : filtre des applications préinstallées par Windows (bloatwares), bouton bascule -->
+        <Button x:Name="FBloat" Style="{DynamicResource ActionBtn}" Height="30" Padding="12,0" Margin="0,0,10,0" Visibility="Collapsed"
+                ToolTip="Afficher seulement les applications préinstallées par Windows (Actualités, Clipchamp, Copilot...) ; nouveau clic : tout afficher"/>
         <!-- même champ que la recherche globale : pastille arrondie, loupe, contour bleu au focus -->
         <Border x:Name="FindBox" Width="240" Height="30" CornerRadius="15" Background="{DynamicResource BgBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1.5" VerticalAlignment="Center" Cursor="IBeam">
           <Grid>

@@ -10,6 +10,10 @@ public static class Shell {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr h, int msg, IntPtr wp, string lp, int flags, int timeout, out IntPtr result);
     // WM_SETTINGCHANGE diffusé à toutes les fenêtres (section de win.ini modifiée, ex. « windows » pour l'imprimante par
     // défaut) ; SMTO_ABORTIFHUNG, 1 s au plus par fenêtre
+    // fenêtres de l'Explorateur et icônes rafraîchies (SHCNE_ASSOCCHANGED, SHCNF_IDLIST) : extensions et fichiers cachés
+    // pris en compte sans relancer l'Explorateur
+    [DllImport("shell32.dll")] static extern void SHChangeNotify(int e, uint f, IntPtr a, IntPtr b);
+    public static void NotifyShellRefresh() { SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero); }
     public static bool NotifySettingChange(string section) { IntPtr r; return SendMessageTimeout(new IntPtr(0xFFFF), 0x001A, IntPtr.Zero, section, 2, 1000, out r) != IntPtr.Zero; }
     // chaîne indirecte « @%SystemRoot%\system32\input.dll,-5000 » (noms traduits des claviers) ; null si introuvable
     [DllImport("shlwapi.dll", CharSet = CharSet.Unicode)] static extern int SHLoadIndirectString(string src, StringBuilder buf, int cch, IntPtr res);
