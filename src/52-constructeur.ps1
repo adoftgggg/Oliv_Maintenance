@@ -491,7 +491,7 @@ function Update-OemInstallButton {
     $chk = @($all | Where-Object { $InfoUI.OemSel -and $InfoUI.OemSel["$($_.Id)"] }).Count
     $InfoUI.OemInstBtn.Content = Get-InstallLabel $all.Count $chk
     # pendant une tâche : installation mise en file d'attente
-    $InfoUI.OemInstBtn.IsEnabled = $all.Count -gt 0 -and -not $Sync.OemRunning -and -not $Sync.OemInstalling
+    $InfoUI.OemInstBtn.IsEnabled = $all.Count -gt 0 -and -not $Sync.OemRunning -and -not (Test-OemInstallBusy)
     Update-AllInstallButton
 }
 # texte et couleur d'état d'une mise à jour constructeur en cours d'installation (mêmes règles que les logiciels)

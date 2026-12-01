@@ -568,7 +568,7 @@ function Update-WuInstallButton {
     if (-not $InfoUI.WuBtn) { return }
     $all = @($Sync.WuPending.Items | Where-Object { $_ })
     $InfoUI.WuBtn.Content = Get-InstallLabel $all.Count @(Get-WuChecked).Count
-    $InfoUI.WuBtn.IsEnabled = $all.Count -gt 0
+    $InfoUI.WuBtn.IsEnabled = $all.Count -gt 0 -and -not (Test-WuInstallBusy)
     Update-AllInstallButton
 }
 # Libellé court d'une mise à jour Windows (titre complet en info-bulle) : produit et version.

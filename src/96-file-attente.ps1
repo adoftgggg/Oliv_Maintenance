@@ -3,6 +3,10 @@
 # Éléments : Kind = 'Worker' (tâches du worker : Ids, Params, WuSel) ou 'Oem' (mises à jour constructeur : Ids) ; Label.
 # Bandeau d'activité « File d'attente » (bouton Vider) ; vidée si la tâche en cours est interrompue.
 $RunQueue = [Collections.Generic.List[object]]::new()
+$ChainLogs = @()
+# mises à jour Windows / constructeur en cours ou en file d'attente : boutons d'installation grisés (pas de doublon)
+function Test-WuInstallBusy { [bool](($Sync.Running -and @($Sync.Selected) -contains 'WuInstall') -or @($RunQueue | Where-Object { $_.Kind -eq 'Worker' -and @($_.Ids) -contains 'WuInstall' }).Count) }
+function Test-OemInstallBusy { [bool]($Sync.OemInstalling -or $BgJobs.ContainsKey('OemInst') -or @($RunQueue | Where-Object { $_.Kind -eq 'Oem' }).Count) }
 function Test-RunBusy { [bool]($Sync.Running -or $Sync.OemInstalling -or $BgJobs.ContainsKey('OemInst')) }
 # action demandée : lancée tout de suite si rien ne tourne (et file vide), sinon ajoutée à la file
 function Request-Run([hashtable]$Item) {
@@ -38,6 +42,7 @@ function Clear-RunQueue([string]$Why) {
     $RunQueue.Clear(); Update-QueueInfo
 }
 function Update-QueueInfo {
+    try { Update-WuInstallButton; Update-OemInstallButton } catch { Write-Ignored 'Boutons d''installation' $_ }
     if (-not $RunQueue.Count) { Remove-BgActivity 'Queue'; return }
     $txt = "File d'attente : " + (@($RunQueue | ForEach-Object { $_.Label }) -join '  >  ')
     Set-BgActivity 'Queue' $txt 0 'Actions lancées automatiquement, dans cet ordre, à la fin de ce qui est en cours.' { if (Confirm-Action "Vider la file d'attente ?`n`nLes actions en attente ne seront pas lancées.") { Clear-RunQueue 'à la demande' } }
@@ -61,5 +66,7 @@ function Update-AllInstallButton {
     if (-not $InfoUI.AllInstBtn) { return }
     $n = @($Sync.WuPending.Items | Where-Object { $_ -and $_.Id }).Count + @($Sync.OemResult.Items | Where-Object { $_ -and $_.Id }).Count
     $InfoUI.AllInstBtn.Content = $(if ($n) { "Tout installer ($n)" } else { 'Tout installer' })
-    $InfoUI.AllInstBtn.IsEnabled = $n -gt 0 -and -not $Sync.WuSearching -and -not $Sync.OemRunning
+    $busy = (Test-WuInstallBusy) -or (Test-OemInstallBusy)
+    $InfoUI.AllInstBtn.IsEnabled = $n -gt 0 -and -not $Sync.WuSearching -and -not $Sync.OemRunning -and -not $busy
+    $InfoUI.AllInstBtn.ToolTip = $(if ($busy) { 'Installation déjà en cours ou en attente' } else { 'Installe toutes les mises à jour trouvées : Windows Update d''abord, puis constructeur' })
 }

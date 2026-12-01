@@ -228,7 +228,9 @@ function Get-StagedRow { @(@($TweakRows) + @($StartupRows) | Where-Object { $nul
 # ou résultat de la dernière tâche (fermable). Appliquer : sélection présente hors traitement ; Interrompre : pendant un traitement.
 function Update-Footer {
     if (-not $Ui.Footer) { return }
-    $run = [bool]$Sync.Running
+    # installation constructeur (hors worker) : même pied de page qu'une tâche, avancement au même endroit
+    $oem = [bool]$Sync.OemInstalling -and -not $Sync.Running
+    $run = [bool]$Sync.Running -or $oem
     $sel = (-not $run) -and [int]$Sync.SelCount -gt 0 -and $Sync.CurPage -notin 'Info', 'Settings'
     $keep = (-not $run) -and [bool]$Sync.FooterKeep
     $set = { param($el, [bool]$on) $v = $(if ($on) { 'Visible' } else { 'Collapsed' }); if ("$($el.Visibility)" -ne $v) { $el.Visibility = $v } }
@@ -237,7 +239,8 @@ function Update-Footer {
     & $set $Ui.Footer ($run -or $sel -or $keep -or $rec)
     & $set $Ui.RunBtn ($sel -or ($rec -and -not $run))
     if ($Ui.RecBtn) { & $set $Ui.RecBtn $rec }
-    & $set $Ui.StopBtn $run
+    # Interrompre : tâches du worker seulement (une installation constructeur, BIOS compris, ne s'interrompt pas)
+    & $set $Ui.StopBtn ([bool]$Sync.Running)
     & $set $Ui.AutoReboot ($run -and [bool]$Sync.RebootPossible)
     & $set $Ui.FooterStatus ($run -or $keep)
     & $set $Ui.FooterClose $keep

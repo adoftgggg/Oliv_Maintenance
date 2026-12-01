@@ -84,6 +84,11 @@ function Watch-Oem {
     if ($Sync.OemInstFinished) {
         $Sync.OemInstFinished = $false; $InfoUI.OemSel = @{}
         Write-UiLog "Installation des mises à jour constructeur terminée - journal : $($Sync.OemLog)"
+        # fin de chaîne (Tout installer) ou installation seule : « Terminé » et journal dans le pied de page, comme une tâche
+        $Ui.ProgressBar.IsIndeterminate = $false; $Ui.ProgressBar.Value = 100
+        $pre = $(if ($Script:ChainLogs.Count) { 'Toutes les mises à jour terminées' } else { 'Mises à jour constructeur terminées' })
+        Set-RunInfoLog "$pre - journal constructeur : " $Sync.OemLog $Ui.StatusText
+        $Script:ChainLogs = @(); $Sync.FooterKeep = $true
         try { Add-OemRunToSession } catch { Write-FileLog "Rapport (constructeur) : $($_.Exception.Message)" 'WARN' }
         $its = @(); if ($Sync.OemRun) { $its = @($Sync.OemRun.Items.Values) }
         $nOk = @($its | Where-Object { $_.State -eq 'ok' }).Count; $nKo = @($its | Where-Object { $_.State -eq 'fail' }).Count
@@ -131,9 +136,20 @@ function Update-Periodic {
     }
 }
 
+# installation constructeur en cours (hors worker) : avancement affiché dans le pied de page, comme Windows Update
+function Update-OemFooter {
+    if (-not $Sync.OemInstalling) { return }
+    $run = $Sync.OemRun
+    $pct = $(if ($run) { [double]$run.Pct } else { -1 })
+    $step = $(if ($run -and $run.Step) { "$($run.Step)" } else { "$($Sync.OemInstStatus)" })
+    $Ui.ProgressBar.IsIndeterminate = $pct -lt 0
+    if ($pct -ge 0) { $Ui.ProgressBar.Value = [math]::Min([double]100, $pct) }
+    $Ui.StatusText.Text = 'Mises à jour constructeur : {0}{1}  ·  {2:hh\:mm\:ss}' -f $step, $(if ($pct -ge 0) { ' - {0:N0} %' -f [math]::Floor($pct) } else { '' }), ([DateTime]::Now - $Sync.OemStart)
+    $Sync.FooterKeep = $true
+}
 # tâches en cours : avancement réel (tâche et ensemble), sans estimation de temps restant
 function Update-RunProgress {
-    if (-not $Sync.Running) { return }
+    if (-not $Sync.Running) { Update-OemFooter; return }
     $pct = [double]$Sync.TaskPct
     $nT = [math]::Max(1, [int]$Sync.TaskCount); $it = [math]::Max(1, [int]$Sync.TaskIdx)
     $known = $pct -ge 0

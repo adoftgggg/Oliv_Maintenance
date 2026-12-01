@@ -8,7 +8,7 @@ function Set-Busy([bool]$Busy) {
     foreach ($c in @($RepDism, $RepSfc, $RepChk)) { $c.IsEnabled = -not $Busy }
     Update-RepairButton
     # installation Windows Update possible pendant une tâche : mise en file d'attente (96-file-attente.ps1)
-    if ($InfoUI.WuBtn) { $InfoUI.WuBtn.IsEnabled = $Sync.WuPending -and (@($Sync.WuPending.Items).Count -gt 0) }
+    Update-WuInstallButton
     Update-AllSearchButton
     # mises à jour constructeur : ni recherche ni installation pendant une tâche (même règle que Windows Update)
     if ($InfoUI.OemBtn -and -not $Sync.OemRunning -and -not $Sync.OemInstalling) { $InfoUI.OemBtn.IsEnabled = -not $Busy }
@@ -87,6 +87,12 @@ function Complete-Run {
     try { $Sync.PS.Runspace.Dispose(); $Sync.PS.Dispose() } catch {}
     Set-Busy $false
     Set-RunInfoLog "$($Sync.Status) - journal : " $Sync.LogFile $Ui.StatusText
+    # suite prévue dans la file d'attente : pas de « Terminé » tant que tout n'est pas fini, journal gardé pour le bilan final
+    if ($RunQueue.Count -and -not $Sync.Aborted) {
+        $Script:ChainLogs += @(@{ Label = "$($Sync.Labels[@($Sync.Selected)[0]])"; Path = $Sync.LogFile })
+        $Ui.StatusText.Text = '{0} : fait  ·  suite : {1}...' -f $(if (@($Sync.Selected) -contains 'WuInstall') { 'Mises à jour Windows' } else { 'Tâche' }), $RunQueue[0].Label
+        $Ui.ProgressBar.IsIndeterminate = $true
+    }
     try { Add-RunToSession } catch { Write-FileLog "Rapport d'intervention : $($_.Exception.Message)" 'WARN' }
     $dur = [DateTime]::Now - $Sync.RunStart
     $nErr = @($Sync.TaskResults | Where-Object { $_.Err }).Count
