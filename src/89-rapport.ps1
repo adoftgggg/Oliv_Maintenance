@@ -80,4 +80,4 @@ function Get-OemImportance($Item) {
     @{ Level = $lv; Label = $ImportanceLabels[$lv]; Basis = "estimée : $why" }
 }
 
-$Ui.HistoryBtn.Add_Click({ try { Show-History } catch { Write-UiLog "Historique du poste : $($_.Exception.Message)" 'ERROR' } })
+$Ui.HistoryBtn.Add_Click({ try { Start-HistoryRead } catch { Write-UiLog "Historique du poste : $($_.Exception.Message)" 'ERROR' } })

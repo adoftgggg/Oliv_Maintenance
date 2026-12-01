@@ -90,8 +90,12 @@ function Invoke-Native([string]$FilePath, [string[]]$ArgumentList) {
         $copy = Join-Path $dst (Split-Path $Exe -Leaf)
         $sig = Get-AuthenticodeSignature -LiteralPath $copy
         if ("$($sig.Status)" -ne 'Valid' -or "$($sig.SignerCertificate.Subject)" -notmatch 'O="?HP Inc') { throw "HP Image Assistant ($Exe) : signature HP absente ou invalide, outil non exécuté." }
-        $bad = @(Get-ChildItem -LiteralPath $dst -Recurse -File -Force | Where-Object { $_.Extension -in '.exe', '.dll' -and "$((Get-AuthenticodeSignature -LiteralPath $_.FullName).Status)" -ne 'Valid' })
-        if ($bad.Count) { throw ('HP Image Assistant ({0}) : {1} fichier(s) sans signature valide ({2}...), outil non exécuté.' -f $Exe, $bad.Count, (@($bad | Select-Object -First 3 | ForEach-Object { $_.Name }) -join ', ')) }
+        # chaque programme et bibliothèque copié : signature valide ET éditeur HP Inc. ou Microsoft (avant : signature valide de
+        # n'importe quel éditeur, une DLL signée par un tiers pouvait être chargée en administrateur)
+        $bad = @(Get-ChildItem -LiteralPath $dst -Recurse -File -Force | Where-Object { $_.Extension -in '.exe', '.dll' } | Where-Object {
+            $sg = Get-AuthenticodeSignature -LiteralPath $_.FullName
+            "$($sg.Status)" -ne 'Valid' -or "$($sg.SignerCertificate.Subject)" -notmatch 'O="?(HP Inc|Microsoft Corporation)\b' })
+        if ($bad.Count) { throw ('HP Image Assistant ({0}) : {1} fichier(s) sans signature valide de HP ou Microsoft ({2}...), outil non exécuté.' -f $Exe, $bad.Count, (@($bad | Select-Object -First 3 | ForEach-Object { $_.Name }) -join ', ')) }
         $copy
     }
     function Get-WuDriverItem([int]$Step, [int]$Steps) {

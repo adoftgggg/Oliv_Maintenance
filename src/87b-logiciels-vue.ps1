@@ -311,21 +311,29 @@ function Test-SoftUpgrading { [bool]($Sync.Running -and $Sync.Selected -contains
 # octets du téléchargement en cours (fichier le plus gros modifié depuis le début de l'étape dans les dossiers temporaires
 # de winget : compte administrateur, et compte de l'utilisateur pour les logiciels installés dans son profil) ; relu au plus
 # une fois par seconde
+# octets déjà téléchargés par winget : taille du fichier en cours (lecture instantanée) ; le parcours des dossiers
+# %TEMP%\WinGet, qui repère ce fichier, se fait en arrière-plan toutes les 5 s (avant : sur le fil de l'interface, fenêtre
+# figée avec un gros dossier de téléchargement)
+$SoftDlScanScript = @'
+$q = $Sync.SoftDlReq; $max = [double]0; $file = $null
+foreach ($d in @($q.Dirs)) {
+    if (-not $d -or -not [IO.Directory]::Exists($d)) { continue }
+    try { foreach ($f in [IO.DirectoryInfo]::new($d).EnumerateFiles('*', 'AllDirectories')) { if ($f.LastWriteTime -ge $q.Since -and $f.Length -gt $max) { $max = [double]$f.Length; $file = $f.FullName } } } catch { Write-Ignored 'Dossier de téléchargement de winget' $_ }
+}
+$Sync.SoftDlRes = @{ Id = $q.Id; File = $file; Size = $max }
+'@
 function Get-SoftDownloadByte($It) {
     if ($It.DlAt -and ([DateTime]::Now - $It.DlAt).TotalMilliseconds -lt 1000) { return [double]$It.DlBytes }
     $It.DlAt = [DateTime]::Now
-    # fichier en cours déjà repéré : sa seule taille relue ; dossiers parcourus de nouveau toutes les 5 s seulement (avant :
-    # parcours récursif de %TEMP%\WinGet chaque seconde sur le fil d'interface)
-    if ($It.DlFile -and $It.DlScan -and ([DateTime]::Now - $It.DlScan).TotalSeconds -lt 5) {
-        $fi = [IO.FileInfo]::new($It.DlFile); if ($fi.Exists) { $It.DlBytes = [double]$fi.Length; return [double]$fi.Length }
+    $r = $Sync.SoftDlRes
+    if ($r -and "$($r.Id)" -eq "$($It.Name)" -and $r.File) { $It.DlFile = $r.File }
+    if ($It.DlFile) { $fi = [IO.FileInfo]::new($It.DlFile); if ($fi.Exists) { $It.DlBytes = [double]$fi.Length } }
+    if ((-not $It.DlScan -or ([DateTime]::Now - $It.DlScan).TotalSeconds -ge 5) -and -not $BgJobs.ContainsKey('SoftDl')) {
+        $It.DlScan = [DateTime]::Now
+        $Sync.SoftDlReq = @{ Id = "$($It.Name)"; Since = $It.PhaseT.AddSeconds(-5); Dirs = @(@("$env:TEMP\WinGet", $(if ($Sync.UserProfile) { "$($Sync.UserProfile)\AppData\Local\Temp\WinGet" })) | Where-Object { $_ } | Select-Object -Unique) }
+        Start-BgJob 'SoftDl' $SoftDlScanScript
     }
-    $max = [double]0; $file = $null; $since = $It.PhaseT.AddSeconds(-5)
-    foreach ($d in @("$env:TEMP\WinGet", $(if ($Sync.UserProfile) { "$($Sync.UserProfile)\AppData\Local\Temp\WinGet" })) | Select-Object -Unique) {
-        if (-not $d -or -not [IO.Directory]::Exists($d)) { continue }
-        try { foreach ($f in [IO.DirectoryInfo]::new($d).EnumerateFiles('*', 'AllDirectories')) { if ($f.LastWriteTime -ge $since -and $f.Length -gt $max) { $max = [double]$f.Length; $file = $f.FullName } } } catch { Write-Ignored 'Progression du téléchargement' $_ }
-    }
-    $It.DlFile = $file; $It.DlScan = [DateTime]::Now
-    $It.DlBytes = $max; $max
+    [double]$It.DlBytes
 }
 function Get-SoftItemText($It) {
     switch ("$($It.State)") {

@@ -49,8 +49,46 @@ function Format-HistoryLine($Rows) {
     if (-not $lines.Count) { $lines.Add('Aucune action ne correspond au filtre.') }
     @($lines)
 }
-function Show-History {
-    $rows = @(Get-HistoryRow)
+# lecture, fusion et tri de l'historique en arrière-plan (avant : sur le fil de l'interface, fenêtre figée plusieurs secondes
+# sur un long historique) ; même résultat que Get-HistoryRow, gardée pour les autres appels
+$HistReadScript = @'
+$q = $Sync.HistReq; $out = [Collections.Generic.List[object]]::new()
+foreach ($f in @($q.Files)) {
+    if (-not [IO.File]::Exists($f)) { continue }
+    $soft = $f -like '*logiciels-historique.jsonl'
+    $ls = @([IO.File]::ReadAllLines($f, [Text.Encoding]::UTF8) | Where-Object { $_.Trim() })
+    for ($i = 0; $i -lt $ls.Count; $i += 500) {
+        $part = @($ls[$i..([math]::Min($i + 499, $ls.Count - 1))])
+        $all = $null; try { $all = ConvertFrom-Json -InputObject ('[' + ($part -join ',') + ']') -ErrorAction Stop } catch { $all = $null }
+        if ($null -eq $all) { $all = @(foreach ($l in $part) { try { ConvertFrom-Json -InputObject $l -ErrorAction Stop } catch { Write-Ignored 'Historique : ligne illisible ignorée' $_ } }) }
+        foreach ($r in $all) {
+            if (-not $r) { continue }
+            try { $d = [DateTime]$r.Date } catch { continue }
+            if (-not $soft) { $out.Add([pscustomobject]@{ D = $d; Cat = "$($r.Cat)"; Title = "$($r.Title)"; Result = "$($r.Result)" }) }
+            else {
+                $res = $(if ($r.Ok) { $(if ($r.From -and $r.To) { "$($r.From) > $($r.To)" } elseif ($r.To) { "installé ($($r.To))" } else { 'réussi' }) } else { 'échec (code {0})' -f $r.Code })
+                $out.Add([pscustomobject]@{ D = $d; Cat = 'Logiciels'; Title = "$($r.Name)"; Result = $res })
+            }
+        }
+    }
+}
+$seen = @{}
+$Sync.HistRows = @($out | Sort-Object D -Descending | Where-Object { $k = '{0:yyyyMMddHHmm}|{1}' -f $_.D, $_.Title; if ($seen[$k]) { $false } else { $seen[$k] = 1; $true } })
+'@
+function Start-HistoryRead {
+    if ($BgJobs.ContainsKey('Hist')) { return }
+    $Sync.HistRows = $null
+    $Sync.HistReq = @{ Files = @(foreach ($n in 'historique.jsonl', 'logiciels-historique.jsonl') { Join-Path (Get-LogPath 'Etat') $n }) }
+    $Ui.HistoryBtn.IsEnabled = $false; $Ui.HistoryBtn.Tag = $Ui.HistoryBtn.Content; $Ui.HistoryBtn.Content = 'Lecture...'
+    $BgJobDone['Hist'] = {
+        $Ui.HistoryBtn.IsEnabled = $true; if ($Ui.HistoryBtn.Tag) { $Ui.HistoryBtn.Content = $Ui.HistoryBtn.Tag }
+        if ($null -eq $Sync.HistRows) { Write-UiLog 'Historique du poste : lecture impossible.' 'ERROR'; Show-Info 'Lecture de l''historique du poste impossible.' 'Error'; return }
+        try { Show-History @($Sync.HistRows) } catch { Write-UiLog "Historique du poste : $($_.Exception.Message)" 'ERROR' }
+    }
+    Start-BgJob 'Hist' $HistReadScript
+}
+function Show-History($Rows) {
+    $rows = $(if ($null -ne $Rows) { @($Rows) } else { @(Get-HistoryRow) })
     if (-not $rows.Count) { Show-Info "Historique du poste`n`nAucune action enregistrée pour l'instant."; return }
     $st = @{ Rows = $rows; Cat = ''; Q = ''; Box = $null; Count = $null }
     $bar = [Windows.Controls.DockPanel]::new(); $bar.LastChildFill = $true

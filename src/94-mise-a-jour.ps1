@@ -46,7 +46,7 @@ $UpdDlScript = @'
 $p = $Sync.UpdDl; $st = $Sync.UpdDlState
 try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-    $rq = [Net.HttpWebRequest]::Create($p.Url); $rq.UserAgent = 'Oliv_Maintenance'; $rq.Timeout = 20000
+    $rq = [Net.HttpWebRequest]::Create($p.Url); $rq.UserAgent = 'Oliv_Maintenance'; $rq.Timeout = 20000; $rq.ReadWriteTimeout = 30000
     try { $rs = $rq.GetResponse() }
     catch [Net.WebException] {
         # 404 : version annoncée retirée du dépôt entre la recherche et le clic (nouvelle publication) -> dernière version relue puis téléchargée
@@ -63,15 +63,23 @@ try {
         if ("$($j.body)" -match '(?i)SHA-?256\W+([0-9a-f]{64})') { $p.Digest = 'sha256:' + $Matches[1].ToLower() }
         if ("$($j.body)" -match '(?i)taille\W+(\d+)\s*octets') { $p.Size = [long]$Matches[1] }
         $st.Retarget = $v
-        $rq = [Net.HttpWebRequest]::Create($p.Url); $rq.UserAgent = 'Oliv_Maintenance'; $rq.Timeout = 20000
+        $rq = [Net.HttpWebRequest]::Create($p.Url); $rq.UserAgent = 'Oliv_Maintenance'; $rq.Timeout = 20000; $rq.ReadWriteTimeout = 30000
         $rs = $rq.GetResponse()
     }
     [void][IO.Directory]::CreateDirectory((Split-Path $p.Dest))
     $part = $p.Dest + '.part'
     $tot = [long]$rs.ContentLength; $in = $rs.GetResponseStream()
-    $out = [IO.File]::Create($part); $buf = New-Object byte[] 65536; $done = 0L
-    try { while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) { $out.Write($buf, 0, $n); $done += $n; if ($tot -gt 0) { $st.Pct = [int](100 * $done / $tot) } } }
-    finally { $out.Close(); $in.Close(); $rs.Close() }
+    # délais : 30 s sans aucun octet reçu (ReadWriteTimeout, avant 5 min par défaut) et 15 min au total (avant : aucune limite,
+    # un réseau au compte-gouttes gardait le téléchargement ouvert indéfiniment) ; .part supprimé en cas d'échec
+    $out = [IO.File]::Create($part); $buf = New-Object byte[] 65536; $done = 0L; $limit = [DateTime]::Now.AddMinutes(15); $ok = $false
+    try {
+        while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) {
+            $out.Write($buf, 0, $n); $done += $n; if ($tot -gt 0) { $st.Pct = [int](100 * $done / $tot) }
+            if ([DateTime]::Now -gt $limit) { throw 'téléchargement trop lent (plus de 15 min) : interrompu, réessayer plus tard' }
+        }
+        $ok = $true
+    }
+    finally { $out.Close(); $in.Close(); $rs.Close(); if (-not $ok) { try { [IO.File]::Delete($part) } catch { $null = $_ } } }
     if ($p.Size -and $done -ne $p.Size) { throw "taille reçue $done octets, attendue $($p.Size)" }
     if ($p.Digest -match '^sha256:([0-9a-fA-F]{64})$') {
         $want = $Matches[1].ToLower(); $got = (Get-FileHash -LiteralPath $part -Algorithm SHA256).Hash.ToLower()
