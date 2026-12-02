@@ -423,6 +423,64 @@ function Add-TweakCard([string]$Page, $LeftPanel, $RightPanel, [string[]]$RightG
     $script:TwUseCache = $true
     try { Add-TweakCardCore $Page $LeftPanel $RightPanel $RightGroups $OnlyGroup } finally { $script:TwUseCache = $false }
 }
+# ---------- Assistants et moteurs d'IA installés sur le poste (carte Intelligence artificielle, lecture seule) : programmes
+# installés (Uninstall machine 64 / 32 bits et compte de la session) et applications du Store du profil (dossiers
+# AppData\Local\Packages, sans Get-AppxPackage : instantané). Moteurs locaux (modèles exécutés sur le poste) signalés.
+$LocalAiCatalog = @(
+    @{ N = 'Claude (Anthropic)'; P = '(?i)^(claude|anthropic)'; Local = $false }
+    @{ N = 'ChatGPT (OpenAI)'; P = '(?i)chatgpt|^openai'; Local = $false }
+    @{ N = 'Copilot (Microsoft)'; P = '(?i)^microsoft\.copilot|^copilot$'; Local = $false }
+    @{ N = 'Gemini (Google)'; P = '(?i)gemini'; Local = $false }
+    @{ N = 'Perplexity'; P = '(?i)perplexity'; Local = $false }
+    @{ N = 'Le Chat (Mistral AI)'; P = '(?i)mistral|^le chat'; Local = $false }
+    @{ N = 'DeepSeek'; P = '(?i)deepseek'; Local = $false }
+    @{ N = 'Grok (xAI)'; P = '(?i)^grok'; Local = $false }
+    @{ N = 'Ollama'; P = '(?i)^ollama'; Local = $true }
+    @{ N = 'LM Studio'; P = '(?i)^lm ?studio|lmstudio'; Local = $true }
+    @{ N = 'GPT4All'; P = '(?i)gpt4all'; Local = $true }
+    @{ N = 'Jan'; P = '(?i)^jan$|^jan\.ai'; Local = $true }
+    @{ N = 'AnythingLLM'; P = '(?i)anythingllm'; Local = $true }
+    @{ N = 'Msty'; P = '(?i)^msty'; Local = $true }
+)
+function Get-LocalAiApp {
+    $names = [Collections.Generic.List[object]]::new()
+    $roots = @(@{ H = [Microsoft.Win32.RegistryHive]::LocalMachine; V = [Microsoft.Win32.RegistryView]::Registry64; K = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall' },
+        @{ H = [Microsoft.Win32.RegistryHive]::LocalMachine; V = [Microsoft.Win32.RegistryView]::Registry32; K = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall' },
+        @{ H = [Microsoft.Win32.RegistryHive]::Users; V = [Microsoft.Win32.RegistryView]::Default; K = "$UserSid\Software\Microsoft\Windows\CurrentVersion\Uninstall" })
+    foreach ($r in $roots) {
+        $b = $null; $k = $null
+        try {
+            $b = [Microsoft.Win32.RegistryKey]::OpenBaseKey($r.H, $r.V); $k = $b.OpenSubKey($r.K)
+            if (-not $k) { continue }
+            foreach ($sn in $k.GetSubKeyNames()) {
+                $s = $null
+                try { $s = $k.OpenSubKey($sn); if ($s) { $dn = "$($s.GetValue('DisplayName'))".Trim(); if ($dn) { $names.Add(@{ Name = $dn; Ver = "$($s.GetValue('DisplayVersion'))".Trim(); Src = 'programme' }) } } }
+                finally { if ($s) { $s.Dispose() } }
+            }
+        } catch { Write-Ignored 'Assistants IA (programmes installés)' $_ }
+        finally { if ($k) { $k.Dispose() }; if ($b) { $b.Dispose() } }
+    }
+    try {
+        $pk = Join-Path "$UserProfilePath" 'AppData\Local\Packages'
+        if ([IO.Directory]::Exists($pk)) { foreach ($d in [IO.Directory]::GetDirectories($pk)) { $names.Add(@{ Name = ([IO.Path]::GetFileName($d) -split '_')[0]; Ver = ''; Src = 'Microsoft Store' }) } }
+    } catch { Write-Ignored 'Assistants IA (applications du Store)' $_ }
+    $out = [Collections.Generic.List[object]]::new()
+    foreach ($a in $LocalAiCatalog) {
+        $hit = @($names | Where-Object { $_.Name -match $a.P }) | Select-Object -First 1
+        if ($hit) { $out.Add(@{ Name = $a.N; Ver = $hit.Ver; Src = $hit.Src; Local = $a.Local }) }
+    }
+    @($out)
+}
+function Add-LocalAiInfo($Body) {
+    $apps = @(); try { $apps = @(Get-LocalAiApp) } catch { Write-Ignored 'Assistants IA installés' $_ }
+    $txt = $(if ($apps.Count) {
+            'Installés sur le poste : ' + (@($apps | ForEach-Object { $_.Name + $(if ($_.Ver) { " $($_.Ver)" } else { '' }) + $(if ($_.Local) { ' (modèles exécutés sur le poste)' } else { '' }) }) -join '  ·  ')
+        } else { 'Aucun assistant ni moteur d''IA connu installé sur le poste (Claude, ChatGPT, Copilot, Gemini, Ollama, LM Studio...).' })
+    $t = New-Text $txt 'Muted'; $t.TextWrapping = 'Wrap'; $t.Margin = New-Thickness 20 2 18 8
+    $t.ToolTip = 'Programmes installés et applications du Microsoft Store du compte de la session. Lecture seule : rien n''est modifié.'
+    [void]$Body.Children.Add($t)
+}
+
 function Add-TweakCardCore([string]$Page, $LeftPanel, $RightPanel, [string[]]$RightGroups, [string]$OnlyGroup) {
     $groups = @($Tweaks | Where-Object { $_.Page -eq $Page } | ForEach-Object { $_.Group } | Select-Object -Unique)
     if ($OnlyGroup) { $groups = @($OnlyGroup) }
@@ -434,6 +492,7 @@ function Add-TweakCardCore([string]$Page, $LeftPanel, $RightPanel, [string[]]$Ri
         $list = @(Get-SortedByLabel ($Tweaks | Where-Object { $_.Page -eq $Page -and $_.Group -eq $grp -and $Build -ge $_.MinBuild -and ((Test-Need $_.Need) -or (Test-TweakLeftover $_)) }))
         if (-not $list.Count) { continue }
         $c = New-Card $grp '' $info.Glyph
+        if ($grp -eq 'Intelligence artificielle') { Add-LocalAiInfo $c.Body }
         foreach ($tw in $list) {
             # réglages absents de cette version de Windows déjà écartés par le filtre MinBuild : toujours disponibles ici
             $desc = ''

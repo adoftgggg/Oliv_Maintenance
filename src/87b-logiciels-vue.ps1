@@ -496,7 +496,9 @@ $AppxNames = @{}; foreach ($a in $AppxCatalog) { $AppxNames["$($a.N)"] = $a }
 function Get-SoftAppx($App, $Installed = $Sync.WgResult.Appx) {
     $n = ("$($App.Pfn)" -split '_')[0]; if ($n -and $AppxNames.ContainsKey($n)) { return $AppxNames[$n] }
     foreach ($v in "$($App.Id)", "$($App.LocalId)") {
-        $n = ($v -split '_')[0]
+        # paquets MSIX de l'inventaire : identifiant « MSIX\<nom complet du paquet> » (avant : préfixe gardé, Lecteur
+        # multimédia, Mobile connecté, Teams, Outlook... absents du filtre Bloatwares)
+        $n = (($v -replace '^(?i)MSIX\\', '') -split '_')[0]
         if ($n -and $AppxNames.ContainsKey($n) -and ($null -eq $Installed -or @($Installed) -contains $n)) { return $AppxNames[$n] }
     }
     $null

@@ -7,6 +7,7 @@ $TaskLabels = @{
     TimeSync    = 'Synchronisation de l''heure'
     StoreReset  = 'Vidage du cache du Microsoft Store'
     GpForce     = 'Réapplication des stratégies de groupe (gpupdate)'
+    AadReset    = 'Réinitialisation de la connexion Microsoft 365'
     NetCheck    = 'Diagnostic réseau'
     GpuReset    = 'Redémarrage du pilote graphique'
     Smart       = 'Rapport de santé des disques (SMART)'

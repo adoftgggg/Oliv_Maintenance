@@ -151,12 +151,15 @@ $Utf8Strict = [Text.UTF8Encoding]::new($false, $true)
 $OemEnc = [Text.Encoding]::GetEncoding([Globalization.CultureInfo]::CurrentCulture.TextInfo.OEMCodePage)
 $AnsiEnc = [Text.Encoding]::GetEncoding([Globalization.CultureInfo]::CurrentCulture.TextInfo.ANSICodePage)
 function ConvertFrom-NativeOutput([byte[]]$B) {
-    # UTF-8 valide d'abord ; sinon ANSI (1252) si les octets accentués sont dans 0xC0-0xFF sans aucun dans 0x80-0x9F, sinon OEM (850)
+    # UTF-8 valide d'abord ; sinon OEM (850) ou ANSI (1252) : celui qui donne le plus de caractères français (lettres
+    # accentuées, espace insécable). Avant : ANSI choisi dès qu'aucun octet n'était dans 0x80-0x9F, alors qu'en OEM l'espace
+    # insécable (0xFF, « ÿ ») et les majuscules accentuées (« PARAMÔTRES ») sont au-delà de 0xC0
     $t = try { $Utf8Strict.GetString($B) } catch {
-        $hi = 0; $lo = 0; foreach ($x in $B) { if ($x -ge 0xC0) { $hi++ } elseif ($x -ge 0x80 -and $x -le 0x9F) { $lo++ } }
-        $(if ($hi -and -not $lo) { $AnsiEnc.GetString($B) } else { $OemEnc.GetString($B) })
+        $o = $OemEnc.GetString($B); $a = $AnsiEnc.GetString($B)
+        $score = { param($s) ([regex]::Matches($s, '[éèêëàâäùûüôöîïçÉÈÊËÀÂÙÛÔÎÏÇœŒ«»\u00A0\u202F\u2019]')).Count }
+        $(if ((& $score $a) -gt (& $score $o)) { $a } else { $o })
     }
-    $t.TrimEnd("`r").Replace("`0", '')
+    $t.TrimEnd("`r").Replace("`0", '').Replace([string][char]0x200E, '').Replace([string][char]0x200F, '')
 }
 function Read-NativeLine($Stream, [scriptblock]$OnLine) {
     $buf = New-Object byte[] 8192; $pend = [Collections.Generic.List[byte]]::new()

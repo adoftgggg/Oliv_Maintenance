@@ -843,11 +843,24 @@
                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                     <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
                       <TextBlock TextWrapping="Wrap" Text="Stratégies de groupe" FontWeight="SemiBold"/>
-                      <TextBlock TextWrapping="Wrap" x:Name="GpForceStatus" Style="{StaticResource Muted}" Tag="GPO non appliquées ou récemment modifiées : toutes les stratégies ordinateur et utilisateur réappliquées" Text="GPO non appliquées ou récemment modifiées : toutes les stratégies ordinateur et utilisateur réappliquées"/>
+                      <TextBlock TextWrapping="Wrap" x:Name="GpForceStatus" Style="{StaticResource Muted}" Tag="GPO non appliquées ou récemment modifiées : toutes les stratégies ordinateur et utilisateur réappliquées, puis bilan gpresult des deux étendues" Text="GPO non appliquées ou récemment modifiées : toutes les stratégies ordinateur et utilisateur réappliquées, puis bilan gpresult des deux étendues"/>
                     </StackPanel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                       <TextBlock x:Name="GpForceLast" Style="{StaticResource Muted}" FontSize="11" TextAlignment="Left" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Width="150" VerticalAlignment="Center" Margin="0,0,12,0"/>
                       <Button x:Name="GpForceBtn" Content="Appliquer" Style="{StaticResource WarnBtn}"/>
+                    </StackPanel>
+                  </Grid>
+                </Border>
+                <Border Style="{StaticResource HoverPlain}">
+                  <Grid Margin="8,4">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                      <TextBlock TextWrapping="Wrap" Text="Connexion Microsoft 365" FontWeight="SemiBold"/>
+                      <TextBlock TextWrapping="Wrap" x:Name="AadResetStatus" Style="{StaticResource Muted}" Tag="Connexion bloquée dans Outlook, Teams ou Office : caches de comptes et de jetons de l&apos;utilisateur supprimés (AAD Broker, Identity, IdentityCache, OneAuth)" Text="Connexion bloquée dans Outlook, Teams ou Office : caches de comptes et de jetons de l&apos;utilisateur supprimés (AAD Broker, Identity, IdentityCache, OneAuth)"/>
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                      <TextBlock x:Name="AadResetLast" Style="{StaticResource Muted}" FontSize="11" TextAlignment="Left" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Width="150" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                      <Button x:Name="AadResetBtn" Content="Réinitialiser" Style="{StaticResource WarnBtn}"/>
                     </StackPanel>
                   </Grid>
                 </Border>

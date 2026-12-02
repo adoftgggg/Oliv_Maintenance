@@ -1,4 +1,4 @@
-$RepairButtons = 'SmartBtn', 'BatteryBtn', 'OptimizeBtn', 'PersoRestore', 'WuResetBtn', 'NetResetBtn', 'SpoolResetBtn', 'TimeSyncBtn', 'StoreResetBtn', 'GpuResetBtn', 'NetCheckBtn', 'GpForceBtn'
+$RepairButtons = 'SmartBtn', 'BatteryBtn', 'OptimizeBtn', 'PersoRestore', 'WuResetBtn', 'NetResetBtn', 'SpoolResetBtn', 'TimeSyncBtn', 'StoreResetBtn', 'GpuResetBtn', 'NetCheckBtn', 'GpForceBtn', 'AadResetBtn'
 function Set-Busy([bool]$Busy) {
     $Ui.StopBtn.IsEnabled = $Busy
     foreach ($b in $RepairButtons) { $Ui[$b].IsEnabled = -not $Busy }

@@ -297,10 +297,51 @@ function Invoke-Task_GpForce {
     $Sync.ChildPid = $p.Id; $Sync.ChildName = 'GPUPDATE'
     try {
         try { $p.StandardInput.WriteLine('N'); $p.StandardInput.WriteLine('N'); $p.StandardInput.Close() } catch {}
-        Read-NativeLine $p.StandardOutput.BaseStream { param($l) if ($l.Trim()) { Write-TaskLog $l.Trim() } }
+        Read-NativeLine $p.StandardOutput.BaseStream { param($l) $t = $l.Trim(); if ($t -and $t -notmatch '\((O/N|Y/N)\)\s*$') { Write-TaskLog $t } }
         $p.WaitForExit()
     } finally { $Sync.ChildPid = $null; $Sync.ChildName = $null }
     Write-TaskLog "Code retour : $($p.ExitCode)" $(if ($p.ExitCode -eq 0) { 'OK' } else { 'WARN' })
+    # stratégies réellement appliquées : rapport XML de gpresult (étendue ordinateur, puis utilisateur de la session),
+    # résumé lisible au journal. Avant : sortie texte brute de gpresult /r (accents et dates illisibles)
+    $gpr = Join-Path $env:windir 'System32\gpresult.exe'
+    foreach ($sc in 'computer', 'user') {
+        if ($Sync.Aborted) { return }
+        $xf = Join-Path $env:TEMP ('gpresult-{0}-{1}.xml' -f $sc, [guid]::NewGuid().ToString('N'))
+        $a = @('/scope', $sc, '/x', $xf, '/f'); if ($sc -eq 'user' -and $Sync.UserName) { $a = @('/user', "$($Sync.UserName)") + $a }
+        $who = $(if ($sc -eq 'computer') { "Ordinateur $env:COMPUTERNAME" } else { "Utilisateur $($Sync.UserName)" })
+        try {
+            $psi = [Diagnostics.ProcessStartInfo]::new($gpr, (($a | ForEach-Object { if ("$_" -match '\s') { '"' + $_ + '"' } else { $_ } }) -join ' '))
+            $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+            $p2 = [Diagnostics.Process]::Start($psi); [void]$p2.StandardOutput.ReadToEnd(); [void]$p2.StandardError.ReadToEnd(); $p2.WaitForExit()
+            if (-not [IO.File]::Exists($xf)) { Write-TaskLog "$who : bilan gpresult indisponible (code $($p2.ExitCode))." 'WARN'; continue }
+            $x = [xml][IO.File]::ReadAllText($xf)
+            $res = $x.SelectSingleNode($(if ($sc -eq 'computer') { "//*[local-name()='ComputerResults']" } else { "//*[local-name()='UserResults']" }))
+            if (-not $res) { Write-TaskLog "$who : aucune donnée de stratégie." 'WARN'; continue }
+            $v = { param($n, $q) $o = $n.SelectSingleNode("*[local-name()='$q']"); if ($o) { "$($o.InnerText)".Trim() } else { '' } }
+            Write-TaskLog "--- $who" 'STEP'
+            $sl = & $v $res 'SlowLink'
+            $gpos = @($res.SelectNodes("*[local-name()='GPO']"))
+            $ok = [Collections.Generic.List[string]]::new(); $ko = [Collections.Generic.List[string]]::new()
+            foreach ($g in $gpos) {
+                $nm = & $v $g 'Name'
+                $why = $(if ((& $v $g 'Enabled') -eq 'false') { 'désactivée' } elseif ((& $v $g 'IsValid') -eq 'false') { 'non valide' } elseif ((& $v $g 'AccessDenied') -eq 'true') { 'refusée (filtrage de sécurité)' } elseif ((& $v $g 'FilterAllowed') -eq 'false') { 'refusée (filtre WMI {0})' -f (& $v $g 'FilterName') } else { '' })
+                $lk = $g.SelectSingleNode("*[local-name()='Link']")
+                if (-not $why -and $lk -and (& $v $lk 'Enabled') -eq 'false') { $why = 'lien désactivé' }
+                $empty = -not $g.SelectSingleNode("*[local-name()='ExtensionName']")
+                if ($why) { $ko.Add("$nm : $why") } elseif ($empty) { $ko.Add("$nm : vide (aucun paramètre)") } else { $ok.Add($nm) }
+            }
+            Write-TaskLog ('GPO appliquées ({0}) : {1}' -f $ok.Count, $(if ($ok.Count) { $ok -join '  ·  ' } else { 'aucune' })) $(if ($ok.Count) { 'OK' } else { 'WARN' })
+            foreach ($k in $ko) { Write-TaskLog "Non appliquée : $k" 'INFO' }
+            if ($sl -eq 'true') { Write-TaskLog 'Liaison lente détectée : certaines extensions ne sont pas appliquées.' 'WARN' }
+            foreach ($es in @($res.SelectNodes("*[local-name()='ExtensionStatus']"))) {
+                $er = & $v $es 'Error'
+                if ($er -and $er -ne '0') { Write-TaskLog ('Extension {0} : erreur {1}.' -f (& $v $es 'Name'), $er) 'WARN' }
+            }
+            $grp = @($res.SelectNodes("*[local-name()='SecurityGroup']/*[local-name()='Name']") | ForEach-Object { ("$($_.InnerText)" -split '\\')[-1] } | Where-Object { $_ } | Select-Object -Unique)
+            if ($grp.Count) { Write-TaskLog ('Groupes ({0}) : {1}' -f $grp.Count, ($grp -join ', ')) }
+        } catch { Write-TaskLog "$who : bilan gpresult illisible ($($_.Exception.Message))." 'WARN' }
+        finally { try { [IO.File]::Delete($xf) } catch { $null = $_ } }
+    }
 }
 function Invoke-Task_NetCheck {
     $fail = @(); $warn = @()
@@ -368,6 +409,41 @@ function Invoke-Task_NetCheck {
     if ($fail.Count) { Write-TaskLog ('Résultat : échec - ' + ($fail -join ', ') + '.') 'ERROR' }
     elseif ($warn.Count) { Write-TaskLog ('Résultat : réseau fonctionnel, à surveiller - ' + ($warn -join ', ') + '.') 'WARN' }
     else { Write-TaskLog 'Résultat : réseau local, DNS et Internet fonctionnels.' 'OK' }
+}
+# Connexion aux applications Microsoft 365 bloquée (boucle d'authentification, « Une erreur s'est produite », compte
+# introuvable, licence non reconnue) : caches de jetons et de comptes de l'utilisateur de la session supprimés, recréés à la
+# prochaine connexion. Applications Office, Teams et gestionnaire de comptes Windows (AAD Broker) fermés avant.
+function Invoke-Task_AadReset {
+    $root = "$($Sync.UserProfile)"
+    if (-not $root -or -not [IO.Directory]::Exists($root)) { Write-TaskLog "Profil de l'utilisateur introuvable ($root)." 'ERROR'; return }
+    $names = 'Microsoft.AAD.BrokerPlugin', 'OUTLOOK', 'olk', 'WINWORD', 'EXCEL', 'POWERPNT', 'ONENOTE', 'MSACCESS', 'MSPUB', 'VISIO', 'WINPROJ', 'lync', 'ms-teams', 'Teams'
+    $procs = @(Get-Process -Name $names -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $Sync.UserSession })
+    if ($procs.Count) {
+        $list = (@($procs | ForEach-Object { $_.ProcessName }) | Select-Object -Unique) -join ', '
+        foreach ($p in $procs) { try { [void]$p.CloseMainWindow() } catch { Write-Ignored 'Fermeture des applications Office' $_ } }
+        $t0 = [DateTime]::Now
+        while (([DateTime]::Now - $t0).TotalSeconds -lt 8 -and @($procs | Where-Object { -not $_.HasExited }).Count) { Start-Sleep -Milliseconds 300; foreach ($p in $procs) { $p.Refresh() } }
+        foreach ($p in @($procs | Where-Object { -not $_.HasExited })) { try { Stop-Process -Id $p.Id -Force -ErrorAction Stop } catch { Write-Ignored 'Fermeture forcée des applications Office' $_ } }
+        Start-Sleep -Milliseconds 800
+        Write-TaskLog "Fermés avant le nettoyage : $list."
+    }
+    $loc = Join-Path $root 'AppData\Local'
+    $targets = @(
+        (Join-Path $loc 'Packages\Microsoft.AAD.BrokerPlugin_cw5n1h2txyewy'),
+        (Join-Path $loc 'Microsoft\Identity'),
+        (Join-Path $loc 'Microsoft\IdentityCache'),
+        (Join-Path $loc 'Microsoft\OneAuth'))
+    $ok = 0; $ko = 0
+    foreach ($t in $targets) {
+        if (-not [IO.Directory]::Exists($t)) { Write-TaskLog "$t : absent, rien à supprimer." 'OK'; $ok++; continue }
+        try {
+            $r = [_OlivM.SafeFs]::Remove($t, [IO.Path]::GetDirectoryName($t), $false)
+            if ([IO.Directory]::Exists($t)) { $ko++; Write-TaskLog ('{0} : {1} élément(s) supprimé(s), {2} encore ouvert(s) par un programme.' -f $t, $r[0], $r[1]) 'WARN' }
+            else { $ok++; Write-TaskLog ('{0} : supprimé ({1} élément(s)).' -f $t, $r[0]) 'OK' }
+        } catch { $ko++; Write-TaskLog "$t : $($_.Exception.Message)" 'ERROR' }
+    }
+    if ($ko) { Write-TaskLog 'Caches de connexion Microsoft 365 en partie supprimés : fermer la session Windows de l''utilisateur puis relancer.' 'WARN' }
+    else { Write-TaskLog 'Caches de connexion Microsoft 365 supprimés : ouvrir Outlook ou Teams et se reconnecter au compte professionnel.' 'OK' }
 }
 function Invoke-Task_StoreReset {
     $pkg = Join-Path $Sync.UserProfile 'AppData\Local\Packages\Microsoft.WindowsStore_8wekyb3d8bbwe'

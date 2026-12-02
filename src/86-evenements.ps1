@@ -151,6 +151,11 @@ $Ui.GpForceBtn.Add_Click({
         [void](Start-Worker @('GpForce'))
     }
 })
+$Ui.AadResetBtn.Add_Click({
+    if (Confirm-Action "Réinitialiser la connexion Microsoft 365 de $UserName ?`n`nOutlook, Teams et les applications Office sont fermés (enregistrer le travail avant). Les caches de comptes et de jetons sont supprimés : il faudra se reconnecter au compte professionnel à la prochaine ouverture d'Outlook ou de Teams. Les courriels, fichiers et paramètres ne sont pas touchés.") {
+        [void](Start-Worker @('AadReset'))
+    }
+})
 $Ui.StoreResetBtn.Add_Click({
     if (Confirm-Action "Vider le cache du Microsoft Store de $UserName ?`n`nLe Store est fermé s'il est ouvert. Les applications installées et le compte Microsoft ne sont pas affectés.") {
         [void](Start-Worker @('StoreReset'))

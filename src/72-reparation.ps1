@@ -26,7 +26,7 @@ $RepChk  = New-HoverCheck $Ui.RepairList 'CHKDSK' 'Vérification du disque syst�
 Update-RepairButton
 
 $LastRunFile = Join-Path (Get-LogPath 'Etat') 'dernieres-actions.json'
-$LastRunIds  = [ordered]@{ Optimize = 'OptimizeStatus'; WuReset = 'WuResetStatus'; NetReset = 'NetResetStatus'; SpoolReset = 'SpoolResetStatus'; TimeSync = 'TimeSyncStatus'; StoreReset = 'StoreResetStatus'; GpuReset = 'GpuResetStatus'; NetCheck = 'NetCheckStatus'; GpForce = 'GpForceStatus' }
+$LastRunIds  = [ordered]@{ Optimize = 'OptimizeStatus'; WuReset = 'WuResetStatus'; NetReset = 'NetResetStatus'; SpoolReset = 'SpoolResetStatus'; TimeSync = 'TimeSyncStatus'; StoreReset = 'StoreResetStatus'; GpuReset = 'GpuResetStatus'; NetCheck = 'NetCheckStatus'; GpForce = 'GpForceStatus'; AadReset = 'AadResetStatus' }
 # dates lues dans le fichier, sinon sa version précédente (.bak) ; Ok faux si aucun n'est lisible
 function Read-LastRunState {
     $st = Read-JsonState $LastRunFile 'Lecture des derniers passages'
@@ -52,7 +52,8 @@ $LastRunTips = @{
     SpoolReset = "Stop Spooler`nDel <DefaultSpoolDirectory>\* (défaut System32\spool\PRINTERS)`nStart Spooler"
     TimeSync   = "Start W32Time`nDomaine : w32tm /resync /rediscover (contrôleur de domaine)`nHors domaine, sans source réseau : w32tm /config /manualpeerlist:time.windows.com,0x9 /syncfromflags:manual /update`nw32tm /resync /rediscover`nw32tm /stripchart /samples:1 (écart restant)"
     NetCheck   = "Get-NetIPConfiguration (carte, IP, passerelle, DNS)`nTest-Connection passerelle`nResolve-DnsName www.microsoft.com par serveur DNS`n_ldap._tcp.dc._msdcs.<domaine> (SRV) + LDAP 389`nTCP www.microsoft.com:443`nhttp://www.msftconnecttest.com/connecttest.txt`nnetsh winhttp show proxy"
-    GpForce    = 'gpupdate /force /wait:600 (réponse « N » aux demandes de déconnexion / redémarrage)'
+    GpForce    = 'gpupdate /force /wait:600 (réponse « N » aux demandes de déconnexion / redémarrage), puis gpresult /r étendues ordinateur et utilisateur'
+    AadReset   = "Fermeture d'Outlook, Teams, Office et du gestionnaire de comptes (AAD Broker)`nSuppression dans le profil de l'utilisateur : AppData\Local\Packages\Microsoft.AAD.BrokerPlugin_cw5n1h2txyewy, AppData\Local\Microsoft\Identity, IdentityCache, OneAuth"
     StoreReset = "Stop WinStore.App (session ciblée)`nDel <profil ciblé>\AppData\Local\Packages\Microsoft.WindowsStore_8wekyb3d8bbwe\LocalCache\*"
     GpuReset   = "Get-PnpDevice -Class Display -PresentOnly (PCI\*)`npnputil /restart-device <InstanceId> (Windows 10 2004+)"
 }
