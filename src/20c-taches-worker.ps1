@@ -266,11 +266,18 @@ function Find-SoftLocker($Lock) {
         try {
             $files = @(foreach ($d in $dirs) { Get-ChildItem -LiteralPath $d -Depth 1 -File -Force -Include '*.exe', '*.dll' -ErrorAction SilentlyContinue | Select-Object -First 400 | ForEach-Object { $_.FullName } })
             if ($files.Count) {
+                $dll = @{}
                 foreach ($lp in @([_OlivM.FileLock]::Lockers([string[]]$files))) {
                     if ($lp -eq $PID -or $found.ContainsKey($lp)) { continue }
                     $pr = Get-Process -Id $lp -ErrorAction SilentlyContinue
-                    if ($pr) { $found[$lp] = @{ Pid = $lp; Name = "$($pr.ProcessName).exe" } }
+                    if ($pr) { $dll[$lp] = @{ Pid = $lp; Name = "$($pr.ProcessName).exe" } }
                 }
+                # bibliothèque injectée dans toute la session (TeamViewer, superpositions de jeu, outils d'accessibilité) :
+                # au-delà de 5 programmes étrangers au logiciel, aucun n'est fermé, l'installeur du logiciel gère le fichier
+                # en cours d'utilisation. Avant : 36 programmes de l'utilisateur fermés de force pour TeamViewer.
+                if ($dll.Count -gt 5) {
+                    Write-TaskLog ('{0} programmes ont chargé une bibliothèque du logiciel (injection globale) : aucun fermé.' -f $dll.Count) 'WARN'
+                } else { foreach ($k in $dll.Keys) { $found[$k] = $dll[$k] } }
             }
         } catch { Write-Ignored 'Programmes qui bloquent le dossier du logiciel' $_ }
     }
@@ -285,12 +292,14 @@ function Close-SoftProc($List) {
     $crit = 'System', 'Idle', 'Registry', 'smss', 'csrss', 'wininit', 'winlogon', 'services', 'lsass', 'lsaiso', 'svchost', 'dwm', 'explorer', 'sihost', 'fontdrvhost', 'ctfmon', 'taskhostw', 'RuntimeBroker', 'StartMenuExperienceHost', 'ShellExperienceHost', 'SearchHost', 'TextInputHost', 'MsMpEng', 'NisSrv', 'SecurityHealthService', 'audiodg', 'spoolsv', 'conhost', 'powershell'
     $live = @(foreach ($c in $List) { if ($c) { Get-Process -Id $c.Pid -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $PID -and $crit -notcontains $_.ProcessName -and $_.SessionId -eq $Sync.UserSession } } })
     if (-not $live.Count) { return }
+    $names = @($live | ForEach-Object { $_.ProcessName })
     foreach ($p in $live) { try { [void]$p.CloseMainWindow() } catch { Write-Ignored 'Fermeture du logiciel' $_ } }
     $t0 = [DateTime]::Now
     while (([DateTime]::Now - $t0).TotalSeconds -lt 8 -and @($live | Where-Object { -not $_.HasExited }).Count) { Start-Sleep -Milliseconds 300; foreach ($p in $live) { $p.Refresh() } }
     $left = @($live | Where-Object { -not $_.HasExited })
     foreach ($p in $left) { try { Stop-Process -Id $p.Id -Force -ErrorAction Stop } catch { Write-Ignored 'Fermeture forcée du logiciel' $_ } }
-    Write-TaskLog ('Fermés avant l''opération (bloquaient le dossier du logiciel) : {0}{1}.' -f ((@($live | ForEach-Object { $_.ProcessName }) | Select-Object -Unique) -join ', '), $(if ($left.Count) { " - $($left.Count) fermé(s) de force" } else { '' }))
+    # noms relevés avant la fermeture : un processus terminé n'a plus de nom (avant : liste vide « : . »)
+    Write-TaskLog ('Fermés avant l''opération (bloquaient le dossier du logiciel) : {0}{1}.' -f ((@($names) | Select-Object -Unique) -join ', '), $(if ($left.Count) { " - $($left.Count) fermé(s) de force" } else { '' }))
     Start-Sleep -Milliseconds 800
 }
 function Invoke-StoreUpdate($List, [double]$P0 = 0, [double]$P1 = 100) {
@@ -363,6 +372,18 @@ function Invoke-StoreUpdate($List, [double]$P0 = 0, [double]$P1 = 100) {
             $st = "$($s.InstallState)"
             Set-SoftItem $id @{ Phase = $(switch ($st) { 'Downloading' { 'téléchargement' } 'Installing' { 'installation' } 'Pending' { 'en file d''attente' } 'Starting' { 'démarrage' } 'AcquiringLicense' { 'licence' } default { "Store : $st" } }); Pct = [int]$s.PercentComplete }
             if ($st -notin 'Completed', 'Canceled', 'Error') { continue }
+            # annulée par le Store juste après la demande (plusieurs demandes simultanées, mise à jour automatique du Store
+            # en cours) : version relue, puis une seule nouvelle demande. Avant : échec direct (0x80004004)
+            if ($st -eq 'Canceled' -and -not $a.Retry) {
+                $now = Get-StoreAppVersion $a.X.Pfn
+                if (-not ($now -and $a.X.From -and $now -ne "$($a.X.From)")) {
+                    $a.Retry = $true
+                    try {
+                        $t = $asTask.Invoke($null, @($mgr.UpdateAppByPackageFamilyNameAsync("$($a.X.Pfn)")))
+                        if ($t.Wait(60000) -and $t.Result) { $a.Item = $t.Result; Write-TaskLog ('{0} : annulée par le Store, nouvelle demande.' -f $a.X.Name); continue }
+                    } catch { Write-Ignored 'Microsoft Store (nouvelle demande)' $_ }
+                }
+            }
             $pending.Remove($id)
             if ($st -eq 'Completed') {
                 $now = Get-StoreAppVersion $a.X.Pfn
@@ -387,6 +408,7 @@ function Invoke-StoreUpdate($List, [double]$P0 = 0, [double]$P1 = 100) {
 function Invoke-Task_AppInstall { Invoke-Task_SoftUpgrade }
 function Invoke-Task_SoftUpgrade {
     $list = @($Sync.Params.Soft); $ok = 0; $i = 0; $reboot = $false
+    $Sync.SoftSkip = [hashtable]::Synchronized(@{})
     $Sync.SoftRun = [hashtable]::Synchronized(@{ Count = $list.Count; Index = 0; Cur = ''; Ok = 0; Fail = 0; Items = [hashtable]::Synchronized(@{}) })
     foreach ($x in $list) { $Sync.SoftRun.Items["$($x.Id)"] = [hashtable]::Synchronized(@{ State = 'wait'; Phase = ''; Pct = -1; Code = 0; Name = "$($x.Name)"; From = "$($x.From)"; To = "$($x.To)"; End = $null; Out = [Collections.ArrayList]::Synchronized([Collections.ArrayList]::new()) }) }
     # winget d'abord (un logiciel après l'autre), puis les applications du Microsoft Store (demandes au Store en parallèle) ;
@@ -403,6 +425,13 @@ function Invoke-Task_SoftUpgrade {
             break
         }
         $i++; $Sync.TaskPct = [int](100 * ($i - 1) / $nAll)
+        # exclu des mises à jour pendant la tâche (fenêtre Logiciels) : non lancé. Avant : liste figée au lancement, logiciel
+        # exclu en cours de tâche mis à jour quand même
+        if (-not $x.Install -and $Sync.SoftSkip -and $Sync.SoftSkip["$($x.Id)"]) {
+            Write-TaskLog ('{0} : exclu des mises à jour pendant la tâche, non mis à jour.' -f $x.Name) 'INFO'
+            Set-SoftItem "$($x.Id)" @{ State = 'skip'; Phase = 'exclu'; End = [DateTime]::Now }
+            continue
+        }
         $Sync.SoftRun.Index = $i; $Sync.SoftRun.Cur = "$($x.Id)"; Set-SoftItem "$($x.Id)" @{ State = 'run'; Phase = 'préparation'; Pct = -1 }
         Write-TaskLog $(if ($x.Install) { 'Installation de {0} ({1})' -f $x.Name, $x.Id } else { '{0} ({1}) : {2} > {3}' -f $x.Name, $x.Src, $x.From, $x.To }) 'STEP'
         # winget testé avant toute fermeture de programme : sans lui, rien n'est installé et les programmes de l'utilisateur

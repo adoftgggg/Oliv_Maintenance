@@ -153,9 +153,13 @@ function Set-SoftExcluded($Apps, [bool]$On) {
         $k = Get-SoftKey $a
         if ($On) {
             $SoftExcl[$k] = $true
+            # tâche de mise à jour en cours : logiciel retiré de ce qui reste à faire (Invoke-Task_SoftUpgrade)
+            if (-not $Sync.SoftSkip) { $Sync.SoftSkip = [hashtable]::Synchronized(@{}) }
+            $Sync.SoftSkip["$($a.Id)"] = $true
             Write-UiLog "Logiciel exclu des mises à jour : $($a.Name)."
         } elseif ($SoftExcl.ContainsKey($k)) {
             $SoftExcl.Remove($k)
+            if ($Sync.SoftSkip) { $Sync.SoftSkip.Remove("$($a.Id)") }
             Write-UiLog "Logiciel réintégré aux mises à jour : $($a.Name)."
         }
     }

@@ -33,6 +33,8 @@ function Invoke-Native([string]$FilePath, [string[]]$ArgumentList) {
     $bios = Get-ItemProperty 'HKLM:\HARDWARE\DESCRIPTION\System\BIOS' -ErrorAction SilentlyContinue
     $man = "$($bios.SystemManufacturer)".Trim()
     $res = @{ Time = [DateTime]::Now.ToString('o'); Vendor = $man; Model = (@("$($bios.SystemFamily)".Trim(), "$($bios.SystemProductName)".Trim()) | Where-Object { $_ -and $_ -notmatch '^(?i)(to be filled.*|default string|system (product name|version|family|manufacturer|serial number)|not (specified|applicable|available)|none|n/?a|oem|o\.e\.m\.?|unknown|invalid|empty|x+|0+|[\s.\-_0]*)$' } | Select-Object -Unique) -join ' · '; Tool = ''; Items = @(); Error = $null }
+    # PC assemblé (champs système par défaut) : modèle de la carte mère (avant : « modèle : » vide sur une carte ASUS)
+    if (-not $res.Model -and "$($bios.BaseBoardProduct)".Trim()) { $res.Model = "$($bios.BaseBoardProduct)".Trim() }
     # pilotes proposés par Windows Update (« Mises à jour facultatives > Mises à jour de pilotes » dans Paramètres) :
     # recherche en ligne sur les serveurs Microsoft (hors WSUS), identifiants « wu:<UpdateID> » installables à l'unité
     # outil du constructeur absent (Dell Command | Update, HP Image Assistant) : installé automatiquement par winget avant
