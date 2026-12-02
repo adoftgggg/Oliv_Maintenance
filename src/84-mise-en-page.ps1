@@ -68,6 +68,7 @@ $NavInfo = [ordered]@{
     Apps  = @('Applications', 'Apps', 0xE71D)
     Svc   = @('Services et tâches', 'Services', 0xE912)
     Tools = @('Outils', 'Outils', 0xEC7A)
+    Net   = @('Réseau', 'Réseau', 0xE968)
     Log   = @('Journal', 'Journal', 0xE81C)
 }
 $FontIcon = [Windows.Media.FontFamily]::new('Segoe MDL2 Assets')

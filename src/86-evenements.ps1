@@ -211,7 +211,8 @@ $Window.Add_PreviewKeyDown({
     param($s, $e)
     $ctrl = [bool]([Windows.Input.Keyboard]::Modifiers -band [Windows.Input.ModifierKeys]::Control)
     $k = "$($e.Key)"
-    if ($ctrl -and $k -match '^(D|NumPad)([1-9])$') { Show-Page $PageNames[[int]$Matches[2] - 1]; $e.Handled = $true; return }
+    # Ctrl+1 à Ctrl+9, puis Ctrl+0 pour le 10e onglet (Journal)
+    if ($ctrl -and $k -match '^(D|NumPad)([0-9])$') { $ix = $(if ($Matches[2] -eq '0') { 9 } else { [int]$Matches[2] - 1 }); if ($ix -lt $PageNames.Count) { Show-Page $PageNames[$ix] }; $e.Handled = $true; return }
     if ($k -eq 'F5' -and -not $ctrl) { Invoke-PageRefresh; $e.Handled = $true; return }
     if ($ctrl -and $k -eq 'Return' -and $Ui.RunBtn.IsVisible -and $Ui.RunBtn.IsEnabled) {
         $Ui.RunBtn.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent)); $e.Handled = $true

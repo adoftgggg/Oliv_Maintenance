@@ -38,7 +38,7 @@ function Get-UiText($El, $Acc) {
         foreach ($c in [Windows.LogicalTreeHelper]::GetChildren($El)) { Get-UiText $c $Acc }
     }
 }
-$SearchPageNames = @{ Info = 'Accueil'; Maint = 'Maintenance'; Perf = 'Système'; Secu = 'Sécurité'; Perso = 'Personnalisation'; Apps = 'Applications'; Svc = 'Services et tâches'; Tools = 'Outils'; Log = 'Journal'; Settings = 'Paramètres' }
+$SearchPageNames = @{ Info = 'Accueil'; Maint = 'Maintenance'; Perf = 'Système'; Secu = 'Sécurité'; Perso = 'Personnalisation'; Apps = 'Applications'; Svc = 'Services et tâches'; Tools = 'Outils'; Net = 'Réseau'; Log = 'Journal'; Settings = 'Paramètres' }
 # parcours des pages : cartes (Tag « card:... » ou titre de section) et lignes (styles de ligne, lignes clé / valeur)
 function Add-SearchUnit($Root, [string]$Page, [string]$Card, $List) {
     if ($null -eq $Root -or $Root -isnot [Windows.DependencyObject]) { return }
@@ -145,7 +145,7 @@ function Show-SearchResult {
     $sorted = @(); foreach ($pk in $order) { $sorted += @($SearchUI.Shown | Where-Object { $(if ($_.Kind -eq 'app') { 'Soft' } else { $_.Page }) -eq $pk }) }
     $SearchUI.Shown = $sorted
     # icônes des onglets (mêmes que la barre d'onglets) ; Sécurité, Applications, Services et Outils manquaient (résultats sans icône)
-    $glyph = @{ Info = 0xE80F; Maint = 0xE90F; Perf = 0xE770; Secu = 0xE72E; Perso = 0xE771; Apps = 0xE71D; Svc = 0xE912; Tools = 0xEC7A; Log = 0xE81C; Settings = 0xE713; Soft = 0xE7B8 }
+    $glyph = @{ Info = 0xE80F; Maint = 0xE90F; Perf = 0xE770; Secu = 0xE72E; Perso = 0xE771; Apps = 0xE71D; Svc = 0xE912; Tools = 0xEC7A; Net = 0xE968; Log = 0xE81C; Settings = 0xE713; Soft = 0xE7B8 }
     $i = 0; $last = $null
     foreach ($u in $SearchUI.Shown) {
         $pk = $(if ($u.Kind -eq 'app') { 'Soft' } else { $u.Page })

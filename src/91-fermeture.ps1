@@ -171,6 +171,8 @@ $Window.Add_Closing({
     $Sync.InfoStop = $true
     $Sync.CleanScanStop = $true
     # arrêt non bloquant (Stop() attendait la fin d'un appel COM en cours, fenêtre figée à la fermeture)
+    # commande du terminal (onglet Réseau) : processus arrêté avec ses enfants (ping -t...)
+    if ($Sync.ShellPid) { try { & (Join-Path ([Environment]::GetFolderPath('System')) 'taskkill.exe') /PID $Sync.ShellPid /T /F 2>&1 | Out-Null } catch { $null = $_ } }
     foreach ($k in @($BgJobs.Keys)) { try { [void]$BgJobs[$k].PS.BeginStop($null, $null) } catch {} }
     if ($Sync.ResetPending) { Complete-AppReset }
 })

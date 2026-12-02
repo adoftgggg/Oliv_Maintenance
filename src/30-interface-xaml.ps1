@@ -560,6 +560,9 @@
           <Button x:Name="NavTools" Style="{StaticResource TabBtn}">
             <StackPanel Orientation="Horizontal"><TextBlock Text="&#xEC7A;" FontFamily="Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center" Margin="0,0,8,0"/><TextBlock TextWrapping="Wrap" Text="Outils" VerticalAlignment="Center"/></StackPanel>
           </Button>
+          <Button x:Name="NavNet" Style="{StaticResource TabBtn}">
+            <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE968;" FontFamily="Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center" Margin="0,0,8,0"/><TextBlock TextWrapping="Wrap" Text="Réseau" VerticalAlignment="Center"/></StackPanel>
+          </Button>
           <Button x:Name="NavLog" Style="{StaticResource TabBtn}">
             <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE81C;" FontFamily="Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center" Margin="0,0,8,0"/><TextBlock TextWrapping="Wrap" Text="Journal" VerticalAlignment="Center"/></StackPanel>
           </Button>
@@ -1129,6 +1132,36 @@
             <StackPanel x:Name="ToolsRight" Grid.Column="2"/>
           </Grid>
         </ScrollViewer>
+
+        <Grid x:Name="PageNet" Visibility="Collapsed">
+          <Grid.ColumnDefinitions><ColumnDefinition Width="400"/><ColumnDefinition Width="12"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+          <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel x:Name="NetLeft"/></ScrollViewer>
+          <Border Grid.Column="2" Style="{StaticResource Panel}" Padding="16,14,16,14">
+            <Grid>
+              <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+              <DockPanel Margin="0,0,0,10">
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                  <Button x:Name="ShellPs" Style="{StaticResource ActionBtn}" Height="30" Padding="12,0" Margin="0,0,6,0" Tag="on" Content="PowerShell"/>
+                  <Button x:Name="ShellCmd" Style="{StaticResource ActionBtn}" Height="30" Padding="12,0" Margin="0,0,16,0" Content="CMD"/>
+                  <Button x:Name="ShellStop" Style="{StaticResource WarnBtn}" Height="30" Padding="12,0" Margin="0,0,6,0" Content="Arrêter" IsEnabled="False"/>
+                  <Button x:Name="ShellClear" Style="{StaticResource ActionBtn}" Height="30" Padding="12,0" Content="Effacer"/>
+                </StackPanel>
+                <StackPanel VerticalAlignment="Center">
+                  <DockPanel><TextBlock Text="&#xE756;" Style="{StaticResource CardIcon}" DockPanel.Dock="Left"/><TextBlock Text="Terminal" Style="{StaticResource Section}"/></DockPanel>
+                  <TextBlock x:Name="ShellInfo" Style="{StaticResource Muted}" Margin="30,4,0,0" TextWrapping="Wrap" Text="Commandes exécutées en administrateur sur ce poste"/>
+                </StackPanel>
+              </DockPanel>
+              <TextBox x:Name="ShellOut" Grid.Row="1" IsReadOnly="True" FontFamily="Consolas" FontSize="13" Padding="10,8" TextWrapping="NoWrap"
+                       VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" Background="{DynamicResource BgBrush}" Foreground="{DynamicResource FgBrush}" BorderBrush="{DynamicResource LineBrush}"/>
+              <DockPanel Grid.Row="2" Margin="0,10,0,0">
+                <Button x:Name="ShellRun" DockPanel.Dock="Right" Style="{StaticResource ActionBtn}" Height="34" Padding="16,0" Margin="8,0,0,0" Content="Exécuter"/>
+                <TextBlock x:Name="ShellPrompt" DockPanel.Dock="Left" FontFamily="Consolas" FontSize="13" VerticalAlignment="Center" Margin="0,0,8,0" Foreground="{DynamicResource MutedBrush}" Text="PS&gt;"/>
+                <TextBox x:Name="ShellIn" FontFamily="Consolas" FontSize="13" Height="34" Padding="8,0" VerticalContentAlignment="Center"
+                         Background="{DynamicResource BgBrush}" Foreground="{DynamicResource FgBrush}" BorderBrush="{DynamicResource LineBrush}" CaretBrush="{DynamicResource FgBrush}"/>
+              </DockPanel>
+            </Grid>
+          </Border>
+        </Grid>
 
         <Grid x:Name="PageLog" Visibility="Collapsed">
           <Grid.RowDefinitions>
