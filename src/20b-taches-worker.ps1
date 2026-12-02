@@ -211,16 +211,28 @@ function Invoke-Task_NetReset {
     [void](Invoke-Native "$env:windir\System32\netsh.exe" @('winsock', 'reset'))
     Write-TaskLog 'Cache DNS vidé et catalogue Winsock réinitialisé : redémarrage nécessaire pour terminer.' 'WARN'
 }
+# Dossier de la file d'impression (revue 1.20.16, X-07) : valeur du registre retenue seulement si c'est un dossier « PRINTERS »
+# hors emplacement protégé (SafeFs.Protected) ; sinon dossier par défaut. Avant : tout fichier du dossier indiqué supprimé
+# (valeur mal réglée = C:\Windows\System32 vidé de ses fichiers).
+function Get-SpoolDir([string]$Value, [string]$Default) {
+    $v = "$Value".Trim().TrimEnd('\')
+    if (-not $v -or -not [IO.Path]::IsPathRooted($v) -or [IO.Path]::GetFileName($v) -ne 'PRINTERS') { return $Default }
+    $why = $(try { [_OlivM.SafeFs]::Protected($v) } catch { 'illisible' })
+    $(if ($why) { $Default } else { $v })
+}
 function Invoke-Task_SpoolReset {
-    $dir = "$((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Print\Printers' -ErrorAction SilentlyContinue).DefaultSpoolDirectory)"
-    if (-not $dir) { $dir = "$env:windir\System32\spool\PRINTERS" }
+    $def = "$env:windir\System32\spool\PRINTERS"
+    $reg = "$((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Print\Printers' -ErrorAction SilentlyContinue).DefaultSpoolDirectory)"
+    $dir = Get-SpoolDir $reg $def
+    if ($reg -and $dir -ne $reg.TrimEnd('\')) { Write-TaskLog "Dossier de la file d'impression du registre ignoré ($reg) : $dir utilisé." 'WARN' }
     Stop-ServiceWait 'Spooler'
     $n = 0
-    foreach ($f in @(Get-ChildItem -LiteralPath $dir -File -Force -ErrorAction SilentlyContinue)) {
+    # seuls les travaux d'impression (.SPL, .SHD, .TMP), supprimés par handle sous le dossier vérifié
+    foreach ($f in @(Get-ChildItem -LiteralPath $dir -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.spl', '.shd', '.tmp' })) {
         try {
-            Remove-Item -LiteralPath $f.FullName -Force -ErrorAction Stop
-            $n++
-        } catch { Write-TaskLog "$($f.Name) : $($_.Exception.Message)" 'WARN' }
+            $r = [_OlivM.SafeFs]::Remove($f.FullName, $dir, $false)
+            if ($r[0]) { $n++ } else { Write-TaskLog "$($f.Name) : non supprimé (fichier ouvert ou lien)." 'WARN' }
+        } catch { Write-TaskLog "$($f.Name) : $($_.Exception.InnerException.Message)" 'WARN' }
     }
     Write-TaskLog ("$n $(Get-Plural $n 'fichier' 'fichiers') de file d'attente $(Get-Plural $n 'supprimé' 'supprimés') dans $dir.")
     try {

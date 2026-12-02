@@ -13,7 +13,7 @@ function Set-BgActivity([string]$Key, [string]$Text, [double]$Pct, [string]$Tip,
         [void]$g.ColumnDefinitions.Add([Windows.Controls.ColumnDefinition]::new()); $c = [Windows.Controls.ColumnDefinition]::new(); $c.Width = [Windows.GridLength]::Auto; [void]$g.ColumnDefinitions.Add($c)
         $sp = [Windows.Controls.StackPanel]::new(); $sp.VerticalAlignment = 'Center'
         $t = New-Text ''; $t.FontWeight = [Windows.FontWeights]::SemiBold; $t.TextTrimming = 'CharacterEllipsis'
-        $bar = [Windows.Controls.ProgressBar]::new(); $bar.Height = 5; $bar.Margin = New-Thickness 0 5 0 0; $bar.Minimum = 0; $bar.Maximum = 100; $bar.BorderThickness = New-Thickness 0 0 0 0
+        $bar = [Windows.Controls.ProgressBar]::new(); Register-IdleBar $bar; $bar.Height = 5; $bar.Margin = New-Thickness 0 5 0 0; $bar.Minimum = 0; $bar.Maximum = 100; $bar.BorderThickness = New-Thickness 0 0 0 0
         $bar.SetResourceReference([Windows.Controls.Control]::ForegroundProperty, 'AccentBrush'); $bar.SetResourceReference([Windows.Controls.Control]::BackgroundProperty, 'LineBrush')
         [void]$sp.Children.Add($t); [void]$sp.Children.Add($bar); [void]$g.Children.Add($sp)
         $b = New-Button 'Interrompre' 'WarnBtn'; $b.Height = 30; $b.Margin = New-Thickness 12 0 0 0; $b.VerticalAlignment = 'Center'; $b.Visibility = 'Collapsed'

@@ -91,17 +91,23 @@ function Test-StableReplace([string]$Cur, [string]$Stable) {
     if (-not [version]::TryParse($Cur, [ref]$c)) { return $false }
     $c -ge $s
 }
+# empreinte SHA-256 (hexadécimal majuscule, comme Get-FileHash) par .NET : Get-FileHash charge son module au premier appel,
+# 600 à 800 ms sur le chemin du démarrage (revue 1.20.16, P-08), contre une vingtaine de ms ici
+function Get-FileSha256([string]$Path) {
+    $fs = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete)
+    try { $h = [Security.Cryptography.SHA256]::Create(); try { [BitConverter]::ToString($h.ComputeHash($fs)) -replace '-', '' } finally { $h.Dispose() } } finally { $fs.Dispose() }
+}
 function Sync-StableExe {
     $cur = "$env:_OLIVM_EXE"; $want = "$env:_OLIVM_EXE_SHA256"
     if (-not $cur -or -not (Test-Path -LiteralPath $cur)) { return (Test-Path -LiteralPath $StableExe) }
     if ([string]::Equals([IO.Path]::GetFullPath($cur), $StableExe, [StringComparison]::OrdinalIgnoreCase)) { return $true }
     if ($want -notmatch '^[0-9A-Fa-f]{64}$' -or -not $AppDirSafe) { Write-FileLog 'Exe stable non mis à jour : empreinte du lanceur absente ou dossier de l''application non sécurisé.' 'WARN'; return (Test-Path -LiteralPath $StableExe) }
     try {
-        if ((Test-Path -LiteralPath $StableExe) -and (Get-FileHash -LiteralPath $StableExe -Algorithm SHA256).Hash -eq $want) { return $true }
+        if ((Test-Path -LiteralPath $StableExe) -and (Get-FileSha256 $StableExe) -eq $want) { return $true }
         $tmp = $StableExe + '.' + $PID + '.tmp'
         try {
             Copy-Item -LiteralPath $cur -Destination $tmp -Force -ErrorAction Stop
-            if ((Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash -ne $want) { throw 'exe modifié depuis son lancement (empreinte différente) : copie refusée' }
+            if ((Get-FileSha256 $tmp) -ne $want) { throw 'exe modifié depuis son lancement (empreinte différente) : copie refusée' }
             if (Test-Path -LiteralPath $StableExe) {
                 $vc = "$([Diagnostics.FileVersionInfo]::GetVersionInfo($tmp).FileVersion)"; $vs = "$([Diagnostics.FileVersionInfo]::GetVersionInfo($StableExe).FileVersion)"
                 if (-not (Test-StableReplace $vc $vs)) { Write-FileLog ('Exe stable gardé : version {0} plus récente que celle de l''exe lancé ({1}, {2}).' -f $vs, $vc, $cur) 'APP'; return $true }

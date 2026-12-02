@@ -106,6 +106,7 @@ function Get-MonIcon([string]$Path) {
     $src
 }
 function Show-ResourceMonitor([string]$Tab = 'Cpu') {
+    Write-PerfMark 'win' 'Monitor'; Write-PerfIdle 'win-idle' 'Monitor'
     $MonUI.Sort = $(switch ($Tab) { 'Mem' { 'Mem' } 'Net' { 'Net' } default { 'Cpu' } }); $MonUI.Desc = $true
     if ($MonUI.Win) {
         if ($MonUI.Win.WindowState -eq 'Minimized') { $MonUI.Win.WindowState = 'Normal' }
@@ -443,11 +444,12 @@ function Get-MonDescendant([int]$Root, $All) {
     @($seen)
 }
 # processus encore celui du relevé : même PID et même heure de création (FILETIME du moniteur, 1 s de tolérance) ; heure
-# inconnue (processus non ouvrable) : non vérifiable, accepté
-function Test-MonSameProc([int]$ProcId, [long]$Created) {
-    if (-not $Created) { return $true }
+# inconnue ou illisible (processus non ouvrable) : accepté seulement si le nom est toujours le même (revue 1.20.16, X-09)
+function Test-MonSameProc([int]$ProcId, [long]$Created, [string]$Name = '') {
     $sp = Get-Process -Id $ProcId -ErrorAction SilentlyContinue; if (-not $sp) { return $false }
-    try { [math]::Abs($sp.StartTime.ToFileTime() - $Created) -lt 10000000 } catch { $true }
+    $same = { (-not $Name) -or ($sp.ProcessName -eq ($Name -replace '\.exe$', '')) }
+    if (-not $Created) { return (& $same) }
+    try { [math]::Abs($sp.StartTime.ToFileTime() - $Created) -lt 10000000 } catch { & $same }
 }
 function Stop-MonTarget($R, [bool]$Tree) {
     if (Test-MonProtected $R) { return }
@@ -464,7 +466,7 @@ function Stop-MonTarget($R, [bool]$Tree) {
     $ko = [Collections.Generic.List[string]]::new()
     foreach ($p in $ps) {
         # PID réutilisé par un autre processus pendant la confirmation : ignoré (sinon un autre programme était terminé)
-        if (-not (Test-MonSameProc $p.Pid $p.Created)) { continue }
+        if (-not (Test-MonSameProc $p.Pid $p.Created "$($p.Name)")) { continue }
         try {
             if ($Tree) {
                 $out = & "$env:windir\System32\taskkill.exe" /PID $p.Pid /T /F 2>&1

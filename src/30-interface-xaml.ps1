@@ -364,7 +364,7 @@
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="ContextMenu">
-            <Border Margin="0,0,12,12" MinWidth="170" Padding="4" CornerRadius="8" BorderThickness="1"
+            <Border Margin="0,0,12,12" LayoutTransform="{DynamicResource UiMenuZoom}" MinWidth="170" Padding="4" CornerRadius="8" BorderThickness="1"
                     Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource LineBrush}">
               <Border.Effect><DropShadowEffect BlurRadius="16" ShadowDepth="3" Opacity="0.25"/></Border.Effect>
               <ScrollViewer MaxHeight="560" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
@@ -394,7 +394,7 @@
               </Border>
               <Popup x:Name="PART_Popup" Placement="Right" HorizontalOffset="-4" VerticalOffset="-5" AllowsTransparency="True" Focusable="False"
                      PopupAnimation="Fade" IsOpen="{Binding IsSubmenuOpen, RelativeSource={RelativeSource TemplatedParent}}">
-                <Border Margin="0,0,12,12" MinWidth="170" Padding="4" CornerRadius="8" BorderThickness="1"
+                <Border Margin="0,0,12,12" LayoutTransform="{DynamicResource UiMenuZoom}" MinWidth="170" Padding="4" CornerRadius="8" BorderThickness="1"
                         Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource LineBrush}"
                         TextElement.FontFamily="Segoe UI" TextElement.FontSize="13">
                   <Border.Effect><DropShadowEffect BlurRadius="16" ShadowDepth="3" Opacity="0.25"/></Border.Effect>

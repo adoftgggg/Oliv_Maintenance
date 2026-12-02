@@ -4,6 +4,7 @@ function Initialize-SoftView {
     foreach ($n in 'FBloat', 'Stop', 'Go', 'Head', 'FUpd', 'FAll', 'FExcl', 'FHist', 'H0', 'H1', 'H2', 'H3', 'FindBox', 'SumBox', 'SumTot', 'SumWg', 'SumMs', 'SumNo', 'PWg', 'PMs', 'PNo', 'Find', 'FindHint', 'Scroll', 'List', 'Hint', 'Empty', 'HintIcon', 'HintLink', 'Prog', 'HistClear', 'RunStop', 'Run', 'Status') {
         $SoftUI[$n] = $w.FindName($n)
     }
+    Register-IdleBar $SoftUI.Prog
     $SoftUI.Win = $w
     # contenu déplacé dans l'onglet Applications (marges de la page)
     $root = $w.Content; $w.Content = $null; $root.Margin = New-Thickness 0 0 0 0
@@ -477,7 +478,8 @@ function Update-SoftStatus {
         elseif ($r.Error) { 'Recherche impossible : ' + $r.Error }
         else {
             $age = try { Format-Age ([DateTime](Get-SoftSearchStamp $r)) } catch { '' }
-            $(if ($Sync.SoftRun) { (Get-SoftRunSummary $false) + '  ·  ' } else { '' }) + ('Dernière recherche : {0}  ·  winget {1}' -f $age, $(if ($r.WingetVer) { $r.WingetVer } else { '?' }))
+            $(if ($Sync.SoftRun) { (Get-SoftRunSummary $false) + '  ·  ' } else { '' }) + ('Dernière recherche : {0}  ·  winget {1}' -f $age, $(if ($r.WingetVer) { $r.WingetVer } else { '?' })) +
+                $(if ($r.InvUser) { '  ·  applications du Store : compte administrateur et préinstallées de {0}' -f $r.InvUser } else { '' })
         })
     if ($SoftUI.Status.Text -ne $st) { $SoftUI.Status.Text = $st }
 }

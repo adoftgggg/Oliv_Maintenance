@@ -113,6 +113,7 @@ function Show-SearchResult {
     $Ui.SearchList.Children.Clear(); $SearchUI.Sel = -1; $SearchUI.Shown = @()
     $newSearch = "$($SearchUI.LastQ)".Length -lt 2; $SearchUI.LastQ = $q
     if ($q.Length -lt 2) { $Ui.SearchPop.IsOpen = $false; return }
+    Write-PerfMark 'search' $q; Write-PerfIdle 'search-idle' $q
     # index ancien de plus de 30 s : reconstruit au début d'une recherche seulement, jamais entre deux frappes (la
     # reconstruction complète figeait la saisie) ; index marqué à refaire (pages construites) : reconstruit tout de suite
     if ($SearchUI.Dirty -or -not $SearchUI.Stamp -or ($newSearch -and ([DateTime]::Now - $SearchUI.Stamp).TotalSeconds -gt 30)) {

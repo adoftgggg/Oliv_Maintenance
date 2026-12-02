@@ -3,6 +3,19 @@
 # proposée que si la version disponible est réellement supérieure. Exclusions mémorisées par logiciel.
 $SoftScript = @'
 $ProgressPreference = 'SilentlyContinue'
+# lignes à ajouter pour les applications préinstallées de l'utilisateur ciblé (H-09) : paquets du catalogue ($Catalog : nom du
+# paquet -> libellé), non retirables exclus, absents de la liste winget (même nom de famille, ou même nom de paquet en Id)
+function Get-SoftUserAppxRow($Pkgs, $Apps, $Catalog) {
+    $have = @{}
+    foreach ($a in @($Apps)) { if (-not $a) { continue }; foreach ($v in "$($a.Pfn)", "$($a.Id)", "$($a.LocalId)") { $n = (($v -replace '^MSIX\\', '') -split '_')[0]; if ($n) { $have[$n] = 1 } } }
+    $seen = @{}
+    @(foreach ($p in @($Pkgs)) {
+        $n = "$($p.Name)"
+        if (-not $n -or -not $Catalog.ContainsKey($n) -or $have.ContainsKey($n) -or $seen.ContainsKey($n) -or $p.NonRemovable -or "$($p.SignatureKind)" -eq 'System') { continue }
+        $seen[$n] = 1
+        @{ LocalId = "MSIX\$($p.PackageFullName)"; Name = "$($Catalog[$n])"; Id = "MSIX\$($p.PackageFullName)"; Src = 'store'; SrcLabel = 'Microsoft Store'; From = "$($p.Version)"; To = $null; Unknown = $false; Pfn = "$($p.PackageFamilyName)"; Match = $false; ForUser = $true }
+    })
+}
 # comparaison de versions par segments numériques (1.2 = 1.2.0.0) ; -1 / 0 / 1
 function Compare-Ver([string]$A, [string]$B) {
     $x = @([regex]::Matches($A, '\d+') | ForEach-Object { [decimal]$_.Value }); $y = @([regex]::Matches($B, '\d+') | ForEach-Object { [decimal]$_.Value })
@@ -181,6 +194,17 @@ try {
     # noms des paquets Appx réellement installés (tous les comptes) : une application n'est dite « préinstallée par Windows »
     # (Get-SoftAppx) sur la foi d'un identifiant winget que si le paquet Appx de ce nom existe. $null = liste inconnue
     try { $r.Appx = @(Get-AppxPackage -AllUsers -ErrorAction Stop | ForEach-Object { "$($_.Name)" } | Sort-Object -Unique) } catch { $r.Appx = $null }
+    # revue 1.20.16, H-09 : application lancée avec un autre compte administrateur que l'utilisateur de la session. winget
+    # n'inventorie que les applications MSIX du compte administrateur : les applications préinstallées (liste $AppxCatalog)
+    # présentes seulement chez l'utilisateur manquaient au filtre Bloatwares. Complétées par Get-AppxPackage -User.
+    if ($Sync.WgUser -and $Sync.WgUser.Other -and -not $Sync.WgCancel) {
+        try {
+            $up = @(Get-AppxPackage -User $Sync.WgUser.Sid -ErrorAction Stop)
+            $add = @(Get-SoftUserAppxRow $up @($r.Apps) $Sync.WgUser.Catalog)
+            if ($add.Count) { $r.Apps = @(@($r.Apps) + $add | Sort-Object { $_.Name }) }
+            $r.InvUser = $Sync.WgUser.Name
+        } catch { Write-Ignored 'Applications préinstallées de l''utilisateur de la session' $_ }
+    }
     $r.SearchStamp = $(if ($Sync.WgListOnly) { $null } else { [DateTime]::Now.ToString('o') })
     # simple lecture (Mes applications) avec un inventaire précédent : liste installée actualisée, informations de la dernière
     # recherche complète conservées pour les logiciels toujours présents (rattachement au catalogue, mise à jour Store / winget
@@ -272,6 +296,10 @@ function Start-SoftSearch([switch]$ListOnly) {
     $Sync.WgPrev = $Sync.WgResult; if (-not $Sync.SoftGone) { $Sync.SoftGone = @{} }
     if ($ListOnly) { $SoftUI.ListRead = [DateTime]::Now }
     $Sync.WgCancel = $false; $Sync.WgRunning = $true; $Sync.WgStart = [DateTime]::Now; $Sync.WgStatus = 'préparation'
+    # utilisateur de la session différent du compte qui exécute l'application (H-09) : ses applications préinstallées complétées
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $cat = @{}; foreach ($a in $AppxCatalog) { $cat["$($a.N)"] = "$($a.L)" }
+    $Sync.WgUser = @{ Sid = $UserSid; Name = $UserName; Other = ($HkuSidOk -and $UserSid -and $UserSid -ne $me); Catalog = $cat }
     Write-UiLog $(if ($ListOnly -and $Sync.WgPrev) { 'Actualisation de la liste des applications installées (winget), liste enregistrée affichée en attendant.' } elseif ($ListOnly) { 'Lecture des applications installées (winget).' } else { 'Recherche des logiciels et de leurs mises à jour (winget).' })
     Start-BgJob 'Soft' $SoftScript
     Update-SoftCard; Update-SoftView

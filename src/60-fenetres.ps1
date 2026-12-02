@@ -57,6 +57,13 @@ try {
     Write-Ignored 'Lecture du zoom enregistré' $_
 }
 if ($UiZoom -lt 0.8 -or $UiZoom -gt 1.5) { $UiZoom = 1.0 }
+# menus contextuels et sous-menus (fenêtres flottantes distinctes, hors de la transformation du contenu de la fenêtre) :
+# zoom général appliqué par la ressource UiMenuZoom (modèles ContextMenu et MenuItem, Show-ChoiceMenu). Revue 1.20.16,
+# C-07 mesuré : à 150 %, lignes de menu restées à 100 %. Fenêtres à zoom propre (texte de la liste seul) : menus à 100 %.
+function Set-MenuZoom([double]$Z) {
+    $Window.Resources['UiMenuZoom'] = $(if ([math]::Abs($Z - 1) -lt 0.01) { [Windows.Media.Transform]::Identity } else { $t = [Windows.Media.ScaleTransform]::new($Z, $Z); $t.Freeze(); $t })
+}
+Set-MenuZoom $UiZoom
 # fenêtres Analyse de l'espace disque et Logiciels : zoom propre à chaque fenêtre ($WinZoom, clé = Uid de la fenêtre),
 # mémorisé (_etat\zoom-<fenêtre>.txt), commandes en bas de la fenêtre ; les boîtes de dialogue (Show-Dialog, Clé USB)
 # suivent le zoom général (Set-DialogZoom)
@@ -130,6 +137,7 @@ function Initialize-ChildZoom($W) {
         Write-Ignored 'Lecture du zoom enregistré' $_
     }
     $WinZoom[$W.Uid] = $z
+    $W.Resources['UiMenuZoom'] = [Windows.Media.Transform]::Identity
     $W.FindName('ZoomOut').Add_Click({ param($s, $e) $W = [Windows.Window]::GetWindow($s); Set-ChildZoom $W ($WinZoom[$W.Uid] - 0.1) })
     $W.FindName('ZoomIn').Add_Click({ param($s, $e) $W = [Windows.Window]::GetWindow($s); Set-ChildZoom $W ($WinZoom[$W.Uid] + 0.1) })
     $W.FindName('ZoomTxt').Add_MouseLeftButtonUp({ param($s, $e) Set-ChildZoom ([Windows.Window]::GetWindow($s)) 1 })
@@ -138,6 +146,7 @@ function Initialize-ChildZoom($W) {
 function Set-UiZoom([double]$Z, [bool]$Show = $true) {
     $Z = Get-ZoomValue $Z
     $script:UiZoom = $Z
+    Set-MenuZoom $Z
     # toutes les fenêtres ouvertes (variables d'environnement et moniteur compris : avant, la fenêtre Variables gardait
     # le zoom de son ouverture)
     foreach ($w in @($Window, $TreeUI.Win, $SoftUI.Win, $EnvUI.Win, $MonUI.Win)) { Set-WindowZoom $w }

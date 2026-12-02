@@ -119,11 +119,85 @@ public static class SafeFs {
         return SetFileInformationByHandle(h, 4, new byte[] { 1 }, 1);
     }
 
+    // Emplacements jamais supprimés ni vidés, quel que soit l'appelant (limite de sécurité commune, revue 1.20.16 partie B) :
+    // chemin vide ou relatif, racine de lecteur ou de partage, Windows (tout lecteur) et System32 / SysWOW64, Program Files,
+    // ProgramData et le dossier de l'application, dossier des profils, chaque racine de profil (ProfileList et dossier des
+    // profils), AppData et ses 3 dossiers, dossiers connus d'un profil (Bureau, Documents, Téléchargements, Images, Vidéos,
+    // Musique, Favoris, OneDrive...). Renvoie le motif du refus, null si l'emplacement peut être supprimé ou vidé. Ne
+    // protège que l'emplacement lui-même : un élément qu'il contient reste supprimable (Temp, caches...).
+    static readonly string[] KnownDirs = { "Desktop", "Documents", "Downloads", "Pictures", "Videos", "Music", "Favorites", "Contacts", "Links", "Saved Games", "Searches", "AppData" };
+    public static string Protected(string path) {
+        if (string.IsNullOrEmpty(path) || path.Trim().Length == 0) return "chemin vide";
+        string p;
+        // « \Temp » (variable d'environnement vide devant le chemin, revue 1.20.16 X-15) : relatif au lecteur courant, refusé ;
+        // seuls « X:\... » et « \\serveur\partage\... » sont acceptés
+        bool drive = path.Length >= 3 && char.IsLetter(path[0]) && path[1] == ':' && path[2] == '\\';
+        bool unc = path.StartsWith(@"\\") && !path.StartsWith(@"\\?\") && !path.StartsWith(@"\\.\");
+        try { if (!drive && !unc) return "chemin relatif ou de périphérique : " + path; p = Norm(path); }
+        catch (Exception e) { return "chemin illisible : " + e.Message; }
+        if (p.StartsWith(@"\\")) { if (p.TrimStart('\\').Split('\\').Length <= 2) return "racine de partage : " + p; }
+        else if (p.Length <= 3) return "racine de lecteur : " + p;
+        List<string> deny = new List<string>();
+        foreach (string v in new string[] { "windir", "SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "ProgramData", "PUBLIC" }) {
+            string x = Environment.GetEnvironmentVariable(v); if (!string.IsNullOrEmpty(x)) deny.Add(x);
+        }
+        foreach (Environment.SpecialFolder f in new Environment.SpecialFolder[] { Environment.SpecialFolder.Windows, Environment.SpecialFolder.System, Environment.SpecialFolder.SystemX86, Environment.SpecialFolder.ProgramFiles, Environment.SpecialFolder.ProgramFilesX86, Environment.SpecialFolder.CommonApplicationData }) {
+            try { string x = Environment.GetFolderPath(f); if (!string.IsNullOrEmpty(x)) deny.Add(x); } catch { }
+        }
+        try { deny.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Oliv_Maintenance")); } catch { }
+        List<string> profiles = new List<string>(), profDirs = new List<string>();
+        try {
+            using (Microsoft.Win32.RegistryKey k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList")) {
+                if (k != null) {
+                    object pd = k.GetValue("ProfilesDirectory"); if (pd != null) profDirs.Add(Environment.ExpandEnvironmentVariables(pd.ToString()));
+                    foreach (string sid in k.GetSubKeyNames()) {
+                        using (Microsoft.Win32.RegistryKey s = k.OpenSubKey(sid)) { object ip = s == null ? null : s.GetValue("ProfileImagePath"); if (ip != null) profiles.Add(Environment.ExpandEnvironmentVariables(ip.ToString())); }
+                    }
+                }
+            }
+        } catch { }
+        string up = Environment.GetEnvironmentVariable("USERPROFILE"); if (!string.IsNullOrEmpty(up)) { profiles.Add(up); string pp = Path.GetDirectoryName(up.TrimEnd('\\')); if (!string.IsNullOrEmpty(pp)) profDirs.Add(pp); }
+        deny.AddRange(profDirs); deny.AddRange(profiles);
+        foreach (string d in deny) { string n; try { n = Norm(d); } catch { continue; } if (n.Length > 0 && p.Equals(n, StringComparison.OrdinalIgnoreCase)) return "emplacement protégé : " + p; }
+        string parent = Path.GetDirectoryName(p), name = Path.GetFileName(p);
+        if (string.IsNullOrEmpty(parent)) return null;
+        // Windows et Program Files d'un autre lecteur (ancien système, disque secondaire)
+        if (parent.Length <= 3 && (name.Equals("Program Files", StringComparison.OrdinalIgnoreCase) || name.Equals("Program Files (x86)", StringComparison.OrdinalIgnoreCase) || name.Equals("Users", StringComparison.OrdinalIgnoreCase) || name.Equals("ProgramData", StringComparison.OrdinalIgnoreCase)
+            || (name.Equals("Windows", StringComparison.OrdinalIgnoreCase) && Directory.Exists(Path.Combine(p, "System32"))))) return "emplacement protégé : " + p;
+        // racine de profil (enfant du dossier des profils) et ses dossiers connus
+        bool isProfile = false;
+        foreach (string d in profDirs) { try { if (parent.Equals(Norm(d), StringComparison.OrdinalIgnoreCase)) isProfile = true; } catch { } }
+        if (isProfile) return "racine de profil : " + p;
+        bool parentIsProfile = false;
+        foreach (string d in profiles) { try { if (parent.Equals(Norm(d), StringComparison.OrdinalIgnoreCase)) parentIsProfile = true; } catch { } }
+        foreach (string d in profDirs) { try { if (Path.GetDirectoryName(parent).Equals(Norm(d), StringComparison.OrdinalIgnoreCase)) parentIsProfile = true; } catch { } }
+        if (parentIsProfile) {
+            foreach (string k in KnownDirs) if (name.Equals(k, StringComparison.OrdinalIgnoreCase)) return "dossier du profil : " + p;
+            if (name.StartsWith("OneDrive", StringComparison.OrdinalIgnoreCase)) return "dossier OneDrive : " + p;
+        }
+        if (name.Equals("Local", StringComparison.OrdinalIgnoreCase) || name.Equals("Roaming", StringComparison.OrdinalIgnoreCase) || name.Equals("LocalLow", StringComparison.OrdinalIgnoreCase)) {
+            if (Path.GetFileName(parent).Equals("AppData", StringComparison.OrdinalIgnoreCase)) return "dossier AppData : " + p;
+        }
+        return null;
+    }
+
+    // Remplace Remove-Item -Recurse (revue 1.20.16, X-22 / X-23) : Windows PowerShell 5.1 descend dans les jonctions et
+    // supprime le contenu de leur cible. Dossier supprimé par handle sans sortir de son dossier parent ; reste quelque chose
+    // (fichier ouvert, accès refusé) : IOException, comme -ErrorAction Stop. Dossier absent : rien.
+    public static void RemoveTree(string path) {
+        string full = Path.GetFullPath(path).TrimEnd('\\');
+        string parent = Path.GetDirectoryName(full);
+        if (string.IsNullOrEmpty(parent)) throw new ArgumentException("suppression refusée, racine : " + path);
+        Remove(full, parent, false);
+        if (Directory.Exists(full) || File.Exists(full)) throw new IOException("suppression incomplète : " + full);
+    }
     // Supprime Path (KeepTop : seulement son contenu) sans jamais sortir de Root (Path lui-même ou un dossier parent).
     // Renvoie { supprimés, restants (ouverts par un programme, accès refusé), refusés (chemin réel hors de Root) }.
-    // Racine absente : rien. Racine atteinte par un lien : IOException, rien n'est supprimé.
+    // Racine absente : rien. Racine atteinte par un lien : IOException, rien n'est supprimé. Emplacement protégé
+    // (Protected) : ArgumentException, rien n'est supprimé.
     public static int[] Remove(string path, string root, bool keepTop) {
         int[] c = new int[3];
+        string why = Protected(path); if (why != null) throw new ArgumentException("suppression refusée, " + why);
         string r = CheckRoot(root); if (r == null) return c;
         string p = Norm(path);
         if (!Under(p, r)) throw new ArgumentException(p + " hors de " + r);

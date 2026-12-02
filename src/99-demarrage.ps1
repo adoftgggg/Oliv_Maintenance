@@ -21,6 +21,7 @@ $Window.Add_ContentRendered({
     if ($Sync.CurPage) { Move-TabIndicator $Sync.CurPage $false }
     if ($Sync.Started) { return }
     $Sync.Started = $true
+    Write-PerfMark 'rendered'; Write-PerfIdle 'idle'
     Write-FileLog ('Fenêtre affichée en {0:N1} s (préparation {1:N1} s).' -f $AppClock.Elapsed.TotalSeconds, $Sync.TimeUi) 'APP'
     Start-CleanScan
     Start-DiagCollector
@@ -36,8 +37,8 @@ $Window.Add_ContentRendered({
 Write-UiLog ('Oliv_Maintenance {0} démarré - réglages utilisateur appliqués à {1} ({2})' -f $AppVersion, $UserName, $UserSid) 'APP'
 if ($UpgradeNote) { Write-UiLog $UpgradeNote 'APP' }
 if ($env:_OLIVM_EXE) { Write-FileLog "Lancé par $env:_OLIVM_EXE (script extrait dans $SelfPath)." 'APP' }
-if ($AppDirState -eq 'fixed') { Write-FileLog "Droits du dossier $env:ProgramData\Oliv_Maintenance corrigés : écriture réservée aux administrateurs et à SYSTEM." }
-elseif (-not $AppDirSafe) { Write-UiLog "Droits du dossier $env:ProgramData\Oliv_Maintenance non conformes ($AppDirState) : vérifier le propriétaire et les droits (icacls)." 'WARN' }
+if ($AppDirState -eq 'fixed') { Write-FileLog ("Droits du dossier $env:ProgramData\Oliv_Maintenance corrigés : écriture réservée aux administrateurs et à SYSTEM." + $(if ($AppDirIssue) { " Écart trouvé : $AppDirIssue." } else { '' })) }
+elseif (-not $AppDirSafe) { Write-UiLog ("Droits du dossier $env:ProgramData\Oliv_Maintenance non conformes ($AppDirState" + $(if ($AppDirIssue) { " ; $AppDirIssue" } else { '' }) + ') : vérifier le propriétaire et les droits (icacls), puis relancer l''application.') 'WARN' }
 # erreurs survenues avant l'interface (rangement des journaux...)
 foreach ($w in $EarlyWarn) { Write-FileLog $w 'WARN' }; $EarlyWarn.Clear()
 # boucle de messages du répartiteur (et non ShowDialog) : la fenêtre peut être masquée dans la zone de notification sans
@@ -54,6 +55,7 @@ $Window.Dispatcher.Add_UnhandledException({
 })
 # redémarrage programmé avant la fermeture de l'application : compte à rebours de nouveau visible
 if ($Sync.RebootAt) { try { Show-RebootCountdown } catch { Write-Ignored 'Compte à rebours du redémarrage' $_ } }
+Write-PerfMark 'ready'
 Start-MainWindow
 # surveillance des blocages de l'interface (fil de fond, 95-activites)
 try { Start-BgJob 'Watchdog' $WatchdogScript } catch { Write-Ignored 'Surveillance de l''interface' $_ }

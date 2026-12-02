@@ -1,4 +1,20 @@
 $AppClock = [Diagnostics.Stopwatch]::StartNew()
+# Mesure des performances (tools\Measure-Performance.ps1) : repères horodatés (heure UTC, nom, détail) écrits seulement si
+# la variable d'environnement _OLIVM_PERF vaut 1, dans le dossier d'état réservé aux administrateurs (jamais un chemin
+# fourni de l'extérieur : l'application tourne en administrateur). Sans la variable : aucune écriture, coût nul.
+$PerfLog = $(if ($env:_OLIVM_PERF -eq '1') { Join-Path $env:ProgramData 'Oliv_Maintenance\Maintenance\_etat\perf.tsv' } else { '' })
+function Write-PerfMark([string]$Name, [string]$Detail = '') {
+    if (-not $PerfLog) { return }
+    try { [IO.File]::AppendAllText($PerfLog, ('{0:o}{1}{2}{1}{3}{4}' -f [DateTime]::UtcNow, "`t", $Name, $Detail, [Environment]::NewLine), [Text.Encoding]::UTF8) } catch { $null = $_ }
+}
+# repère posé quand le fil d'interface a fini tout le travail en attente (priorité ApplicationIdle) : fin réelle d'un
+# affichage (mise en page et rendu compris), et non fin de la fonction qui l'a demandé
+function Write-PerfIdle([string]$Name, [string]$Detail = '') {
+    if (-not $PerfLog) { return }
+    $n = $Name; $d = $Detail
+    [void][Windows.Threading.Dispatcher]::CurrentDispatcher.BeginInvoke([Action]{ Write-PerfMark $n $d }.GetNewClosure(), [Windows.Threading.DispatcherPriority]::ApplicationIdle)
+}
+Write-PerfMark 'script' ('{0:o}' -f ([Diagnostics.Process]::GetCurrentProcess().StartTime.ToUniversalTime()))
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
 # Code natif (native\*.cs) : DLL compilée par build.ps1 et embarquée ici compressée (base64), chargée en mémoire au
 # démarrage. Aucune compilation C# sur le poste (Add-Type : 0,5 à 1 s par bloc à la première ouverture après chaque mise à

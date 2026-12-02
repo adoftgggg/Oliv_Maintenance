@@ -33,6 +33,20 @@ function New-InstallCard {
 # changements. Signature Authenticode vérifiée si le script est signé ; signature invalide = refus.
 $UsbUI = @{}
 function Get-UsbDisk { @(Get-Disk -ErrorAction Stop | Where-Object { "$($_.BusType)" -eq 'USB' -and $_.Size -ge 7GB -and -not $_.IsSystem -and -not $_.IsBoot } | Sort-Object Number) }
+# disque USB de plus de 128 Go (revue 1.20.16, X-02) : jamais présélectionné, effacement confirmé deux fois
+function Test-UsbLarge([long]$Size) { $Size -gt 128GB }
+# ISO choisie sur le disque à effacer
+function Test-UsbIsoOnDisk([string]$Iso, [int]$Number) {
+    if (-not $Iso) { return $false }
+    $l = "$([IO.Path]::GetPathRoot($Iso))".TrimEnd('\').TrimEnd(':')
+    if ($l.Length -ne 1) { return $false }
+    try { [bool](@(Get-Partition -DiskNumber $Number -ErrorAction Stop | Where-Object { "$($_.DriveLetter)" -eq $l }).Count) } catch { $false }
+}
+# volumes d'un disque pour la confirmation : « E: « Sauvegarde » 812,4 Go occupés sur 931,5 Go »
+function Get-UsbVolumeText([int]$Number) {
+    $l = @(try { foreach ($v in @(Get-Partition -DiskNumber $Number -ErrorAction Stop | Get-Volume -ErrorAction SilentlyContinue)) { '{0}  « {1} »  {2:N1} Go occupés sur {3:N1} Go' -f $(if ($v.DriveLetter) { "$($v.DriveLetter):" } else { '(sans lettre)' }), "$($v.FileSystemLabel)", (($v.Size - $v.SizeRemaining) / 1GB), ($v.Size / 1GB) } } catch { Write-Ignored 'Volumes de la clé USB' $_ })
+    $(if ($l.Count) { "Contenu actuel :`n" + ($l -join "`n") } else { 'Aucun volume lisible sur ce disque.' })
+}
 function Show-UsbDialog {
     if ($BgJobs.ContainsKey('Usb')) { if ($UsbUI.Win) { $UsbUI.Win.Activate() }; return }
     $x = [xml]@'
@@ -91,6 +105,7 @@ function Show-UsbDialog {
     if ($AppIcon) { $dlg.Icon = $AppIcon }
     Set-DialogLook $dlg 560 0
     foreach ($n in 'Form', 'Run', 'Ver', 'SrcDl', 'SrcIso', 'IsoTxt', 'IsoBrowse', 'Usb', 'UsbRefresh', 'User', 'Pass', 'Bypass', 'Err', 'Phase', 'Bar', 'Detail', 'Ok', 'Cancel') { $UsbUI[$n] = $dlg.FindName($n) }
+    Register-IdleBar $UsbUI.Bar
     $UsbUI.Win = $dlg; $UsbUI.Iso = $null
     $UsbUI.Bypass.Style = $Window.FindResource('TaskCheck')
     foreach ($v in 'Windows 11', 'Windows 10') { [void]$UsbUI.Ver.Items.Add($v) }; $UsbUI.Ver.SelectedIndex = 0
@@ -102,8 +117,10 @@ function Show-UsbDialog {
     })
     $fill = {
         $UsbUI.Usb.Items.Clear()
-        try { foreach ($d in (Get-UsbDisk)) { $it = [Windows.Controls.ComboBoxItem]::new(); $it.Content = '{0}  ·  {1:N1} Go  (disque {2})' -f "$($d.FriendlyName)".Trim(), ($d.Size / 1GB), $d.Number; $it.Tag = [int]$d.Number; [void]$UsbUI.Usb.Items.Add($it) } } catch { Write-Ignored 'Clés USB' $_ }
-        if ($UsbUI.Usb.Items.Count) { $UsbUI.Usb.SelectedIndex = 0 } else { $it = [Windows.Controls.ComboBoxItem]::new(); $it.Content = 'Aucune clé USB de 8 Go ou plus branchée'; $it.IsEnabled = $false; [void]$UsbUI.Usb.Items.Add($it) }
+        try { foreach ($d in (Get-UsbDisk)) { $it = [Windows.Controls.ComboBoxItem]::new(); $it.Content = '{0}  ·  {1:N1} Go  (disque {2})' -f "$($d.FriendlyName)".Trim(), ($d.Size / 1GB), $d.Number; $it.Tag = [int]$d.Number; $it.DataContext = [long]$d.Size; [void]$UsbUI.Usb.Items.Add($it) } } catch { Write-Ignored 'Clés USB' $_ }
+        # présélection seulement d'une clé unique de 128 Go au plus (revue 1.20.16, X-02 : un disque de sauvegarde USB branché
+        # avec la clé était présélectionné, effacé sur un clic trop rapide)
+        if ($UsbUI.Usb.Items.Count) { $UsbUI.Usb.SelectedIndex = $(if ($UsbUI.Usb.Items.Count -eq 1 -and -not (Test-UsbLarge ([long]$UsbUI.Usb.Items[0].DataContext))) { 0 } else { -1 }) } else { $it = [Windows.Controls.ComboBoxItem]::new(); $it.Content = 'Aucune clé USB de 8 Go ou plus branchée'; $it.IsEnabled = $false; [void]$UsbUI.Usb.Items.Add($it) }
     }
     $UsbUI.Fill = $fill; & $fill
     $UsbUI.UsbRefresh.Add_Click({ & $UsbUI.Fill })
@@ -123,8 +140,13 @@ function Start-UsbCreation {
     if (-not $sel -or $null -eq $sel.Tag) { $err = 'Brancher une clé USB de 8 Go ou plus, puis bouton Relire.' }
     elseif ($UsbUI.SrcIso.IsChecked -and -not $UsbUI.Iso) { $err = 'Choisir le fichier ISO (Parcourir...).' }
     elseif ($u -notmatch '^[\w][\w .-]{0,19}$' -or $u -match '(?i)^(administrateur|administrator|invité|guest|system)$') { $err = 'Nom de compte invalide : 20 caractères au plus, lettres, chiffres, espace, point ou tiret, pas un nom réservé de Windows.' }
+    # ISO source sur le disque à effacer : refus (elle serait effacée avant d'être lue)
+    if (-not $err -and $UsbUI.SrcIso.IsChecked -and (Test-UsbIsoOnDisk $UsbUI.Iso ([int]$sel.Tag))) { $err = 'Le fichier ISO se trouve sur le disque à effacer : le copier d''abord sur le PC.' }
     if ($err) { $UsbUI.Err.Text = $err; $UsbUI.Err.Visibility = 'Visible'; return }
-    if ((Show-Dialog ("Effacer entièrement la clé « {0} » et y installer {1} ?`n`nToutes les données de la clé seront perdues." -f $sel.Content, $UsbUI.Ver.SelectedItem) 'Warn' @(@{ T = 'Annuler'; V = $false; D = $true; C = $true }, @{ T = 'Effacer et créer'; V = $true; S = 'WarnBtn' })) -ne $true) { return }
+    # volumes du disque nommés dans la confirmation (lettre, nom, espace occupé) ; disque de plus de 128 Go : 2e confirmation
+    $vols = Get-UsbVolumeText ([int]$sel.Tag)
+    if ((Test-UsbLarge ([long]$sel.DataContext)) -and (Show-Dialog ("Le disque « {0} » fait plus de 128 Go : c'est rarement une clé USB (disque de sauvegarde, SSD externe ?).`n`n{1}`n`nContinuer quand même ?" -f $sel.Content, $vols) 'Warn' @(@{ T = 'Annuler'; V = $false; D = $true; C = $true }, @{ T = 'Continuer'; V = $true; S = 'WarnBtn' })) -ne $true) { return }
+    if ((Show-Dialog ("Effacer entièrement la clé « {0} » et y installer {1} ?`n`n{2}`n`nToutes les données de la clé seront perdues." -f $sel.Content, $UsbUI.Ver.SelectedItem, $vols) 'Warn' @(@{ T = 'Annuler'; V = $false; D = $true; C = $true }, @{ T = 'Effacer et créer'; V = $true; S = 'WarnBtn' })) -ne $true) { return }
     # identité de la clé relevée au clic (le numéro de disque change si une clé est retirée ou un disque USB branché pendant
     # le téléchargement : effacement refusé si le disque n° N n'est plus la même clé)
     $did = try { $g = Get-Disk -Number ([int]$sel.Tag) -ErrorAction Stop; if ("$($g.BusType)" -ne 'USB' -or $g.IsSystem -or $g.IsBoot) { $null } else { @{ U = "$($g.UniqueId)"; S = "$($g.SerialNumber)".Trim(); Z = [long]$g.Size } } } catch { $null }
@@ -336,7 +358,7 @@ try {
                 $sig = Get-AuthenticodeSignature -LiteralPath $bsc
                 if ("$($sig.Status)" -eq 'Valid' -and "$($sig.SignerCertificate.Subject)" -match 'O=Microsoft Corporation') { & $bsc /nt60 $dst.TrimEnd('\') /mbr 2>&1 | Out-Null }
                 else { $bsNote = "bootsect.exe de l'image sans signature Microsoft valide ($($sig.Status))" }
-            } finally { Remove-Item -LiteralPath $bsd -Recurse -Force -ErrorAction SilentlyContinue }
+            } finally { try { [_OlivM.SafeFs]::RemoveTree($bsd) } catch { $null = $_ } }
         }
     }
     $isoLangs = @(); try { $isoLangs = @(Get-IsoUiLanguage $src) } catch { $isoLangs = @() }

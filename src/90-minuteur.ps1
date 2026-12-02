@@ -4,11 +4,62 @@
 $TickErrors = @{}
 function Invoke-TickStep([string]$Name, [scriptblock]$Step) {
     $Sync.UiStep = $Name
+    # mesure (_OLIVM_PERF=1 seulement) : temps cumulé par étape, écrit toutes les 10 s par Write-PerfTick
+    $sw = $(if ($PerfLog) { [Diagnostics.Stopwatch]::StartNew() })
     try { & $Step; $Sync.UiStep = '' }
     catch {
         $m = $_.Exception.Message
         if ($TickErrors[$Name] -ne $m) { $TickErrors[$Name] = $m; Write-FileLog ('Rafraîchissement ({0}) : {1}' -f $Name, $m) 'WARN' }
     }
+    if ($sw) { $PerfTick.Steps[$Name] = [double]$PerfTick.Steps[$Name] + $sw.Elapsed.TotalMilliseconds }
+}
+# mesure : temps du minuteur principal (total, par étape) et opérations du fil d'interface par priorité, cumulés sur 10 s
+# puis écrits dans perf.tsv avec l'état de la fenêtre ; rien hors mesure
+$PerfTick = @{ Steps = @{}; Ops = @{}; Ms = [double]0; N = 0; Start = [DateTime]::UtcNow }
+if ($PerfLog) {
+    # opération comptée par priorité et méthode appelée (champ interne _method : repère seulement, illisible = '?')
+    $PerfTick.Fm = [Windows.Threading.DispatcherOperation].GetField('_method', [Reflection.BindingFlags]'NonPublic, Instance')
+    $Window.Dispatcher.Hooks.Add_OperationCompleted({
+        param($s, $e)
+        $m = '?'; try { $d = $PerfTick.Fm.GetValue($e.Operation); if ($d) { $m = '{0}.{1}' -f $d.Method.DeclaringType.Name, $d.Method.Name } } catch { $null = $_ }
+        $k = "$($e.Operation.Priority)/$m"; $PerfTick.Ops[$k] = 1 + [int]$PerfTick.Ops[$k]
+    })
+}
+# mesure : éléments dont une propriété est animée (horloge en cours), à chaque changement d'état de la fenêtre
+function Get-PerfAnimated($Root) {
+    # arbre visuel (modèles compris) de toutes les fenêtres et fenêtres surgissantes ouvertes ; élément, transformation ou
+    # pinceau animé ; barres de progression en mode indéterminé visibles
+    $l = [Collections.Generic.List[string]]::new(); $st = [Collections.Generic.Stack[object]]::new(); $n = 0
+    foreach ($ps in @([Windows.PresentationSource]::CurrentSources)) { if ($ps.RootVisual) { $st.Push($ps.RootVisual) } }
+    if (-not $st.Count) { $st.Push($Root) }
+    while ($st.Count -and $n -lt 80000) {
+        $o = $st.Pop(); $n++
+        if ($o -is [Windows.UIElement]) {
+            $id = '{0}:{1}' -f $o.GetType().Name, $o.Name
+            if ($o.HasAnimatedProperties -and -not ($o -is [Windows.Controls.TextBlock] -and $o.Text -ne '...')) { $l.Add("$id") }
+            foreach ($pn in 'RenderTransform', 'Background', 'Foreground', 'Fill', 'Stroke', 'BorderBrush', 'OpacityMask', 'Effect') {
+                $pv = $o.PSObject.Properties[$pn]; if ($pv) { $v = $pv.Value; if ($v -is [Windows.Media.Animation.Animatable] -and $v.HasAnimatedProperties) { $l.Add("$id.$pn") } }
+            }
+            if ($o -is [Windows.Controls.ProgressBar] -and $o.IsIndeterminate -and $o.IsVisible) { $l.Add("$id(indéterminée)") }
+        }
+        if ($o -is [Windows.Media.Visual] -or $o -is [Windows.Media.Media3D.Visual3D]) {
+            $nc = [Windows.Media.VisualTreeHelper]::GetChildrenCount($o)
+            for ($i = 0; $i -lt $nc; $i++) { $st.Push([Windows.Media.VisualTreeHelper]::GetChild($o, $i)) }
+        }
+    }
+    '{0} éléments, animés : {1}' -f $n, $(if ($l.Count) { (@($l | Select-Object -First 12) -join ' ; ') + $(if ($l.Count -gt 12) { " (+$($l.Count - 12))" } else { '' }) } else { 'aucun' })
+}
+function Write-PerfTick {
+    $st = $(if (-not $Window.IsVisible) { 'cachee' } elseif ($Window.WindowState -eq 'Minimized') { 'reduite' } else { 'visible' })
+    if ($st -ne $PerfTick.State) { $PerfTick.State = $st; $PerfTick.Again = $false; Write-PerfMark 'anim' ('{0}|{1}' -f $st, (Get-PerfAnimated $Window)) }
+    if (([DateTime]::UtcNow - $PerfTick.Start).TotalSeconds -lt 10) { return }
+    # relevé refait une seule fois, 10 s après le changement d'état (parcours de tout l'arbre : 0,5 à 1 s, qui fausserait la
+    # mesure du repos s'il était répété)
+    if ($st -ne 'visible' -and -not $PerfTick.Again) { $PerfTick.Again = $true; Write-PerfMark 'anim' ('{0}|{1}' -f $st, (Get-PerfAnimated $Window)) }
+    $steps = @($PerfTick.Steps.GetEnumerator() | Sort-Object Value -Descending | ForEach-Object { '{0}={1:N0}' -f $_.Key, $_.Value }) -join ';'
+    $ops = @($PerfTick.Ops.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 8 | ForEach-Object { '{0}={1}' -f $_.Key, $_.Value }) -join ';'
+    Write-PerfMark 'tick' ('{0}|{1:N1}s|ticks={2}|total={3:N0}ms|{4}|ops:{5}' -f $st, ([DateTime]::UtcNow - $PerfTick.Start).TotalSeconds, $PerfTick.N, $PerfTick.Ms, $steps, $ops)
+    $PerfTick.Steps = @{}; $PerfTick.Ops = @{}; $PerfTick.Ms = [double]0; $PerfTick.N = 0; $PerfTick.Start = [DateTime]::UtcNow
 }
 
 # journal : lignes en attente des runspaces
@@ -176,6 +227,10 @@ function Update-RunProgress {
 $Timer = [Windows.Threading.DispatcherTimer]::new()
 $Timer.Interval = [TimeSpan]::FromMilliseconds(250)
 $Timer.Add_Tick({
+    if ($PerfLog) { $sw = [Diagnostics.Stopwatch]::StartNew(); try { Invoke-MainTick } finally { $PerfTick.Ms += $sw.Elapsed.TotalMilliseconds; $PerfTick.N++; Write-PerfTick } }
+    else { Invoke-MainTick }
+})
+function Invoke-MainTick {
     # interface vivante (surveillance des blocages, 95-activites) : avant tout autre traitement
     Watch-UiFreeze
     # effet visuel en cours : tick sauté (repris 250 ms plus tard), aucune image perdue
@@ -196,5 +251,5 @@ $Timer.Add_Tick({
     Invoke-TickStep 'pied de page' { Update-Footer }
     Update-Periodic
     Invoke-TickStep 'tâches' { Update-RunProgress }
-})
+}
 $Timer.Start()

@@ -94,6 +94,7 @@ function Close-PsJob($J, [string]$Key = '') {
 # sans suivi, en écrivant dans $Sync en même temps que la nouvelle).
 function Start-BgJob([string]$Key, [string]$Script) {
     if ($BgJobs.ContainsKey($Key)) { Remove-BgJob $Key $true }
+    Write-PerfMark 'job' $Key
     $BgJobs[$Key] = New-PsJob ($WuLib + "`n" + $Script)
 }
 # tâches terminées libérées et leur suite exécutée ($BgJobDone) ; arrêt à la fermeture : 91-fermeture.ps1 (BeginStop)
@@ -101,7 +102,7 @@ function Close-BgJob {
     foreach ($k in @($BgJobs.Keys)) {
         $st = "$($BgJobs[$k].PS.InvocationStateInfo.State)"
         if ($st -notin 'Completed', 'Failed', 'Stopped') { continue }
-        Remove-BgJob $k
+        Remove-BgJob $k; Write-PerfMark 'job-end' $k
         if ($BgJobDone[$k]) { & $BgJobDone[$k] }
     }
     foreach ($j in @($BgOrphans)) {

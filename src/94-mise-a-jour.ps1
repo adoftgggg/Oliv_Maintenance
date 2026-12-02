@@ -6,6 +6,11 @@
 # cours, ancien exe supprimé après fermeture).
 # Choix enregistré dans HKCU\Software\Oliv_Maintenance\Affichage\MajAuLancement (conservé d'une version à l'autre).
 $UpdRepo = 'adoftgggg/Oliv_Maintenance'
+# Éditeurs acceptés pour une mise à jour (N2) : empreintes (SHA-1, comme Get-AuthenticodeSignature) des certificats de
+# signature de code Oliv (tools\New-CertificatSignature.ps1), à inscrire ici dès le premier livrable signé (build.ps1
+# avertit si le certificat de signature n'y figure pas). S'y ajoute l'éditeur de l'exe stable déjà installé (dossier
+# protégé). Changement de certificat : publier d'abord une version signée par l'ancien qui liste les deux empreintes.
+$UpdSigners = @()
 $UpdUI = @{ Info = $null; Dismissed = $false; Checked = $null }
 function Get-UpdAuto { $v = Get-RegValue $CardRegKey 'MajAuLancement'; $null -eq $v -or [int]$v -eq 1 }
 # recherche des mises à jour des logiciels installés (winget, Microsoft Store) en arrière-plan 30 s après le lancement ;
@@ -29,8 +34,22 @@ function ConvertFrom-ReleaseNote([string]$Body) {
     if ($Body -match '(?i)taille\W+(\d+)\s*octets') { $n.Size = [long]$Matches[1] }
     $n
 }
+# Signature Authenticode du nouvel exe (N2) : $null si acceptée, sinon le motif du refus. $Pinned : éditeurs attendus.
+# Aucun éditeur attendu (livrables jamais signés) : exe non signé accepté, l'empreinte SHA-256 publiée suffit. Dès qu'un
+# éditeur est attendu : signature obligatoire et certificat parmi les attendus (empreinte comparée : le certificat interne
+# auto-signé n'est pas approuvé sur la plupart des postes, état UnknownError, signature contrôlée quand même par Windows).
+# Signature altérée (HashMismatch) : toujours refusée. L'empreinte publiée et la signature viennent ainsi de deux secrets
+# distincts (compte GitHub, clé privée de signature) : un seul compromis ne suffit plus à installer un exe en administrateur.
+function Test-UpdSigner([string]$Status, [string]$Thumb, [string[]]$Pinned) {
+    $pin = @($Pinned | Where-Object { $_ } | ForEach-Object { ("$_" -replace '\s', '').ToUpper() })
+    if ($Status -eq 'HashMismatch') { return 'signature du fichier altérée' }
+    if (-not $pin.Count) { return $null }
+    if ($Status -eq 'NotSigned' -or -not $Thumb) { return 'fichier non signé alors que la version installée est signée' }
+    if ($Status -notin 'Valid', 'UnknownError', 'NotTrusted') { return "signature invalide ($Status)" }
+    if ($pin -notcontains $Thumb.ToUpper()) { return "éditeur inattendu (certificat $Thumb)" }
+    $null
+}
 '@
-
 $UpdScript = @'
 $r = @{}
 try {
@@ -101,6 +120,11 @@ try {
     if (-not $st.Hash) { throw 'empreinte SHA-256 non publiée avec cette version : fichier rejeté' }
     # empreinte du fichier reçu : recontrôlée par le script de remplacement juste avant la copie et le lancement
     $st.Sha = $got.ToUpper()
+    # éditeur du fichier (N2), contrôlé sur le fichier reçu avant qu'il ne prenne sa place dans le dossier protégé
+    $sg = Get-AuthenticodeSignature -LiteralPath $part
+    $why = Test-UpdSigner "$($sg.Status)" "$(if ($sg.SignerCertificate) { $sg.SignerCertificate.Thumbprint })" @($p.Signers)
+    if ($why) { throw "mise à jour refusée : $why" }
+    $st.Signed = "$($sg.Status)" -ne 'NotSigned'
     if (Test-Path -LiteralPath $p.Dest) { Remove-Item -LiteralPath $p.Dest -Force }
     Move-Item -LiteralPath $part -Destination $p.Dest
     $st.Ok = $true
@@ -175,6 +199,20 @@ function Test-UpdResult {
 }
 # téléchargement coupé par une fermeture de l'application (le runspace est arrêté sans son finally) : .part retiré au démarrage
 try { Get-ChildItem -LiteralPath $UpdDlDir -Filter '*.part' -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction Stop } catch { Write-Ignored 'Mise à jour : fichier partiel' $_ }
+# éditeurs attendus (N2) : certificats Oliv connus ($UpdSigners) et éditeur de l'exe stable (dossier protégé, copie de
+# l'exe lancé contrôlée par empreinte, jamais rétrogradée). Exe lancé par l'utilisateur ignoré : son dossier est modifiable
+# sans élévation.
+function Get-UpdSigner {
+    $l = [Collections.Generic.List[string]]::new()
+    foreach ($x in $UpdSigners) { if ($x) { $l.Add("$x") } }
+    if (Test-Path -LiteralPath $StableExe) {
+        try {
+            $s = Get-AuthenticodeSignature -LiteralPath $StableExe
+            if ("$($s.Status)" -in 'Valid', 'UnknownError', 'NotTrusted' -and $s.SignerCertificate) { $l.Add($s.SignerCertificate.Thumbprint) }
+        } catch { Write-Ignored 'Mise à jour : éditeur de l''exe installé' $_ }
+    }
+    @($l | Select-Object -Unique)
+}
 function Start-UpdInstall {
     $r = $UpdUI.Info; if (-not $r -or $BgJobs.ContainsKey('UpdDl')) { return }
     if ($Sync.Running) { Show-Info 'Une tâche est en cours. Mettre à jour une fois terminée.'; return }
@@ -190,7 +228,7 @@ function Start-UpdInstall {
     $dir = $(if ($exe -and (Test-Path -LiteralPath $exe)) { Split-Path -Parent $exe } else { Join-Path $UserProfilePath 'Downloads' })
     # nom fixe sur le poste (Oliv_Maintenance.exe), sans numéro de version : version et logo portés par le fichier lui-même.
     # Téléchargé dans le dossier protégé (.new), substitué après la fermeture
-    $Sync.UpdDl = [hashtable]::Synchronized(@{ Url = $r.Url; Size = $r.Size; Digest = $r.Digest; Dest = (Join-Path $UpdDlDir 'Oliv_Maintenance.exe.new'); Target = (Join-Path $dir 'Oliv_Maintenance.exe'); Old = $exe; Repo = $UpdRepo; Cur = $AppVersion })
+    $Sync.UpdDl = [hashtable]::Synchronized(@{ Signers = @(Get-UpdSigner); Url = $r.Url; Size = $r.Size; Digest = $r.Digest; Dest = (Join-Path $UpdDlDir 'Oliv_Maintenance.exe.new'); Target = (Join-Path $dir 'Oliv_Maintenance.exe'); Old = $exe; Repo = $UpdRepo; Cur = $AppVersion })
     $Sync.UpdDlState = [hashtable]::Synchronized(@{ Pct = 0; Ok = $false; Msg = ''; Hash = $false; Sha = ''; Cancelled = $false }); $Sync.UpdDlCancel = $false
     # pendant le téléchargement : « Plus tard » devient « Annuler » (avant : bandeau masqué, puis « Mise à jour prête » sans contexte)
     $Ui.UpdLater.Content = 'Annuler'
@@ -212,7 +250,7 @@ $BgJobDone['UpdDl'] = {
         Show-UpdBar; return
     }
     if ($st.Retarget) { Write-UiLog ('Mise à jour : la version annoncée a été remplacée sur le dépôt, version {0} téléchargée à la place.' -f $st.Retarget) 'APP' }
-    Write-UiLog ('Mise à jour téléchargée et vérifiée (empreinte SHA-256 publiée) : version {0}.' -f $(if ($st.Retarget) { $st.Retarget } else { Get-UpdVersion $UpdUI.Info.Tag })) 'OK'
+    Write-UiLog ('Mise à jour téléchargée et vérifiée (empreinte SHA-256 publiée{1}) : version {0}.' -f $(if ($st.Retarget) { $st.Retarget } else { Get-UpdVersion $UpdUI.Info.Tag }), $(if ($st.Signed) { ', éditeur vérifié' } else { '' })) 'OK'
     # lancé par le fichier .cmd : nouvel exe copié pour l'utilisateur (Téléchargements) et dossier ouvert, lancement par
     # l'utilisateur (invite UAC)
     if (-not $p.Old) {

@@ -175,7 +175,23 @@ function Set-LocalPolicyValue([string]$Key, [string]$Name, $Value) {
     $GpState.Started = $true
 }
 function Test-RegKey([string]$Path) { $k = Open-RegKey $Path; if ($k) { $k.Close(); return $true }; $false }
+# Clé supprimable (revue 1.20.16, X-05) : $null si permis, sinon le motif. Refus : chemin vide, nom final vide (« ...\ » :
+# DeleteSubKeyTree('') supprimait la clé parente elle-même, toute la clé Uninstall par exemple), caractères génériques,
+# moins de 4 niveaux (ruche + 3 : HKLM\SOFTWARE\Microsoft est refusé, HKCU\Software\Classes\CLSID\{...} accepté), ruche
+# inconnue, clés racines du système (Windows, CurrentVersion, Uninstall, Run, Policies, Services...).
+function Test-RegKeyDeletable([string]$Path) {
+    if (-not "$Path".Trim()) { return 'chemin vide' }
+    if ($Path.EndsWith('\') -or $Path.Contains('\\')) { return "nom de clé vide : $Path" }
+    if ($Path.IndexOfAny([char[]]'*?') -ge 0) { return "caractère générique : $Path" }
+    $seg = @($Path -split '\\')
+    if ($seg[0] -notin 'HKLM', 'HKCU', 'HKU', 'HKCR', 'HKEY_LOCAL_MACHINE', 'HKEY_CURRENT_USER', 'HKEY_USERS', 'HKEY_CLASSES_ROOT') { return "ruche inconnue : $Path" }
+    if ($seg.Count -lt 4) { return "clé trop haute dans le registre : $Path" }
+    if ($seg[-1] -in 'Uninstall', 'Run', 'RunOnce', 'Policies', 'Services', 'CurrentVersion', 'Windows', 'Microsoft', 'Classes', 'CLSID', 'Software', 'Control', 'CurrentControlSet', 'ControlSet001', 'Explorer', 'Winlogon', 'Shell Folders', 'User Shell Folders', 'Environment') { return "clé système : $Path" }
+    $null
+}
 function Remove-RegKey([string]$Path) {
+    $why = Test-RegKeyDeletable $Path
+    if ($why) { throw "suppression de clé refusée ($why)" }
     $i = $Path.LastIndexOf('\')
     $pk = Open-RegKey $Path.Substring(0, $i) $true
     if ($pk) { try { $pk.DeleteSubKeyTree($Path.Substring($i + 1), $false) } finally { $pk.Close() } }

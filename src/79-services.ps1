@@ -117,6 +117,10 @@ function Start-SvcWait([string]$Name) {
 }
 $a = $Sync.SvcActReq; $r = @{ Name = $a.Name; Op = $a.Op; Ok = $false; Msg = '' }
 try {
+    # revue 1.20.16 (X-08) : contrôle refait ici, au moment de l'action (avant : seulement dans l'interface, sur la ligne
+    # affichée) ; services dépendants critiques compris (arrêtés en cascade par Stop-SvcWait)
+    $why = Test-SvcActionAllowed $a.Name $a.Op @(try { @([System.ServiceProcess.ServiceController]::new($a.Name).DependentServices | Where-Object { "$($_.Status)" -ne 'Stopped' } | ForEach-Object { $_.ServiceName }) } catch { @() }) $a.Critical
+    if ($why) { throw $why }
     $sc = Join-Path $env:windir 'System32\sc.exe'
     switch ($a.Op) {
         'start' { Start-SvcWait $a.Name }
@@ -161,7 +165,11 @@ function Merge-ListData($ListUI, [string]$KeyProp, $New, [scriptblock]$Rebuild, 
     foreach ($n in $New) {
         $k = "$($n.$KeyProp)"; $r = $ListUI.Rows[$k]; if (-not $r) { continue }
         $o = $r.Row.DataContext
-        foreach ($p in $n.PSObject.Properties) { $o | Add-Member -NotePropertyName $p.Name -NotePropertyValue $p.Value -Force }
+        # propriété existante : affectée directement ; Add-Member (applet : environ 0,4 ms par appel, 280 lignes x 10
+        # propriétés = 1,1 s sur le fil d'interface à chaque actualisation, mesuré par tools\Measure-ListMerge.ps1) seulement
+        # pour une propriété nouvelle
+        $op = $o.PSObject.Properties
+        foreach ($p in $n.PSObject.Properties) { $q = $op[$p.Name]; if ($q) { $q.Value = $p.Value } else { $o | Add-Member -NotePropertyName $p.Name -NotePropertyValue $p.Value -Force } }
         & $Look $k
     }
 }
@@ -333,6 +341,17 @@ function Save-SvcSavedStart([string]$Name, [string]$Start) {
     if ($Start) { $h[$Name] = $Start } else { $h.Remove($Name) }
     try { [void][IO.Directory]::CreateDirectory((Split-Path $SvcStateFile)); Write-FileAtomic $SvcStateFile (ConvertTo-Json -InputObject ([pscustomobject]$h)); $true } catch { Write-Ignored 'Services désactivés' $_; $false }
 }
+# Action permise sur un service (revue 1.20.16, X-08) : $null si permis, sinon le motif. Arrêt et désactivation refusés pour
+# un nom vide ou générique, un service critique ($SvcCritical) ou un service dont un dépendant actif est critique (arrêté
+# en cascade). Démarrage et réactivation toujours permis.
+function Test-SvcActionAllowed([string]$Name, [string]$Op, [string[]]$Dependents, [string[]]$Critical) {
+    if (-not "$Name".Trim() -or $Name.IndexOfAny([char[]]'*?\/') -ge 0) { return "nom de service refusé : « $Name »" }
+    if ($Op -notin 'stop', 'disable') { return $null }
+    if ($Critical -contains $Name) { return "service indispensable à Windows ($Name) : arrêt et désactivation refusés" }
+    $hit = @($Dependents | Where-Object { $Critical -contains $_ })
+    if ($hit.Count) { return ('arrêt refusé : service indispensable dépendant ({0})' -f ($hit -join ', ')) }
+    $null
+}
 function Invoke-SvcAction([string]$Name, [string]$Op) {
     $r = $SvcUI.Rows[$Name]; if (-not $r -or $SvcUI.Busy -or $SvcUI.Reading) { return }
     $S = $r.Row.DataContext
@@ -356,14 +375,18 @@ function Invoke-SvcAction([string]$Name, [string]$Op) {
         'enable' { $start = Get-SvcSavedStart $Name }
     }
     $SvcUI.Busy = @{ Name = $Name; Op = $Op; Disp = $S.Disp; T0 = [DateTime]::Now }
-    $Sync.SvcActReq = @{ Name = $Name; Op = $Op; Start = $start }; $Sync.SvcActRes = $null
+    $deps = @(try { @((Get-Service -Name $Name -ErrorAction Stop).DependentServices | Where-Object { $_.Status -ne 'Stopped' } | ForEach-Object { $_.Name }) } catch { @() })
+    $why = Test-SvcActionAllowed $Name $Op $deps $SvcCritical
+    if ($why) { Write-UiLog ('Service « {0} » : {1}.' -f $S.Disp, $why) 'WARN'; Show-Info "Action refusée.`n`n$why"; return }
+    $Sync.SvcActReq = @{ Name = $Name; Op = $Op; Start = $start; Critical = $SvcCritical }; $Sync.SvcActRes = $null
     foreach ($k in @($SvcUI.Rows.Keys)) { $SvcUI.Rows[$k].B1.IsEnabled = $false; $SvcUI.Rows[$k].B2.IsEnabled = $false }
     $Ui.SvcRefresh.IsEnabled = $false; $Ui.SvcProg.IsIndeterminate = $true; $Ui.SvcProg.Visibility = 'Visible'
     Update-SvcBusyText
     # temps écoulé affiché pendant l'action (arrêt de service parfois long)
     if (-not $SvcUI.Timer) { $SvcUI.Timer = [Windows.Threading.DispatcherTimer]::new(); $SvcUI.Timer.Interval = [TimeSpan]::FromSeconds(1); $SvcUI.Timer.Add_Tick({ Update-SvcBusyText }) }
     $SvcUI.Timer.Start()
-    Start-BgJob 'SvcAct' $SvcActScript
+    # contrôle des services critiques repris dans la tâche (même fonction, sans copie dans le code source)
+    Start-BgJob 'SvcAct' ("function Test-SvcActionAllowed {`n$((Get-Item 'function:Test-SvcActionAllowed').Definition)`n}`n" + $SvcActScript)
 }
 function Update-SvcBusyText {
     $b = $SvcUI.Busy; if (-not $b) { if ($SvcUI.Timer) { $SvcUI.Timer.Stop() }; return }

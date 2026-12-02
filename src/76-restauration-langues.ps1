@@ -243,7 +243,7 @@ try {
     # dossier protégé de l'application (écriture réservée aux administrateurs), vidé avant le téléchargement : dans %TEMP%,
     # un programme sans élévation pouvait déposer une DLL chargée par setup.exe ou le remplacer après le contrôle de signature
     $dir = Join-Path $env:ProgramData 'Oliv_Maintenance\Outils\ODT'
-    if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction Stop }
+    if (Test-Path -LiteralPath $dir) { [_OlivM.SafeFs]::RemoveTree($dir) }
     [void][IO.Directory]::CreateDirectory($dir)
     $exe = Join-Path $dir 'setup.exe'; $cfg = Join-Path $dir 'retrait-langue.xml'
     $st.Phase = 'téléchargement de l''outil de déploiement d''Office'

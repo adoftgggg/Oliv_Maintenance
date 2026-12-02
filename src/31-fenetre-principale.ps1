@@ -17,7 +17,9 @@ function Get-EmbeddedImage([string]$B64, [switch]$Icon) {
     } catch { $null }
 }
 $AppIcon = Get-EmbeddedImage $LogoIcoB64 -Icon
+Write-PerfMark 'xaml-start'
 $Window = [Windows.Markup.XamlReader]::Load([System.Xml.XmlNodeReader]::new($Xaml))
+Write-PerfMark 'xaml'
 if ($AppIcon) { $Window.Icon = $AppIcon }
 $hl = $Window.FindName('HeadLogo'); $hm = Get-EmbeddedImage $LogoMarkB64
 if ($hl -and $hm) { $hl.Source = $hm; $hl.Visibility = 'Visible' }

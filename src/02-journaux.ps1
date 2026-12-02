@@ -117,7 +117,7 @@ if ($NativeErr) { Write-Ignored 'Code natif (fenêtres, mesures, analyse disque)
 # cache de DLL des versions antérieures à la 0.104 (code natif désormais embarqué dans le script) : supprimé
 $OldCache = Join-Path $LogDir '_etat\cache'
 if (Test-Path -LiteralPath $OldCache) {
-    try { Remove-Item -LiteralPath $OldCache -Recurse -Force -ErrorAction Stop } catch { Write-Ignored 'Suppression de l''ancien cache de code natif' $_ }
+    try { [_OlivM.SafeFs]::RemoveTree($OldCache) } catch { Write-Ignored 'Suppression de l''ancien cache de code natif' $_ }
 }
 $TweakLog = Join-Path (Get-LogPath 'Journal') ('{0}_journal_{1:yyyy-MM}.log' -f $env:COMPUTERNAME, (Get-Date))
 

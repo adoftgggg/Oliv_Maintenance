@@ -90,7 +90,12 @@ function Switch-CtxEntry($It) {
     } catch { Write-UiLog "Menu clic droit : $($_.Exception.Message)" 'ERROR'; Show-Info "Modification impossible.`n`n$($_.Exception.Message)" 'Error' }
     Update-CtxCard $Sync.Ctx
 }
+# relance automatique de l'Explorateur par Windows (AutoRestartShell, absente = active). Désactivée : l'utilisateur
+# resterait sans barre des tâches ni Bureau, et l'application ne doit pas lancer l'Explorateur elle-même (élevé) : tout
+# redémarrage de l'Explorateur refusé (revue 1.20.16, X-16)
+function Test-ShellAutoRestart { $v = Get-RegValue 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' 'AutoRestartShell'; -not ($null -ne $v -and "$v" -match '^\d+$' -and [int]$v -eq 0) }
 function Restart-Explorer {
+    if (-not (Test-ShellAutoRestart)) { Show-Info 'Relance automatique de l''Explorateur désactivée sur ce poste (AutoRestartShell = 0) : redémarrage refusé, la barre des tâches ne reviendrait pas. Fermer puis rouvrir la session à la place.' 'Warn'; return }
     if (-not (Confirm-Action "Redémarrer l'Explorateur Windows ?`n`nLa barre des tâches et les fenêtres de l'Explorateur se ferment quelques secondes ; les autres programmes restent ouverts.")) { return }
     # arrêt refusé : erreur affichée, rien d'annoncé (avant : « Explorateur Windows redémarré » journalisé même en échec)
     try { Get-Process -Name explorer -ErrorAction Stop | Where-Object { $_.SessionId -eq $UserSession } | Stop-Process -Force -ErrorAction Stop }

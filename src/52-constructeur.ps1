@@ -32,9 +32,12 @@ function Invoke-Native([string]$FilePath, [string[]]$ArgumentList) {
 & {
     $bios = Get-ItemProperty 'HKLM:\HARDWARE\DESCRIPTION\System\BIOS' -ErrorAction SilentlyContinue
     $man = "$($bios.SystemManufacturer)".Trim()
-    $res = @{ Time = [DateTime]::Now.ToString('o'); Vendor = $man; Model = (@("$($bios.SystemFamily)".Trim(), "$($bios.SystemProductName)".Trim()) | Where-Object { $_ -and $_ -notmatch '^(?i)(to be filled.*|default string|system (product name|version|family|manufacturer|serial number)|not (specified|applicable|available)|none|n/?a|oem|o\.e\.m\.?|unknown|invalid|empty|x+|0+|[\s.\-_0]*)$' } | Select-Object -Unique) -join ' · '; Tool = ''; Items = @(); Error = $null }
-    # PC assemblé (champs système par défaut) : modèle de la carte mère (avant : « modèle : » vide sur une carte ASUS)
-    if (-not $res.Model -and "$($bios.BaseBoardProduct)".Trim()) { $res.Model = "$($bios.BaseBoardProduct)".Trim() }
+    $junk = '^(?i)(to be filled.*|default string|system (product name|version|family|manufacturer|serial number)|not (specified|applicable|available)|none|n/?a|oem|o\.e\.m\.?|unknown|invalid|empty|x+|0+|[\s.\-_0]*)$'
+    $res = @{ Time = [DateTime]::Now.ToString('o'); Vendor = $man; Model = (@("$($bios.SystemFamily)".Trim(), "$($bios.SystemProductName)".Trim()) | Where-Object { $_ -and $_ -notmatch $junk } | Select-Object -Unique) -join ' · '; Tool = ''; Items = @(); Error = $null }
+    # PC assemblé (champs système par défaut) : modèle de la carte mère (avant : « modèle : » vide sur une carte ASUS) ;
+    # valeur par défaut de la carte elle-même (« Default string ») écartée comme dans l'onglet Informations (revue 1.20.16)
+    $bbMod = "$($bios.BaseBoardProduct)".Trim()
+    if (-not $res.Model -and $bbMod -and $bbMod -notmatch $junk) { $res.Model = $bbMod }
     # pilotes proposés par Windows Update (« Mises à jour facultatives > Mises à jour de pilotes » dans Paramètres) :
     # recherche en ligne sur les serveurs Microsoft (hors WSUS), identifiants « wu:<UpdateID> » installables à l'unité
     # outil du constructeur absent (Dell Command | Update, HP Image Assistant) : installé automatiquement par winget avant
@@ -80,24 +83,24 @@ function Invoke-Native([string]$FilePath, [string[]]$ArgumentList) {
         $base = Join-Path $env:ProgramFiles 'WindowsPowerShell\Modules\Lenovo.Client.Update'
         $dst = Join-Path $base $ver; $tmp = Join-Path $base "$ver.tmp"
         try {
-            if (Test-Path -LiteralPath $tmpd) { Remove-Item -LiteralPath $tmpd -Recurse -Force -ErrorAction Stop }
+            if (Test-Path -LiteralPath $tmpd) { [_OlivM.SafeFs]::RemoveTree($tmpd) }
             [void][IO.Directory]::CreateDirectory($tmpd)
             $pkg = Join-Path $tmpd 'module.zip'
             Invoke-WebRequest -Uri "https://www.powershellgallery.com/api/v2/package/Lenovo.Client.Update/$ver" -OutFile $pkg -UseBasicParsing -TimeoutSec 180 -ErrorAction Stop
             if (-not (Test-PackageHash $pkg "$ph" "$pa")) { throw "empreinte du paquet Lenovo.Client.Update $ver absente ou différente de celle publiée par PowerShell Gallery : installation refusée." }
             $ex = Join-Path $tmpd 'x'; Expand-Archive -LiteralPath $pkg -DestinationPath $ex -Force -ErrorAction Stop
-            foreach ($n in '_rels', 'package', '[Content_Types].xml') { $q = Join-Path $ex $n; if (Test-Path -LiteralPath $q) { Remove-Item -LiteralPath $q -Recurse -Force } }
+            foreach ($n in '_rels', 'package', '[Content_Types].xml') { $q = Join-Path $ex $n; if (Test-Path -LiteralPath $q) { [_OlivM.SafeFs]::RemoveTree($q) } }
             Get-ChildItem -LiteralPath $ex -Filter '*.nuspec' -File | Remove-Item -Force
             if (-not (Test-Path -LiteralPath (Join-Path $ex 'Lenovo.Client.Update.psd1'))) { throw 'paquet Lenovo.Client.Update incomplet (manifeste absent).' }
-            if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction Stop }
+            if (Test-Path -LiteralPath $tmp) { [_OlivM.SafeFs]::RemoveTree($tmp) }
             [void][IO.Directory]::CreateDirectory($tmp)
             Copy-Item -Path (Join-Path $ex '*') -Destination $tmp -Recurse -Force -ErrorAction Stop
             # version déjà présente mais inutilisable (copie interrompue d'une version précédente de l'outil) : remplacée
-            if (Test-Path -LiteralPath $dst) { Remove-Item -LiteralPath $dst -Recurse -Force -ErrorAction Stop }
+            if (Test-Path -LiteralPath $dst) { [_OlivM.SafeFs]::RemoveTree($dst) }
             [IO.Directory]::Move($tmp, $dst)
         } finally {
-            if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
-            Remove-Item -LiteralPath $tmpd -Recurse -Force -ErrorAction SilentlyContinue
+            if (Test-Path -LiteralPath $tmp) { try { [_OlivM.SafeFs]::RemoveTree($tmp) } catch { $null = $_ } }
+            try { [_OlivM.SafeFs]::RemoveTree($tmpd) } catch { $null = $_ }
         }
         Write-TaskLog "Lenovo.Client.Update $ver installé dans $dst (installation directe)." 'OK'
     }
@@ -114,12 +117,12 @@ function Invoke-Native([string]$FilePath, [string[]]$ArgumentList) {
         foreach ($r in @($env:ProgramFiles, ${env:ProgramFiles(x86)})) { if ($r -and $Exe.StartsWith($r.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { return $Exe } }
         if (-not $Sync.AppDirSafe) { throw "HP Image Assistant ($Exe) hors de Program Files et dossier de l'application ($env:ProgramData\Oliv_Maintenance) non sécurisé : outil non exécuté." }
         $dst = Join-Path $env:ProgramData 'Oliv_Maintenance\Outils\HPIA'
-        if (Test-Path -LiteralPath $dst) { Remove-Item -LiteralPath $dst -Recurse -Force -ErrorAction Stop }
+        if (Test-Path -LiteralPath $dst) { [_OlivM.SafeFs]::RemoveTree($dst) }
         [void][IO.Directory]::CreateDirectory($dst)
         Copy-Item -Path (Join-Path (Split-Path $Exe) '*') -Destination $dst -Recurse -Force -ErrorAction Stop
         $copy = Join-Path $dst (Split-Path $Exe -Leaf)
         $sig = Get-AuthenticodeSignature -LiteralPath $copy
-        if ("$($sig.Status)" -ne 'Valid' -or "$($sig.SignerCertificate.Subject)" -notmatch 'O="?HP Inc') { Remove-Item -LiteralPath $dst -Recurse -Force -ErrorAction SilentlyContinue; throw "HP Image Assistant ($Exe) : signature HP absente ou invalide, outil non exécuté." }
+        if ("$($sig.Status)" -ne 'Valid' -or "$($sig.SignerCertificate.Subject)" -notmatch 'O="?HP Inc') { try { [_OlivM.SafeFs]::RemoveTree($dst) } catch { $null = $_ }; throw "HP Image Assistant ($Exe) : signature HP absente ou invalide, outil non exécuté." }
         # chaque fichier copié : simple donnée, ou signature valide ET éditeur HP Inc. ou Microsoft (programmes, bibliothèques,
         # scripts, paquets) ; tout autre fichier (.config, .manifest, script non signé...) fait refuser l'outil
         $bad = @(Get-ChildItem -LiteralPath $dst -Recurse -File -Force | Where-Object { -not (Test-HpiaDataFile $_.Name) } | Where-Object {
@@ -127,7 +130,7 @@ function Invoke-Native([string]$FilePath, [string[]]$ArgumentList) {
             $sg = $null; try { $sg = Get-AuthenticodeSignature -LiteralPath $_.FullName -ErrorAction Stop } catch { $sg = $null }
             -not $sg -or "$($sg.Status)" -ne 'Valid' -or "$($sg.SignerCertificate.Subject)" -notmatch 'O="?(HP Inc|Microsoft Corporation)\b' })
         if ($bad.Count) {
-            Remove-Item -LiteralPath $dst -Recurse -Force -ErrorAction SilentlyContinue
+            try { [_OlivM.SafeFs]::RemoveTree($dst) } catch { $null = $_ }
             throw ('HP Image Assistant ({0}) : {1} fichier(s) sans signature valide de HP ou Microsoft ({2}...), outil non exécuté. Installer HP Image Assistant dans Program Files (bouton « Installer HP Image Assistant »).' -f $Exe, $bad.Count, (@($bad | Select-Object -First 3 | ForEach-Object { $_.Name }) -join ', '))
         }
         $copy
@@ -149,7 +152,7 @@ function Invoke-Native([string]$FilePath, [string[]]$ArgumentList) {
     }
     $dir = Join-Path $Sync.LogRoot '_etat\constructeur'
     try {
-        if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+        if (Test-Path -LiteralPath $dir) { try { [_OlivM.SafeFs]::RemoveTree($dir) } catch { $null = $_ } }
         [void](New-Item -ItemType Directory -Path $dir -Force)
     } catch { Write-Ignored 'Préparation du dossier constructeur' $_ }
     Write-TaskLog "Constructeur : $man - modèle : $($res.Model)"
@@ -168,7 +171,7 @@ function Invoke-Native([string]$FilePath, [string[]]$ArgumentList) {
                     catch {
                         Write-TaskLog "Module Lenovo.Client.Update présent mais inutilisable ($($_.Exception.Message)) : réinstallation." 'WARN'
                         $lr = (Join-Path $env:ProgramFiles 'WindowsPowerShell\Modules\Lenovo.Client.Update') + '\'
-                        foreach ($m in @(Get-Module -ListAvailable -Name Lenovo.Client.Update)) { if ("$($m.ModuleBase)".StartsWith($lr, [StringComparison]::OrdinalIgnoreCase)) { Remove-Item -LiteralPath $m.ModuleBase -Recurse -Force -ErrorAction Stop } }
+                        foreach ($m in @(Get-Module -ListAvailable -Name Lenovo.Client.Update)) { if ("$($m.ModuleBase)".StartsWith($lr, [StringComparison]::OrdinalIgnoreCase)) { [_OlivM.SafeFs]::RemoveTree($m.ModuleBase) } }
                     }
                 }
                 if (-not $lnvOk) {

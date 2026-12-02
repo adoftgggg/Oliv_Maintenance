@@ -128,6 +128,9 @@ function Get-CleanSize([string]$Id) {
 function Remove-AbsentCleanItem {
     foreach ($id in @($Sync.CleanAbsent.Keys)) {
         $c = $CleanUI[$id]; if (-not $c) { continue }
+        # « ... » qui pulsait encore : arrêté (avant : animation sans fin sur une ligne masquée, environ 60 à 100 ms de
+        # processeur par seconde sur le fil d'interface, même fenêtre réduite ; mesuré dans la Sandbox, revue 1.20.16)
+        Stop-CleanSizePending $c.Size
         $c.Check.IsChecked = $false; $c.Row.Visibility = 'Collapsed'
         $g = $GroupUI[$c.Group]; [void]$g.Items.Remove($id); $CleanUI.Remove($id)
         if (-not $g.Items.Count) { foreach ($e in $g.Head, $g.Panel, $g.Sep) { if ($e) { $e.Visibility = 'Collapsed' } } }
@@ -142,6 +145,8 @@ function Sync-CleanBrowser {
     if ($sig -eq $script:CleanBrSig) { return }
     $script:CleanBrSig = $sig
     $keep = @(Get-CleanSelection)
+    # lignes remplacées : leur « ... » arrêté (sinon horloge d'animation gardée par une ligne retirée de l'arbre)
+    foreach ($c in @($CleanUI.Values)) { Stop-CleanSizePending $c.Size }
     $script:CleanItems = @($CleanItems | Where-Object { $_.Group -ne 'Cache des navigateurs' }) + @($br | ForEach-Object { [pscustomobject]@{ Id = $_.Id; Group = $_.Group; Label = $_.Label; Tip = $_.Tip; Paths = $_.Paths; Targets = { } } })
     $CleanUI.Clear(); $GroupUI.Clear()
     Initialize-CleanTree
@@ -155,9 +160,15 @@ function Set-CleanSizePending($Tb) {
     $Tb.Text = '...'; $Tb.Tag = 'pending'
     if (Test-Anim) {
         $a = [Windows.Media.Animation.DoubleAnimation]::new(1, 0.25, [Windows.Duration]::new([TimeSpan]::FromMilliseconds(700)))
-        $a.AutoReverse = $true; $a.RepeatBehavior = [Windows.Media.Animation.RepeatBehavior]::Forever
+        # 10 minutes au plus (calcul bloqué, ligne oubliée) : ensuite « ... » fixe, opacité normale
+        $a.AutoReverse = $true; $a.RepeatBehavior = [Windows.Media.Animation.RepeatBehavior]::new([TimeSpan]::FromMinutes(10)); $a.FillBehavior = 'Stop'
         $Tb.BeginAnimation([Windows.UIElement]::OpacityProperty, $a)
     }
+}
+function Stop-CleanSizePending($Tb) {
+    if (-not $Tb) { return }
+    $Tb.BeginAnimation([Windows.UIElement]::OpacityProperty, $null); $Tb.Opacity = 1
+    if ($Tb.Tag -eq 'pending') { $Tb.Tag = $null }
 }
 function Set-CleanSizeValue($Tb, [string]$Text) {
     if ($Tb.Text -eq $Text -and $Tb.Tag -ne 'pending') { return }

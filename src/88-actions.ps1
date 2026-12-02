@@ -27,6 +27,7 @@ function Complete-ExplorerRestart([bool]$Ok) {
     Update-PendingBar
 }
 $Ui.PendingExplorer.Add_Click({
+    if (-not (Test-ShellAutoRestart)) { Show-Info 'Relance automatique de l''Explorateur désactivée sur ce poste (AutoRestartShell = 0) : redémarrage refusé, la barre des tâches ne reviendrait pas. Fermer puis rouvrir la session à la place.' 'Warn'; return }
     $Ui.PendingExplorer.IsEnabled = $false
     # nouvel Explorateur = PID différent de ceux arrêtés (un processus en cours d'arrêt reste visible quelques instants)
     $old = @(Get-Process -Name explorer -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $UserSession })

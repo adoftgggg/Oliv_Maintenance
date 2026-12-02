@@ -19,7 +19,14 @@ $ResetKeep = @($PendingFile, $VersionFile, $HostsBackup, $SvcStateFile, $RebootF
 # l'original » ; avant, effacées sans que la confirmation le dise)
 function Test-ResetKeep([string]$Path) {
     foreach ($k in $ResetKeep) { if ($k -and ($Path -ieq $k -or $Path -ieq ($k + '.bak'))) { return $true } }
-    $Path.StartsWith($HostsBakDir.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)
+    # revue 1.20.16 (X-03) : autres sauvegardes qui servent seules à défaire un changement fait au poste, gardées aussi.
+    # Avant : effacées par la réinitialisation (stratégie locale d'origine, entrées de démarrage retirées, exports .reg des
+    # entrées de désinstallation retirées), alors que la confirmation promettait de garder ce qui permet d'annuler.
+    $etat = (Get-LogPath 'Etat').TrimEnd('\') + '\'
+    foreach ($d in @(($HostsBakDir.TrimEnd('\') + '\'), ($etat + 'entrees-retirees\'),((Get-LogPath 'Demarrage').TrimEnd('\') + '\'))) {
+        if ($Path.StartsWith($d, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+    }
+    $Path.StartsWith($etat + 'gpo-sauvegarde\', [StringComparison]::OrdinalIgnoreCase) -and [IO.Path]::GetFileName($Path) -match '^(Registry|gpt)_origine\.'
 }
 # Traitements en cours, nommés (réinitialisation, fermeture)
 function Get-RunningTask {
@@ -50,9 +57,9 @@ function Invoke-AppReset {
         return
     }
     $msg = "Réinitialiser l'application ?`n`n" +
-           "Les paramètres de l'application (thème, onglet de démarrage, zone de notification) reviennent à leur état d'origine et tout son historique est supprimé : journaux, rapports, instantanés des réglages, sauvegardes de la stratégie locale et résultats mémorisés.`n" +
+           "Les paramètres de l'application (thème, onglet de démarrage, zone de notification) reviennent à leur état d'origine et tout son historique est supprimé : journaux, rapports, instantanés des réglages, copies datées de la stratégie locale et résultats mémorisés.`n" +
            "Dossier vidé : $LogDir`n`n" +
-           "Conservés : onglets et cartes masqués, ordre des cartes, recherches au lancement et alertes (Paramètres > Onglets et cartes, Mises à jour), versions sauvegardées du fichier hosts et types de démarrage mémorisés des services désactivés.`n" +
+           "Conservés : onglets et cartes masqués, ordre des cartes, recherches au lancement et alertes (Paramètres > Onglets et cartes, Mises à jour), versions sauvegardées du fichier hosts, types de démarrage mémorisés des services désactivés, stratégie locale d'origine, sauvegardes des applications retirées du démarrage et des entrées de désinstallation retirées.`n" +
            "Les réglages Windows déjà appliqués ne sont pas annulés.`n`nL'application va redémarrer."
     if ((Show-Dialog $msg 'Warn' @(@{ T = 'Annuler'; V = $false; D = $true; C = $true }, @{ T = 'Réinitialiser'; V = $true; S = 'WarnBtn' })) -ne $true) {
         return

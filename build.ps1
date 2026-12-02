@@ -64,6 +64,11 @@ function Invoke-ExeSigning([string]$Path) {
     if ($r.Status -ne 'Valid') { $r = Set-AuthenticodeSignature -FilePath $Path -Certificate $cert -HashAlgorithm SHA256 -ErrorAction Stop; Write-Host 'Signature : horodatage DigiCert injoignable, signature sans horodatage (invalide à l''expiration du certificat).' -ForegroundColor Yellow }
     $v = Get-AuthenticodeSignature -FilePath $Path
     if ($v.Status -ne 'Valid') { throw "Signature de $Path : état $($v.Status) - $($v.StatusMessage)" }
+    # éditeurs acceptés par la mise à jour de l'application (N2, $UpdSigners dans src\94-mise-a-jour.ps1) : certificat absent
+    # de la liste = les versions suivantes signées par lui ne seront acceptées que par les postes dont l'exe stable l'est déjà
+    if (-not ([IO.File]::ReadAllText((Join-Path $root 'src\94-mise-a-jour.ps1'), $utf8)).Contains($cert.Thumbprint)) {
+        Write-Host ('Signature : empreinte {0} absente de $UpdSigners (src\94-mise-a-jour.ps1) : l''y inscrire avant la prochaine version.' -f $cert.Thumbprint) -ForegroundColor Yellow
+    }
     Write-Host ('Signature : {0} signé par {1} (empreinte {2}, expire le {3:dd/MM/yyyy}){4}' -f (Split-Path $Path -Leaf), $cert.GetNameInfo('SimpleName', $false), $cert.Thumbprint, $cert.NotAfter, $(if ($v.TimeStamperCertificate) { ', horodaté' } else { '' })) -ForegroundColor Green
 }
 if ($SignOnly) {

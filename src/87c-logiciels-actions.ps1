@@ -9,6 +9,9 @@
 function Test-SoftDirSpecific([string]$Dir) {
     $d = "$Dir".Trim().TrimEnd('\'); if ($d.Length -lt 4 -or $d -notmatch '^[A-Za-z]:\\') { return $false }
     try { $d = [IO.Path]::GetFullPath($d).TrimEnd('\') } catch { return $false }
+    # dossier directement à la racine d'un lecteur (D:\Jeux, D:\Outils : souvent partagé par plusieurs logiciels) : jamais
+    # retenu (revue 1.20.16, X-06 : tous les programmes lancés depuis ce dossier étaient fermés de force)
+    if ($d -match '^[A-Za-z]:\\[^\\]+$') { return $false }
     $win = "$env:windir".TrimEnd('\')
     if ($d -ieq $win -or $d.StartsWith($win + '\', [StringComparison]::OrdinalIgnoreCase)) { return $false }
     $prof = "$UserProfilePath".TrimEnd('\')

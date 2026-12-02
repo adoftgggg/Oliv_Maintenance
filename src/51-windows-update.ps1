@@ -185,7 +185,7 @@ function Get-JobProgress([string]$Key, [string]$Job) {
 function Add-ProgressLine($Panel, [string]$Text) {
     $t = New-Text $Text; $t.FontWeight = [Windows.FontWeights]::SemiBold; $t.Margin = New-Thickness 46 4 18 2
     $t.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush'); [void]$Panel.Children.Add($t)
-    $pb = [Windows.Controls.ProgressBar]::new()
+    $pb = [Windows.Controls.ProgressBar]::new(); Register-IdleBar $pb
     $pb.Height = 4
     $pb.Minimum = 0
     $pb.Maximum = 100

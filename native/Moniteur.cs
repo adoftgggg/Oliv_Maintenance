@@ -173,6 +173,16 @@ public static class NetMon {
         enabled.RemoveWhere(delegate(string k) { return !cur.ContainsKey(k); });
         return res;
     }
+    // état de la collecte d'une connexion (TCP_ESTATS_DATA_RW_v0, 1 octet) ; illisible : considérée comme désactivée
+    static bool IsCollecting(int af, byte[] row) {
+        IntPtr rw = Marshal.AllocHGlobal(4);
+        try {
+            Marshal.WriteInt32(rw, 0);
+            int rc = af == 2 ? GetPerTcpConnectionEStats(row, ESTATS_DATA, rw, 0, 1, IntPtr.Zero, 0, 0, null, 0, 0)
+                             : GetPerTcp6ConnectionEStats(row, ESTATS_DATA, rw, 0, 1, IntPtr.Zero, 0, 0, null, 0, 0);
+            return rc == 0 && Marshal.ReadByte(rw) != 0;
+        } finally { Marshal.FreeHGlobal(rw); }
+    }
     static void Read(int af, Dictionary<string, ulong> cur, Dictionary<int, double> res, double secs) {
         int size = 0;
         GetExtendedTcpTable(IntPtr.Zero, ref size, false, af, OWNER_PID_ALL, 0);
@@ -204,10 +214,14 @@ public static class NetMon {
                 int rc = af == 2 ? GetPerTcpConnectionEStats(row, ESTATS_DATA, IntPtr.Zero, 0, 0, IntPtr.Zero, 0, 0, rod, 0, ROD_SIZE)
                                  : GetPerTcp6ConnectionEStats(row, ESTATS_DATA, IntPtr.Zero, 0, 0, IntPtr.Zero, 0, 0, rod, 0, ROD_SIZE);
                 if (rc != 0 || !prev.ContainsKey(key)) {
-                    // collecte activée à la première rencontre de la connexion (TCP_ESTATS_DATA_RW_v0.EnableCollection)
-                    byte[] rw = new byte[] { 1 };
-                    if (af == 2) SetPerTcpConnectionEStats(row, ESTATS_DATA, rw, 0, 1, 0); else SetPerTcp6ConnectionEStats(row, ESTATS_DATA, rw, 0, 1, 0);
-                    enabled.Add(key);
+                    // collecte activée à la première rencontre de la connexion (TCP_ESTATS_DATA_RW_v0.EnableCollection),
+                    // seulement si elle est désactivée : une collecte déjà activée par un autre outil n'est ni mémorisée ni
+                    // coupée par Reset (revue 1.20.16, I-12)
+                    if (!enabled.Contains(key) && !IsCollecting(af, row)) {
+                        byte[] rw = new byte[] { 1 };
+                        if (af == 2) SetPerTcpConnectionEStats(row, ESTATS_DATA, rw, 0, 1, 0); else SetPerTcp6ConnectionEStats(row, ESTATS_DATA, rw, 0, 1, 0);
+                        enabled.Add(key);
+                    }
                     if (rc != 0) { cur[key] = ulong.MaxValue; continue; }
                 }
                 // TCP_ESTATS_DATA_ROD_v0 : DataBytesOut (0), DataSegsOut (8), DataBytesIn (16)

@@ -54,12 +54,19 @@ namespace _OlivM
                 // script écrit dans un fichier temporaire propre à ce lancement puis substitué d'un coup (File.Replace) : un
                 // 2e lancement rapproché (double-clic répété, relance) ne supprime plus le script qu'une instance est en train de lire
                 string tmp = Path.Combine(app, "Oliv_Maintenance." + Process.GetCurrentProcess().Id + ".tmp");
+                byte[] script;
                 using (Stream res = Assembly.GetExecutingAssembly().GetManifestResourceStream("app.ps1.gz"))
                 using (GZipStream gz = new GZipStream(res, CompressionMode.Decompress))
-                using (FileStream fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+                using (MemoryStream ms = new MemoryStream())
                 {
-                    gz.CopyTo(fs);
+                    gz.CopyTo(ms); script = ms.ToArray();
                 }
+                File.WriteAllBytes(tmp, script);
+                // empreinte du script embarqué : recontrôlée par PowerShell sur les octets lus, juste avant de les exécuter
+                // (revue 1.20.16, I-02 : un script remplacé entre l'écriture et la lecture, par un handle ouvert avant la
+                // mise en conformité des droits, n'est jamais exécuté en administrateur)
+                string scriptSha;
+                using (System.Security.Cryptography.SHA256 h = System.Security.Cryptography.SHA256.Create()) { scriptSha = BitConverter.ToString(h.ComputeHash(script)).Replace("-", ""); }
                 for (int k = 0; ; k++)
                 {
                     try
@@ -78,7 +85,7 @@ namespace _OlivM
 
                 string sys32 = Environment.GetFolderPath(Environment.SpecialFolder.System);
                 ProcessStartInfo psi = new ProcessStartInfo(Path.Combine(sys32, @"WindowsPowerShell\v1.0\powershell.exe"));
-                psi.Arguments = "-NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -Command \"$global:_OlivMScriptPath=$env:_OLIVM_SELF; Invoke-Expression ([IO.File]::ReadAllText($env:_OLIVM_SELF, [Text.Encoding]::UTF8))\"";
+                psi.Arguments = "-NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -Command \"$global:_OlivMScriptPath=$env:_OLIVM_SELF; $b=[IO.File]::ReadAllBytes($env:_OLIVM_SELF); if (([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($b)) -replace '-','') -ne $env:_OLIVM_SCRIPT_SHA256) { exit 3 }; Invoke-Expression ([Text.Encoding]::UTF8.GetString($b).TrimStart([char]0xFEFF))\"";
                 psi.UseShellExecute = false;
                 psi.CreateNoWindow = true;
                 psi.WorkingDirectory = app;
@@ -86,6 +93,7 @@ namespace _OlivM
                 psi.EnvironmentVariables["_OLIVM_HIDDEN"] = "1";
                 psi.EnvironmentVariables["_OLIVM_EXE"] = self;
                 psi.EnvironmentVariables["_OLIVM_EXE_SHA256"] = selfSha;
+                psi.EnvironmentVariables["_OLIVM_SCRIPT_SHA256"] = scriptSha;
                 Process.Start(psi);
                 return 0;
             }
@@ -183,14 +191,16 @@ namespace _OlivM
         {
             if (IsLink(root)) DeleteLink(root);
             Directory.CreateDirectory(root);
-            if (IsSafe(root))
-            {
-                try { RemoveLinks(root); return true; } catch { return false; }
-            }
+            // racine conforme : contrôle profond de toute l'arborescence (revue 1.20.16, I-02, même code que l'application)
+            if (IsSafe(root) && DeepOk(root)) return true;
             try { AppDir.Fix(root); } catch { return false; }
             string cache = Path.Combine(root, @"Maintenance\_etat\cache");
             if (Directory.Exists(cache)) { try { Directory.Delete(cache, true); } catch { } }
-            return IsSafe(root) && !IsLink(root);
+            return IsSafe(root) && !IsLink(root) && DeepOk(root);
+        }
+        static bool DeepOk(string root)
+        {
+            try { return AppDir.Check(root, 20000) == null; } catch { return false; }
         }
     }
 }

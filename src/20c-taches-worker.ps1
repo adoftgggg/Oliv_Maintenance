@@ -251,10 +251,12 @@ function Find-SoftLocker($Lock) {
     $dirs = @($Lock.Dirs | Where-Object { $_ } | ForEach-Object { "$_".TrimEnd('\') + '\' })
     # 1) processus du même nom que le logiciel, ou dont l'exécutable est dans son dossier d'installation (Git : git-bash,
     #    mintty, bash, git... aucun ne s'appelle « Git ») : chemin de l'image, rapide (pas d'ouverture des fichiers du dossier)
+    $generic = 'java', 'javaw', 'python', 'pythonw', 'py', 'node', 'git', 'bash', 'cmd', 'powershell', 'pwsh', 'code', 'dotnet', 'ruby', 'perl', 'php', 'msedge', 'chrome', 'firefox', 'explorer', 'svchost', 'rundll32', 'dllhost', 'conhost', 'setup', 'update', 'updater', 'launcher', 'helper', 'service'
     foreach ($p in [Diagnostics.Process]::GetProcesses()) {
         try {
             if ($p.Id -eq $PID -or $p.Id -le 4) { continue }
-            $hit = $base.Length -ge 3 -and $p.ProcessName -eq $base
+            # nom seul : jamais un interpréteur ou un outil générique (Java, Python, Node, Git... : programmes d'autres logiciels)
+            $hit = $base.Length -ge 3 -and $p.ProcessName -eq $base -and $generic -notcontains $base
             if (-not $hit -and $dirs.Count) { $img = $null; try { $img = $p.MainModule.FileName } catch { $null = $_ }; if ($img) { foreach ($d in $dirs) { if ($img.StartsWith($d, [StringComparison]::OrdinalIgnoreCase)) { $hit = $true; break } } } }
             if ($hit) { $found[$p.Id] = @{ Pid = $p.Id; Name = "$($p.ProcessName).exe" } }
         } finally { $p.Dispose() }
@@ -281,6 +283,8 @@ function Find-SoftLocker($Lock) {
             }
         } catch { Write-Ignored 'Programmes qui bloquent le dossier du logiciel' $_ }
     }
+    # plus de 15 programmes : correspondance anormalement large, aucun fermé de force (l'installeur gère les fichiers ouverts)
+    if ($found.Count -gt 15) { Write-TaskLog ('{0} programmes correspondent au logiciel : aucun fermé (limite de sécurité : 15).' -f $found.Count) 'WARN'; $found = @{} }
     $it.Phase = $(if ($found.Count) { 'fermeture de ' + ((@($found.Values | ForEach-Object { $_.Name }) | Select-Object -Unique) -join ', ') } else { '' })
     @($found.Values)
 }
@@ -528,13 +532,28 @@ function Invoke-Task_SoftUpgrade {
     $Sync.TaskPct = 100; $Sync.SoftRun.Cur = ''
     if ($reboot) { Write-TaskLog 'Redémarrage du poste demandé par au moins un installeur.' 'WARN' }
 }
+# Nom de paquet Appx accepté pour un retrait (revue 1.20.16, X-10) : $null si permis, sinon le motif. Get-AppxPackage -Name
+# lit un motif générique : un nom vide, « * » ou « Microsoft.* » retirait les paquets de tous les comptes (Store, shell...).
+# Nom exact uniquement (lettres, chiffres, point, tiret), jamais un composant de Windows (nom de famille protégé).
+function Test-AppxName([string]$Name) {
+    if (-not "$Name".Trim()) { return 'nom vide' }
+    if ($Name -notmatch '^[A-Za-z0-9][A-Za-z0-9.\-]{2,}$') { return "nom refusé (caractère générique ou invalide) : $Name" }
+    $core = 'Microsoft.WindowsStore', 'Microsoft.StorePurchaseApp', 'Microsoft.Services.Store', 'Microsoft.DesktopAppInstaller', 'Microsoft.UI.Xaml', 'Microsoft.VCLibs', 'Microsoft.NET.', 'Microsoft.WindowsAppRuntime', 'Microsoft.SecHealthUI', 'Microsoft.AAD.', 'Microsoft.AccountsControl', 'Microsoft.LockApp', 'Microsoft.Win32WebViewHost', 'Microsoft.Windows.ShellExperienceHost', 'Microsoft.Windows.StartMenuExperienceHost', 'Microsoft.Windows.CloudExperienceHost', 'Microsoft.Windows.Search', 'Microsoft.Windows.SecHealthUI', 'MicrosoftWindows.', 'windows.', 'Microsoft.WebpImageExtension', 'Microsoft.HEIFImageExtension', 'Microsoft.VP9VideoExtensions'
+    foreach ($c in $core) { if ($Name.StartsWith($c, [StringComparison]::OrdinalIgnoreCase)) { return "composant de Windows : $Name" } }
+    $null
+}
 function Invoke-Task_AppxRemove {
     # paquets préinstallés lus une seule fois (requête lente, plusieurs secondes) au lieu d'une fois par application cochée
     $prov = @(Get-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue)
     foreach ($n in $Sync.Params.Appx) {
         Write-TaskLog "AppX : $n" 'STEP'
+        $why = Test-AppxName "$n"
+        if ($why) { Write-TaskLog "  non retiré : $why." 'WARN'; continue }
         $found = $false
-        foreach ($p in @(Get-AppxPackage -AllUsers -Name $n -ErrorAction SilentlyContinue)) {
+        # nom exact (aucun motif) ; plus de 3 paquets distincts trouvés : anormal pour une application, rien n'est retiré
+        $pk = @(Get-AppxPackage -AllUsers -Name $n -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq $n -and -not $_.NonRemovable -and "$($_.SignatureKind)" -ne 'System' })
+        if (@($pk | ForEach-Object { $_.PackageFamilyName } | Select-Object -Unique).Count -gt 3) { Write-TaskLog "  non retiré : $($pk.Count) paquets correspondent, nom trop large." 'WARN'; continue }
+        foreach ($p in $pk) {
             $found = $true
             try {
                 Remove-AppxPackage -Package $p.PackageFullName -AllUsers -ErrorAction Stop
@@ -550,7 +569,8 @@ function Invoke-Task_AppxRemove {
             }
             catch { Write-TaskLog "  échec provisionnement : $($_.Exception.Message)" 'WARN' }
         }
-        if (-not $found) { Write-TaskLog '  non présent.' }
+        # revue 1.20.16, H-08 : aucun paquet trouvé (version classique homonyme, déjà retirée) : signalé dans le bilan
+        if (-not $found) { Write-TaskLog '  non retiré : aucun paquet de ce nom installé (version classique du logiciel ou déjà retirée) ; une version classique se désinstalle depuis Mes applications.' 'WARN' }
     }
 }
 

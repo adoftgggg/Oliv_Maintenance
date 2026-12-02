@@ -87,10 +87,35 @@ function Read-AccPassword([string]$Message, $Extra) {
         return $pb[0].SecurePassword
     }
 }
+# Action permise sur un compte (revue 1.20.16, X-14) : $null si permise, sinon le motif. Retrait des droits, désactivation et
+# suppression refusés pour le compte en cours d'utilisation, le dernier administrateur actif (nombre relu juste avant
+# l'action, -1 = illisible) et, pour la suppression, les comptes intégrés de Windows (RID 500, 501, 503, 504).
+function Test-AccActionAllowed([string]$Op, [string]$Sid, [bool]$IsMe, [bool]$IsAdmin, [bool]$Enabled, [int]$ActiveAdmins) {
+    if (-not "$Sid".Trim()) { return 'compte introuvable' }
+    if ($Op -notin 'std', 'off', 'del') { return $null }
+    if ($IsMe) { return 'compte en cours d''utilisation' }
+    if ($ActiveAdmins -lt 0) { return 'membres du groupe Administrateurs illisibles' }
+    if ($IsAdmin -and $Enabled -and $ActiveAdmins -le 1) { return 'dernier administrateur actif du PC' }
+    if ($Op -eq 'std' -and $Sid -match '-500$') { return 'compte administrateur intégré' }
+    if ($Op -eq 'del' -and $Sid -match '-(500|501|503|504)$') { return 'compte intégré de Windows : à désactiver plutôt' }
+    $null
+}
 function Invoke-AccAction($A, [string]$Op) {
     $nm = $A.Name
     try {
         Import-Module Microsoft.PowerShell.LocalAccounts -ErrorAction SilentlyContinue
+        # état relu au moment de l'action (avant : seulement le menu, sur la liste lue à l'ouverture de l'onglet)
+        if ($Op -in 'std', 'off', 'del') {
+            $adm = -1; $isAdm = $false; $en = $false
+            try {
+                $mem = @(Get-LocalGroupMember -SID 'S-1-5-32-544' -ErrorAction Stop | Where-Object { "$($_.PrincipalSource)" -ne 'ActiveDirectory' })
+                $isAdm = [bool]@($mem | Where-Object { "$($_.SID)" -eq $A.Sid }).Count
+                $adm = @($mem | Where-Object { "$($_.ObjectClass)" -match 'User|Utilisateur' } | Where-Object { $u2 = Get-LocalUser -SID $_.SID -ErrorAction SilentlyContinue; $u2 -and $u2.Enabled }).Count
+                $en = [bool](Get-LocalUser -SID $A.Sid -ErrorAction Stop).Enabled
+            } catch { Write-Ignored 'Comptes : relecture avant l''action' $_ }
+            $why = Test-AccActionAllowed $Op "$($A.Sid)" ($A.Sid -in $UserSid, $AccSelf) $isAdm $en $adm
+            if ($why) { Write-UiLog "Compte « $nm » : action refusée ($why)." 'WARN'; Show-Info "Action refusée sur le compte « $nm ».`n`n$why"; Start-AccRead; return }
+        }
         switch ($Op) {
             'adm' { if (-not (Confirm-Action "Convertir « $nm » en compte administrateur ?`n`nCe compte pourra installer des logiciels et modifier tout le PC.")) { return }; Add-LocalGroupMember -SID 'S-1-5-32-544' -Member (Get-LocalUser -SID $A.Sid) -ErrorAction Stop; $v = 'converti en compte administrateur' }
             'std' { if (-not (Confirm-Action "Convertir « $nm » en compte utilisateur standard ?`n`nIl pourra toujours utiliser le PC et ses logiciels, mais plus installer de logiciel ni modifier les réglages de Windows sans les identifiants d'un administrateur.")) { return }

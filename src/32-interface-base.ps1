@@ -1,3 +1,18 @@
+# Barre de progression en mode indéterminé : le modèle Windows l'anime par un état visuel répété sans fin, qui continuait
+# une fois la barre masquée (liste des services lue, analyse terminée...) : fil d'interface occupé en permanence, environ
+# 80 à 120 ms de processeur par seconde, fenêtre réduite comprise (mesuré dans la Sandbox, revue 1.20.16). Barre masquée :
+# état « déterminé » forcé (animation arrêtée), IsIndeterminate inchangé ; état « indéterminé » rétabli quand elle réapparaît.
+function Update-IdleBar($Bar) {
+    if (-not $Bar.IsIndeterminate) { return }
+    try { [void][Windows.VisualStateManager]::GoToState($Bar, $(if ($Bar.IsVisible) { 'Indeterminate' } else { 'Determinate' }), $false) } catch { $null = $_ }
+}
+$IdleBarProp = [ComponentModel.DependencyPropertyDescriptor]::FromProperty([Windows.Controls.ProgressBar]::IsIndeterminateProperty, [Windows.Controls.ProgressBar])
+function Register-IdleBar($Bar) {
+    if (-not $Bar) { return }
+    $Bar.Add_IsVisibleChanged({ param($s, $e) Update-IdleBar $s })
+    $IdleBarProp.AddValueChanged($Bar, { param($s, $e) Update-IdleBar $s })
+}
+foreach ($n in 'UpdProg', 'SvcProg', 'TskProg', 'RunBar', 'ProgressBar') { Register-IdleBar $Ui[$n] }
 # pourcentage affiché seulement quand il est mesuré et non nul (« 42 %  ·  ») : pas de « 0 % » figé en début d'étape
 function Format-Pct([int]$Pct) { if ($Pct -gt 0) { "$Pct %  ·  " } else { '' } }
 # Journal de session (rapport d'intervention, 89-rapport.ps1) : actions réalisées depuis l'ouverture ; Level : ok | warn | error | info
@@ -669,7 +684,7 @@ function New-Meter($Body, [string]$Label) {
     $r = New-SelText '' 'MutedBrush'; $r.FontSize = 13
     [Windows.Controls.Grid]::SetColumn($r, 1)
     [void]$g.Children.Add($l); [void]$g.Children.Add($r)
-    $pb = [Windows.Controls.ProgressBar]::new()
+    $pb = [Windows.Controls.ProgressBar]::new(); Register-IdleBar $pb
     $pb.Height = 8; $pb.Minimum = 0; $pb.Maximum = 100; $pb.Margin = New-Thickness 0 5 0 0
     $pb.BorderThickness = New-Thickness 0 0 0 0
     $pb.SetResourceReference([Windows.Controls.Control]::BackgroundProperty, 'BgBrush')

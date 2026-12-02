@@ -353,7 +353,7 @@ Test-Eq 'Désinstallation : entrée HKLM'       (Get-SoftArpKey @{ Id = 'ARP\Mac
 Remove-Item function:global:Get-SoftLocalId, function:global:Open-RegKey
 
 # ---------- exe stable : copié seulement si son empreinte est celle calculée par le lanceur
-Import-SrcFunction 'Sync-StableExe'
+Import-SrcFunction 'Get-FileSha256', 'Sync-StableExe'
 function global:Write-FileLog([string]$Message, [string]$Level) { $null = $Message, $Level }
 $sx = Join-Path ([IO.Path]::GetTempPath()) ('olivm-test-' + [guid]::NewGuid().ToString('N')); [void][IO.Directory]::CreateDirectory($sx)
 $StableExe = Join-Path $sx 'stable.exe'; $AppDirSafe = $true; $curExe = Join-Path $sx 'telecharge.exe'
@@ -698,7 +698,9 @@ Test-Eq 'Arborescence : descendants'             ((@(Get-MonDescendant 10 $tree)
 $me = Get-Process -Id $PID
 Test-Eq 'PID : même processus'                   (Test-MonSameProc $PID $me.StartTime.ToFileTime()) $true
 Test-Eq 'PID : réutilisé (autre heure)'          (Test-MonSameProc $PID ($me.StartTime.AddMinutes(-5).ToFileTime())) $false
-Test-Eq 'PID : heure inconnue'                   (Test-MonSameProc $PID 0) $true
+Test-Eq 'PID : heure inconnue, même nom'         (Test-MonSameProc $PID 0 "$($me.ProcessName).exe") $true
+Test-Eq 'X-09 : heure inconnue, autre nom'       (Test-MonSameProc $PID 0 'notepad.exe') $false
+Test-Eq 'X-09 : PID disparu'                     (Test-MonSameProc 999999 0 'x.exe') $false
 
 # ---------- recherche globale : caractères hors du plan de base (emoji) sans erreur, positions conservées (B32)
 Import-SrcFunction 'Get-FlatText'
@@ -946,6 +948,17 @@ Test-Eq 'Réinitialisation : journal supprimé'     (Test-ResetKeep 'C:\ProgramD
 Test-Eq 'Réinitialisation : dossier voisin'       (Test-ResetKeep 'C:\ProgramData\Oliv_Maintenance\Maintenance\_etat\hosts-sauvegardes2\x.txt') $false
 $csrc = [IO.File]::ReadAllText((Join-Path $root 'src\91-fermeture.ps1'), $utf8)
 Test-Eq 'Réinitialisation : sélection par Test-ResetKeep' ($csrc -match 'if \(Test-ResetKeep \$x\.FullName\) \{ continue \}' -and $csrc -match 'versions sauvegardées du fichier hosts') $true
+# revue 1.20.16 (X-03) : sauvegardes qui servent à annuler un changement gardées par la réinitialisation
+Import-SrcFunction 'Get-LogPath'
+$LogDir = 'C:\ProgramData\Oliv_Maintenance\Maintenance'; $LogCats = @{ Etat = '_etat'; Demarrage = 'Systeme\Applications au demarrage'; Journal = 'Journal' }
+Test-Eq 'X-03 : stratégie locale d''origine gardée'     (Test-ResetKeep "$LogDir\_etat\gpo-sauvegarde\Registry_origine.pol") $true
+Test-Eq 'X-03 : gpt.ini d''origine gardé'               (Test-ResetKeep "$LogDir\_etat\gpo-sauvegarde\gpt_origine.ini") $true
+Test-Eq 'X-03 : copie datée de la stratégie supprimée'  (Test-ResetKeep "$LogDir\_etat\gpo-sauvegarde\Registry_20261120-100000-000.pol") $false
+Test-Eq 'X-03 : entrée de démarrage retirée gardée'     (Test-ResetKeep "$LogDir\Systeme\Applications au demarrage\20261120-100000_Teams.reg") $true
+Test-Eq 'X-03 : export d''entrée orpheline gardé'       (Test-ResetKeep "$LogDir\_etat\entrees-retirees\20261120-100000_X.reg") $true
+Test-Eq 'X-03 : journal toujours supprimé'              (Test-ResetKeep "$LogDir\Journal\2026-12.log") $false
+Test-Eq 'X-03 : dossier voisin de Demarrage supprimé'   (Test-ResetKeep "$LogDir\Systeme\Applications au demarrage2\x.reg") $false
+Test-Eq 'X-03 : confirmation à jour'                    ($csrc -match 'stratégie locale d''origine, sauvegardes des applications retirées du démarrage') $true
 
 # ---------- lot 3 : Recall jamais appliqué d'un coup, avertissement de suppression des captures (A-01)
 $TweakDataLoss = Get-SrcValue 'TweakDataLoss'; $recV = Get-SrcValue 'TweakRecValue'; $recP = Get-SrcValue 'TweakRec'
@@ -1488,6 +1501,19 @@ Test-Eq 'Notes : une seule lecture dans src'        ([regex]::Matches($code, [re
 Test-Eq 'Notes : bibliothèque des deux tâches'      ($code -match "Start-BgJob 'Upd' \(\`$UpdNoteLib \+" -and $code -match "Start-BgJob 'UpdDl' \(\`$UpdNoteLib \+") $true
 Test-Eq 'Version publiée : préfixe v'               (Get-UpdVersion 'v1.20.15') '1.20.15'
 Test-Eq 'Version publiée : illisible'               ($null -eq (Get-UpdVersion 'beta')) $true
+# N2 : éditeur du nouvel exe contrôlé avant le remplacement élevé
+Import-SrcFunction Test-UpdSigner
+$th9 = 'A1B2C3D4E5F6A1B2C3D4E5F6A1B2C3D4E5F6A1B2'
+Test-Eq 'N2 : aucun éditeur attendu, non signé accepté'  ($null -eq (Test-UpdSigner 'NotSigned' '' @())) $true
+Test-Eq 'N2 : aucun éditeur attendu, signature altérée'  (Test-UpdSigner 'HashMismatch' $th9 @()) 'signature du fichier altérée'
+Test-Eq 'N2 : éditeur attendu, non signé refusé'         ((Test-UpdSigner 'NotSigned' '' @($th9)) -match 'non signé') $true
+Test-Eq 'N2 : éditeur attendu, autre certificat refusé'  ((Test-UpdSigner 'Valid' ('FF' * 20) @($th9)) -match 'éditeur inattendu') $true
+Test-Eq 'N2 : éditeur attendu, signé valide'             ($null -eq (Test-UpdSigner 'Valid' $th9 @($th9))) $true
+Test-Eq 'N2 : racine non approuvée, même éditeur'        ($null -eq (Test-UpdSigner 'UnknownError' $th9.ToLower() @(" $th9 "))) $true
+Test-Eq 'N2 : signature altérée, éditeur attendu'        ((Test-UpdSigner 'HashMismatch' $th9 @($th9)) -match 'altérée') $true
+Test-Eq 'N2 : format incompatible refusé'                ((Test-UpdSigner 'Incompatible' $th9 @($th9)) -match 'invalide') $true
+Test-Eq 'N2 : liste avec entrées vides'                  ($null -eq (Test-UpdSigner 'NotSigned' '' @('', $null))) $true
+Test-Eq 'N2 : contrôle dans le téléchargement'           ($code -match '(?s)\$st\.Sha = \$got\.ToUpper\(\).{0,200}Get-AuthenticodeSignature -LiteralPath \$part.{0,300}Test-UpdSigner' -and $code -match 'Signers = @\(Get-UpdSigner\)') $true
 # D-12 : historique, conversion des lignes commune (une seule copie)
 Import-SrcFunction ConvertTo-HistoryRow
 $hr9 = ConvertTo-HistoryRow ([pscustomobject]@{ Date = '2026-11-30T10:05:00'; Cat = 'Réglages'; Title = 'Mode sombre'; Result = 'activé' }) $false
@@ -1556,6 +1582,325 @@ if (Test-Prereq ([bool]$isSafe9) 'Lanceur : IsSafe introuvable dans launcher\Lan
         Test-Eq 'Lanceur : Utilisateurs en écriture refusé' ([OlivMTest.LanceurDroits]::IsSafe($d9[2])) $false
         Test-Eq 'Lanceur : dossier absent refusé'          ([OlivMTest.LanceurDroits]::IsSafe((Join-Path $ad9 'absent'))) $false
     } finally { try { [IO.Directory]::Delete($ad9, $true) } catch { $null = $_ } }
+}
+
+# ---------- revue 1.20.16, partie B : fonctions destructives, limites de sécurité (rien n'est supprimé sur le poste)
+# limite commune SafeFs.Protected : emplacements jamais supprimés ni vidés
+if (Test-NativeType 'SafeFs' 'Limite commune SafeFs.Protected') {
+    $prof = "$env:USERPROFILE".TrimEnd('\'); $usersDir = Split-Path $prof -Parent
+    $refus = [ordered]@{
+        'chemin vide' = ''; 'espaces' = '   '; 'relatif' = 'Temp\x'; 'racine C:' = 'C:\'; 'racine D:' = 'D:\'; 'partage' = '\\srv\partage'
+        'Windows' = $env:windir; 'System32' = "$env:windir\System32"; 'SysWOW64' = "$env:windir\SysWOW64"; 'Program Files' = $env:ProgramFiles
+        'Program Files (x86)' = ${env:ProgramFiles(x86)}; 'ProgramData' = $env:ProgramData; 'dossier de l''application' = "$env:ProgramData\Oliv_Maintenance"
+        'dossier des profils' = $usersDir; 'profil' = $prof; 'autre profil' = "$usersDir\AutreCompte"; 'Public' = $env:PUBLIC; 'Documents' = "$prof\Documents"; 'Bureau' = "$prof\Desktop"
+        'Téléchargements' = "$prof\Downloads"; 'Images' = "$prof\Pictures"; 'AppData' = "$prof\AppData"; 'AppData\Local' = $env:LOCALAPPDATA; 'AppData\Roaming' = $env:APPDATA
+        'AppData\LocalLow' = "$prof\AppData\LocalLow"; 'OneDrive' = "$prof\OneDrive - Entreprise"; 'Documents d''un autre profil' = "$usersDir\AutreCompte\Documents"
+        'Program Files d''un autre lecteur' = 'D:\Program Files'; 'nom court' = 'C:\PROGRA~1'; 'barre finale' = "$env:windir\"
+        'X-15 variable vide (\Temp)' = '\Temp'; 'X-15 variable vide (\Windows.old)' = '\Windows.old'; 'lecteur sans barre' = 'C:Temp'
+    }
+    foreach ($k in $refus.Keys) { Test-Eq "B : SafeFs.Protected refuse $k" ($null -ne [_OlivM.SafeFs]::Protected($refus[$k])) $true }
+    $permis = [ordered]@{ 'Temp de l''utilisateur' = $env:TEMP; 'sous-dossier de Temp' = "$env:TEMP\olivm\x"; 'Temp de Windows' = "$env:windir\Temp"; 'cache dans AppData' = "$env:LOCALAPPDATA\Microsoft\Edge\User Data\Default\Cache"
+        'dossier d''un éditeur' = "$env:ProgramFiles\Editeur\Appli"; 'fichier du Bureau' = "$prof\Desktop\a.lnk"; 'spool' = "$env:windir\System32\spool\PRINTERS"; 'dossier de données' = 'D:\Donnees\Projet' }
+    foreach ($k in $permis.Keys) { Test-Eq "B : SafeFs.Protected permet $k" ([_OlivM.SafeFs]::Protected($permis[$k])) '' }
+    Test-Eq 'B : SafeFs.Remove contrôle Protected avant tout' ([IO.File]::ReadAllText((Join-Path $root 'native\Fichiers.cs'), $utf8) -match '(?s)public static int\[\] Remove\(string path, string root, bool keepTop\) \{\s+int\[\] c = new int\[3\];\s+string why = Protected\(path\); if \(why != null\) throw') $true
+    # appel réel refusé sur des emplacements protégés : exception, rien d'ouvert ni supprimé (dossier de test intact)
+    $bt = Join-Path ([IO.Path]::GetTempPath()) ('olivm-b-' + [guid]::NewGuid().ToString('N')); [void][IO.Directory]::CreateDirectory("$bt\garde"); [IO.File]::WriteAllText("$bt\garde\f.txt", 'x')
+    try {
+        foreach ($x in @('', 'C:\', $env:windir, "$prof\Documents")) { $e = $null; try { [void][_OlivM.SafeFs]::Remove($x, $bt, $true) } catch { $e = $_.Exception.InnerException }; Test-Eq "B : SafeFs.Remove refusé ($x)" ($e -is [ArgumentException]) $true }
+        Test-Eq 'B : dossier de test intact' (Test-Path "$bt\garde\f.txt") $true
+        # X-01 : élément de l'analyseur dont un dossier parent est devenu une jonction depuis l'analyse
+        Import-SrcFunction 'Test-TreeProtected', 'Get-TreeDeleteRefusal'
+        [void][IO.Directory]::CreateDirectory("$bt\a\b"); [void][IO.Directory]::CreateDirectory("$bt\cible\b")
+        Test-Eq 'X-01 : élément normal permis'          (Get-TreeDeleteRefusal @{ Path = "$bt\a\b"; Other = $false }) ''
+        Test-Eq 'X-01 : « autres éléments » refusé'      ([bool](Get-TreeDeleteRefusal @{ Path = "$bt\a"; Other = $true })) $true
+        Test-Eq 'X-01 : chemin vide refusé'              ([bool](Get-TreeDeleteRefusal @{ Path = ''; Other = $false })) $true
+        Test-Eq 'X-01 : Documents refusé'                ([bool](Get-TreeDeleteRefusal @{ Path = "$prof\Documents"; Other = $false })) $true
+        Test-Eq 'X-01 : dossier de l''application refusé' ([bool](Get-TreeDeleteRefusal @{ Path = "$env:ProgramData\Oliv_Maintenance"; Other = $false })) $true
+        [IO.Directory]::Delete("$bt\a", $true); $null = & cmd.exe /c mklink /J "$bt\a" "$bt\cible" 2>&1
+        if (Test-Path "$bt\a\b") { Test-Eq 'X-01 : parent remplacé par une jonction refusé' ((Get-TreeDeleteRefusal @{ Path = "$bt\a\b"; Other = $false }) -match 'mène désormais ailleurs') $true }
+        Test-Eq 'X-01 : contrôle dans Start-TreeDelete' ($code -match '(?s)function Start-TreeDelete.{0,200}Get-TreeDeleteRefusal \$Item' -and $code -match '\[_OlivM\.SafeFs\]::Remove\(\$d\.Path, \$par, \$false\)') $true
+    } finally { try { if (Test-Path "$bt\a") { [IO.Directory]::Delete("$bt\a", $false) } } catch { $null = $_ }; try { [IO.Directory]::Delete($bt, $true) } catch { $null = $_ } }
+}
+# X-05 : clés de registre
+Import-SrcFunction 'Test-RegKeyDeletable'
+foreach ($k in @('', 'HKLM', 'HKLM\SOFTWARE', 'HKLM\SOFTWARE\Microsoft', 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\', 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', 'HKCU\Software\Microsoft\Windows\CurrentVersion\Run', 'HKLM\SOFTWARE\*', 'XYZ\a\b\c', 'HKLM\SOFTWARE\\Microsoft\x')) {
+    Test-Eq "X-05 : clé refusée « $k »" ([bool](Test-RegKeyDeletable $k)) $true
+}
+Test-Eq 'X-05 : entrée de désinstallation permise' (Test-RegKeyDeletable 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{A1B2}') ''
+Test-Eq 'X-05 : clé du catalogue permise'          (Test-RegKeyDeletable 'HKCU\Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}') ''
+Test-Eq 'X-05 : contrôle dans Remove-RegKey'        ($code -match '(?s)function Remove-RegKey\(\[string\]\$Path\) \{\s+\$why = Test-RegKeyDeletable \$Path\s+if \(\$why\) \{ throw') $true
+# X-04 : processus enfants à la fermeture
+Import-SrcFunction 'Get-ExitKillList'
+$pt = @(@{ Id = 100; Parent = 1; Name = 'powershell.exe' }, @{ Id = 200; Parent = 100; Name = 'conhost.exe' }, @{ Id = 300; Parent = 100; Name = 'cmd.exe' }, @{ Id = 301; Parent = 300; Name = 'msiexec.exe' },
+    @{ Id = 400; Parent = 100; Name = 'diskpart.exe' }, @{ Id = 500; Parent = 100; Name = 'winget.exe' }, @{ Id = 600; Parent = 100; Name = 'notepad.exe' }, @{ Id = 700; Parent = 999; Name = 'explorer.exe' })
+$kl = @(Get-ExitKillList 100 $pt @(600))
+Test-Eq 'X-04 : enfants directs seulement'          (($kl | ForEach-Object { $_.Id }) -join ',') '200,300,400,500'
+Test-Eq 'X-04 : arbre avec msiexec épargné'         ([bool]@($kl | Where-Object { $_.Id -eq 300 -and $_.Spared }).Count) $true
+Test-Eq 'X-04 : diskpart épargné'                    ([bool]@($kl | Where-Object { $_.Id -eq 400 -and $_.Spared }).Count) $true
+Test-Eq 'X-04 : console arrêtée'                     ([bool]@($kl | Where-Object { $_.Id -eq 200 -and -not $_.Spared }).Count) $true
+Test-Eq 'X-04 : aucun enfant'                        (@(Get-ExitKillList 42 $pt @()).Count) 0
+Test-Eq 'X-04 : boucle de PID sans blocage'          (@(Get-ExitKillList 1 @(@{ Id = 5; Parent = 1; Name = 'a.exe' }, @{ Id = 6; Parent = 5; Name = 'b.exe' }, @{ Id = 5; Parent = 6; Name = 'a.exe' }) @()).Count -ge 1) $true
+# X-10 : retrait Appx
+Import-SrcFunction 'Test-AppxName'
+foreach ($n in @('', ' ', '*', 'Microsoft.*', 'Microsoft.Windows*', 'a', 'Microsoft.WindowsStore', 'Microsoft.UI.Xaml.2.8', 'Microsoft.VCLibs.140.00', 'windows.immersivecontrolpanel', 'MicrosoftWindows.Client.CBS', 'Nom avec espace')) {
+    Test-Eq "X-10 : nom Appx refusé « $n »" ([bool](Test-AppxName $n)) $true
+}
+foreach ($n in @((Get-SrcValue 'AppxCatalog') | ForEach-Object { $_.N })) { Test-Eq "X-10 : catalogue permis $n" (Test-AppxName $n) '' }
+Test-Eq 'X-10 : nom exact et plafond dans la tâche' ($code -match 'Where-Object \{ \$_\.Name -eq \$n -and -not \$_\.NonRemovable' -and $code -match 'Select-Object -Unique\)\.Count -gt 3\)') $true
+# X-07 : dossier de la file d'impression
+Import-SrcFunction 'Get-SpoolDir'
+$sd = "$env:windir\System32\spool\PRINTERS"
+Test-Eq 'X-07 : valeur vide = défaut'               (Get-SpoolDir '' $sd) $sd
+Test-Eq 'X-07 : System32 refusé'                     (Get-SpoolDir "$env:windir\System32" $sd) $sd
+Test-Eq 'X-07 : racine refusée'                      (Get-SpoolDir 'C:\' $sd) $sd
+Test-Eq 'X-07 : relatif refusé'                      (Get-SpoolDir 'PRINTERS' $sd) $sd
+Test-Eq 'X-07 : autre dossier PRINTERS permis'      (Get-SpoolDir 'D:\Spool\PRINTERS\' $sd) 'D:\Spool\PRINTERS'
+Test-Eq 'X-07 : seuls .spl/.shd/.tmp par handle'    ($code -match "Where-Object \{ \`$_\.Extension -in '\.spl', '\.shd', '\.tmp' \}" -and $code -match '\[_OlivM\.SafeFs\]::Remove\(\$f\.FullName, \$dir, \$false\)') $true
+# X-08 : services
+Import-SrcFunction 'Test-SvcActionAllowed'
+$crit = @(Get-SrcValue 'SvcCritical')
+Test-Eq 'X-08 : service critique arrêt refusé'       ([bool](Test-SvcActionAllowed 'RpcSs' 'stop' @() $crit)) $true
+Test-Eq 'X-08 : service critique désactivé refusé'   ([bool](Test-SvcActionAllowed 'Dnscache' 'disable' @() $crit)) $true
+Test-Eq 'X-08 : dépendant critique refusé'           ((Test-SvcActionAllowed 'Tcpip' 'stop' @('Dhcp', 'Fax') $crit) -match 'Dhcp') $true
+Test-Eq 'X-08 : nom vide refusé'                     ([bool](Test-SvcActionAllowed '' 'stop' @() $crit)) $true
+Test-Eq 'X-08 : nom générique refusé'                ([bool](Test-SvcActionAllowed 'Win*' 'start' @() $crit)) $true
+Test-Eq 'X-08 : service ordinaire permis'            (Test-SvcActionAllowed 'Fax' 'stop' @() $crit) ''
+Test-Eq 'X-08 : démarrage d''un critique permis'     (Test-SvcActionAllowed 'RpcSs' 'start' @() $crit) ''
+Test-Eq 'X-08 : contrôle repris dans la tâche'       ($code -match "Start-BgJob 'SvcAct' \(`"function Test-SvcActionAllowed" -and $code -match '\$why = Test-SvcActionAllowed \$a\.Name \$a\.Op') $true
+# X-14 : comptes
+Import-SrcFunction 'Test-AccActionAllowed'
+Test-Eq 'X-14 : compte en cours refusé'              ([bool](Test-AccActionAllowed 'del' 'S-1-5-21-1-1001' $true $false $true 3)) $true
+Test-Eq 'X-14 : dernier administrateur refusé'       ([bool](Test-AccActionAllowed 'off' 'S-1-5-21-1-1002' $false $true $true 1)) $true
+Test-Eq 'X-14 : liste illisible refusée'             ([bool](Test-AccActionAllowed 'del' 'S-1-5-21-1-1002' $false $false $true -1)) $true
+Test-Eq 'X-14 : compte intégré non supprimé'         ([bool](Test-AccActionAllowed 'del' 'S-1-5-21-1-501' $false $false $false 2)) $true
+Test-Eq 'X-14 : SID vide refusé'                     ([bool](Test-AccActionAllowed 'del' '' $false $false $true 2)) $true
+Test-Eq 'X-14 : autre compte permis'                 (Test-AccActionAllowed 'del' 'S-1-5-21-1-1003' $false $true $true 2) ''
+Test-Eq 'X-14 : activation toujours permise'         (Test-AccActionAllowed 'on' 'S-1-5-21-1-1003' $true $true $false 0) ''
+# X-06 : programmes fermés avant l'installeur
+Import-SrcFunction 'Test-SoftDirSpecific'
+$UserProfilePath = $env:USERPROFILE
+Test-Eq 'X-06 : dossier à la racine d''un lecteur refusé' (Test-SoftDirSpecific 'D:\Jeux') $false
+Test-Eq 'X-06 : racine refusée'                      (Test-SoftDirSpecific 'D:\') $false
+Test-Eq 'X-06 : Program Files refusé'                (Test-SoftDirSpecific $env:ProgramFiles) $false
+Test-Eq 'X-06 : dossier d''éditeur permis'           (Test-SoftDirSpecific "$env:ProgramFiles\Editeur\Appli") $true
+Test-Eq 'X-06 : noms génériques et plafond de 15'    ($code -match "\`$generic -notcontains \`$base" -and $code -match 'if \(\$found\.Count -gt 15\)') $true
+# correction 1.20.16, bibliothèque injectée : vrais processus qui chargent une DLL du dossier du logiciel ; jusqu'à 5 :
+# retenus pour fermeture ; au-delà (injection dans toute la session) : aucun, avertissement. Rien n'est fermé ici.
+$injDll = Join-Path $root 'dist\obj\olivm_natif.dll'
+if (('_OlivM.FileLock' -as [type]) -and (Test-Path -LiteralPath $injDll)) {
+    Import-SrcFunction 'Find-SoftLocker'
+    $injSync = $Sync; $injLog = ${function:Write-TaskLog}
+    $Sync = @{ SoftRun = @{ Cur = 'x'; Items = @{ x = @{} } } }
+    $script:LockLog = [Collections.Generic.List[string]]::new(); function Write-TaskLog([string]$M, [string]$L = 'INFO') { $script:LockLog.Add("$L $M") }
+    $ldir = Join-Path $env:TEMP ('olivm-inj-' + [guid]::NewGuid().ToString('N').Substring(0, 8)); [void](New-Item -ItemType Directory $ldir)
+    Copy-Item -LiteralPath $injDll -Destination "$ldir\lib.dll"
+    $kids = [Collections.Generic.List[object]]::new()
+    try {
+        foreach ($n in 2, 6) {
+            while ($kids.Count -lt $n) { $kids.Add((Start-Process powershell -ArgumentList '-NoProfile', '-WindowStyle', 'Hidden', '-Command', "[void][Reflection.Assembly]::LoadFrom('$ldir\lib.dll'); Start-Sleep 60" -PassThru)) }
+            $deadline = [DateTime]::Now.AddSeconds(20)
+            do { Start-Sleep -Milliseconds 500; $nl = @([_OlivM.FileLock]::Lockers([string[]]@("$ldir\lib.dll"))).Count } while ($nl -lt $n -and [DateTime]::Now -lt $deadline)
+            $script:LockLog.Clear()
+            $got = @(Find-SoftLocker @{ Base = 'logicieltest'; Dirs = @($ldir) })
+            # autre lecteur passager possible (antivirus qui analyse la copie) : seuls les processus du test sont comptés
+            $kidIds = @($kids | ForEach-Object { $_.Id })
+            if ($n -le 5) { Test-Eq "Bibliothèque chargée par $n programmes : retenus" @($got | Where-Object { $_.Pid -in $kidIds }).Count $n }
+            else { Test-Eq "Bibliothèque chargée par $n programmes (injection) : aucun retenu, avertissement" ('{0}|{1}' -f $got.Count, [bool]($script:LockLog | Where-Object { $_ -like 'WARN *injection globale*' })) '0|True' }
+        }
+    } finally {
+        foreach ($k in $kids) { Stop-Process -Id $k.Id -Force -ErrorAction SilentlyContinue }
+        Start-Sleep -Milliseconds 500; Remove-Item -LiteralPath $ldir -Recurse -Force -ErrorAction SilentlyContinue
+        $Sync = $injSync
+        if ($injLog) { Set-Item function:Write-TaskLog $injLog } else { Remove-Item function:Write-TaskLog -ErrorAction SilentlyContinue }
+    }
+}
+# X-02 : clé USB
+Import-SrcFunction 'Test-UsbLarge', 'Test-UsbIsoOnDisk'
+Test-Eq 'X-02 : clé de 64 Go'                         (Test-UsbLarge 64GB) $false
+Test-Eq 'X-02 : disque de 1 To'                       (Test-UsbLarge 1TB) $true
+Test-Eq 'X-02 : ISO absente'                          (Test-UsbIsoOnDisk '' 3) $false
+Test-Eq 'X-02 : ISO réseau'                           (Test-UsbIsoOnDisk '\\srv\iso\w.iso' 3) $false
+Test-Eq 'X-02 : pas de présélection d''un gros disque' ($code -match 'Items\.Count -eq 1 -and -not \(Test-UsbLarge') $true
+# X-12 : fichier hosts jamais réécrit sans sa sauvegarde
+Test-Eq 'X-12 : échec de sauvegarde bloquant'         ($code -match '(?s)function Write-HostsFileCore.{0,600}catch \{ throw "sauvegarde du contenu actuel impossible') $true
+# X-11 : raccourci de démarrage déplacé par handle
+Test-Eq 'X-11 : plus de Move-Item par nom'           ($code -notmatch 'Move-Item -LiteralPath \$Entry\.File' -and $code -match '\[_OlivM\.SafeFs\]::Remove\(\$Entry\.File') $true
+
+# ---------- revue 1.20.16, C-07 : zoom général appliqué aux menus (mesuré à 100 % dans la Sandbox avant correction)
+$xsrc = [IO.File]::ReadAllText((Join-Path $root 'src\30-interface-xaml.ps1'), $utf8)
+Test-Eq 'C-07 : menus et sous-menus suivent UiMenuZoom' ([regex]::Matches($xsrc, [regex]::Escape('Margin="0,0,12,12" LayoutTransform="{DynamicResource UiMenuZoom}"')).Count) 2
+Test-Eq 'C-07 : ressource mise à jour par Set-UiZoom' ($code -match '(?s)function Set-UiZoom.{0,200}Set-MenuZoom \$Z') $true
+Test-Eq 'C-07 : fenêtres à zoom propre, menus à 100 %' ($code.Contains('$W.Resources[''UiMenuZoom''] = [Windows.Media.Transform]::Identity')) $true
+Test-Eq 'C-07 : liste de choix des réglages' ($code.Contains('SetResourceReference([Windows.FrameworkElement]::LayoutTransformProperty, ''UiMenuZoom'')')) $true
+
+# ---------- revue 1.20.16, X-22 / X-23 : plus de Remove-Item -Recurse (Windows PowerShell 5.1 suit les jonctions)
+Test-Eq 'X-22 : aucun Remove-Item -Recurse dans les sources' ($code -match 'Remove-Item[^\r\n]*-Recurse') $false
+if (Test-NativeType 'SafeFs' 'X-22 : SafeFs.RemoveTree') {
+    $rt = Join-Path ([IO.Path]::GetTempPath()) ('olivm-rt-' + [guid]::NewGuid().ToString('N')); $tm = "$rt-temoin"
+    [void][IO.Directory]::CreateDirectory("$rt\d\e"); [IO.File]::WriteAllText("$rt\d\e\a.txt", 'x'); [void][IO.Directory]::CreateDirectory($tm); [IO.File]::WriteAllText("$tm\garder.txt", 'x')
+    $null = & cmd.exe /c mklink /J "$rt\d\lien" $tm 2>&1
+    try {
+        [_OlivM.SafeFs]::RemoveTree("$rt\d")
+        Test-Eq 'X-22 : arbre supprimé, cible de la jonction intacte' ((-not (Test-Path "$rt\d")) -and (Test-Path "$tm\garder.txt")) $true
+        [_OlivM.SafeFs]::RemoveTree("$rt\absent")
+        Test-Eq 'X-22 : dossier absent sans erreur' $true $true
+        $e = $null; try { [_OlivM.SafeFs]::RemoveTree('C:\') } catch { $e = $_ }
+        Test-Eq 'X-22 : racine refusée' ([bool]$e) $true
+        $e = $null; try { [_OlivM.SafeFs]::RemoveTree($env:ProgramFiles) } catch { $e = $_ }
+        Test-Eq 'X-22 : Program Files refusé' ([bool]$e -and (Test-Path $env:ProgramFiles)) $true
+    } finally { foreach ($x in $rt, $tm) { try { if (Test-Path $x) { [IO.Directory]::Delete($x, $true) } } catch { $null = $_ } } }
+}
+
+# ---------- revue 1.20.16, X-13 / X-15 : dossiers « introuvables » des variables d'environnement
+Import-SrcFunction 'Test-EnvDirCore'
+$UserProfilePath = $env:USERPROFILE
+Test-Eq 'X-13 : variable inconnue de la machine = jamais introuvable' (Test-EnvDirCore '%OLIVM_INCONNUE_X13%\bin') $true
+Test-Eq 'X-13 : variable de l''utilisateur (OneDrive) non jugée'    (Test-EnvDirCore '%OneDrive%\Outils') $true
+Test-Eq 'X-13 : dossier système absent détecté'                    (Test-EnvDirCore '%SystemRoot%\olivm-absent-x13') $false
+Test-Eq 'X-13 : dossier système présent'                           (Test-EnvDirCore '%SystemRoot%\System32') $true
+Test-Eq 'X-13 : profil remplacé par celui de l''utilisateur'       (Test-EnvDirCore '%USERPROFILE%') $true
+Test-Eq 'X-13 : valeur précédente gardée avant écriture'           (([regex]::Matches($code, 'Save-EnvBackup \$Path \$Var\r?\n')).Count) 3
+
+# ---------- revue 1.20.16, X-16 : redémarrage de l'Explorateur refusé sans relance automatique
+Import-SrcFunction 'Test-ShellAutoRestart'
+foreach ($c in @(@($null, $true), @(1, $true), @(0, $false), @('0', $false), @('x', $true))) {
+    $script:ArsV = $c[0]; function Get-RegValue { $script:ArsV }
+    Test-Eq "X-16 : AutoRestartShell « $($c[0]) »" (Test-ShellAutoRestart) $c[1]
+}
+Remove-Item function:Get-RegValue -ErrorAction SilentlyContinue
+Test-Eq 'X-16 : contrôle sur les deux boutons' (([regex]::Matches($code, 'if \(-not \(Test-ShellAutoRestart\)\) \{ Show-Info')).Count) 2
+
+# ---------- revue 1.20.16, P-21 : « ... » du nettoyage, animation sans fin sur une ligne masquée (fenêtre réduite : fil
+# d'interface occupé en permanence)
+Add-Type -AssemblyName PresentationFramework
+Import-SrcFunction 'Set-CleanSizePending', 'Stop-CleanSizePending', 'Remove-AbsentCleanItem'
+function Test-Anim { $true }
+function Update-GroupState { param($G) $null = $G }
+$ptb = [Windows.Controls.TextBlock]::new(); Set-CleanSizePending $ptb
+Test-Eq 'P-21 : « ... » animé pendant le calcul' $ptb.HasAnimatedProperties $true
+$CleanUI = @{ abs = @{ Size = $ptb; Check = [Windows.Controls.CheckBox]::new(); Row = [Windows.Controls.Border]::new(); Group = 'g' } }
+$GroupUI = @{ g = @{ Items = [Collections.ArrayList]@('abs', 'autre') } }
+$Sync = @{ CleanAbsent = @{ abs = 1 } }
+Remove-AbsentCleanItem
+Test-Eq 'P-21 : élément absent, animation arrêtée' ('{0}|{1}|{2}' -f $ptb.HasAnimatedProperties, $ptb.Opacity, $CleanUI.ContainsKey('abs')) 'False|1|False'
+Test-Eq 'P-21 : plus d''animation sans fin'      ($code -notmatch 'RepeatBehavior\]::Forever') $true
+Remove-Item function:Test-Anim, function:Update-GroupState -ErrorAction SilentlyContinue
+
+# P-21 (suite) : barre indéterminée masquée, animation du modèle Windows arrêtée (vraie fenêtre hors écran)
+Import-SrcFunction 'Update-IdleBar', 'Register-IdleBar'
+$IdleBarProp = [ComponentModel.DependencyPropertyDescriptor]::FromProperty([Windows.Controls.ProgressBar]::IsIndeterminateProperty, [Windows.Controls.ProgressBar])
+function Get-BarAnimated($B) {
+    $st = [Collections.Generic.Stack[object]]::new(); $st.Push($B); $a = $false
+    while ($st.Count) { $o = $st.Pop(); if ($o -ne $B -and $o -is [Windows.UIElement] -and $o.HasAnimatedProperties) { $a = $true }; for ($i = 0; $i -lt [Windows.Media.VisualTreeHelper]::GetChildrenCount($o); $i++) { $st.Push([Windows.Media.VisualTreeHelper]::GetChild($o, $i)) } }
+    $a
+}
+function Invoke-UiPump { $f = [Windows.Threading.DispatcherFrame]::new(); [void][Windows.Threading.Dispatcher]::CurrentDispatcher.BeginInvoke([Action]{ $f.Continue = $false }, [Windows.Threading.DispatcherPriority]::Background); [Windows.Threading.Dispatcher]::PushFrame($f) }
+$bw = [Windows.Window]::new(); $bw.Left = -10000; $bw.Top = -10000; $bw.Width = 200; $bw.Height = 60; $bw.ShowInTaskbar = $false; $bw.ShowActivated = $false
+$bars = @(1, 2 | ForEach-Object { $p = [Windows.Controls.ProgressBar]::new(); $p.Height = 4; $p.IsIndeterminate = $true; $p })
+Register-IdleBar $bars[0]
+$bsp = [Windows.Controls.StackPanel]::new(); foreach ($p in $bars) { [void]$bsp.Children.Add($p) }; $bw.Content = $bsp
+try {
+    $bw.Show(); Invoke-UiPump
+    Test-Eq 'P-21 : barre indéterminée affichée, animée' ('{0}|{1}' -f (Get-BarAnimated $bars[0]), (Get-BarAnimated $bars[1])) 'True|True'
+    foreach ($p in $bars) { $p.Visibility = 'Collapsed' }; Invoke-UiPump
+    Test-Eq 'P-21 : barre masquée, animation arrêtée (témoin sans correction : animée)' ('{0}|{1}' -f (Get-BarAnimated $bars[0]), (Get-BarAnimated $bars[1])) 'False|True'
+    $bars[0].IsIndeterminate = $false; $bars[0].IsIndeterminate = $true; Invoke-UiPump
+    Test-Eq 'P-21 : repassée en indéterminé masquée, toujours arrêtée' (Get-BarAnimated $bars[0]) $false
+    $bars[0].Visibility = 'Visible'; Invoke-UiPump
+    Test-Eq 'P-21 : réaffichée, animée de nouveau' (Get-BarAnimated $bars[0]) $true
+} finally { $bw.Close() }
+Test-Eq 'P-21 : toutes les barres de progression enregistrées' (([regex]::Matches($code, 'ProgressBar\]::new\(\)')).Count -le ([regex]::Matches($code, 'ProgressBar\]::new\(\);? ?Register-IdleBar')).Count) $true
+
+# ---------- revue 1.20.16, P-01 : fusion d'une liste relue (Services, Tâches) sans Add-Member par propriété
+Import-SrcFunction 'Merge-ListData'
+$mo = '{"Name":"a","State":"Stopped"}' | ConvertFrom-Json
+$ml = @{ Data = @($mo); Rows = @{ a = @{ Row = [pscustomobject]@{ DataContext = $mo } } } }
+$script:mLook = @(); $script:mRebuild = 0
+Merge-ListData $ml 'Name' @([pscustomobject]@{ Name = 'a'; State = 'Running'; Co = 'Éditeur' }) { $script:mRebuild++ } { param($k) $script:mLook += $k }
+Test-Eq 'P-01 : propriété existante mise à jour'   $mo.State 'Running'
+Test-Eq 'P-01 : propriété nouvelle ajoutée'        $mo.Co 'Éditeur'
+Test-Eq 'P-01 : ligne rafraîchie, pas reconstruite' ('{0}|{1}' -f ($script:mLook -join ','), $script:mRebuild) 'a|0'
+Merge-ListData $ml 'Name' @([pscustomobject]@{ Name = 'b'; State = 'Running' }) { $script:mRebuild++ } { param($k) $null = $k }
+Test-Eq 'P-01 : autre composition, liste reconstruite' ('{0}|{1}' -f $script:mRebuild, $ml.Data[0].Name) '1|b'
+
+# ---------- revue 1.20.16, modèle de carte mère : même filtre des valeurs par défaut (Informations et constructeur)
+$smbI = [regex]::Match($code, "\`$SmbJunk = '([^']+)'").Groups[1].Value
+$smbO = [regex]::Match([IO.File]::ReadAllText((Join-Path $root 'src\52-constructeur.ps1'), $utf8), "\`$junk = '([^']+)'").Groups[1].Value
+Test-Eq 'Carte mère : filtre identique dans Informations et constructeur' ($smbI -and $smbI -eq $smbO) $true
+Test-Eq 'Carte mère : modèle de la carte filtré côté constructeur' ($code -match '\$bbMod -and \$bbMod -notmatch \$junk') $true
+foreach ($c in @(@('Default string', $true), @('To be filled by O.E.M.', $true), @('PRIME B550-PLUS', $false), @('', $true))) {
+    Test-Eq "Carte mère : « $($c[0]) » écarté" ($c[0] -match $smbI) $c[1]
+}
+
+# ---------- revue 1.20.16, P-05 : sélection des recommandations, compteurs recalculés une fois
+$script:nApply = 0
+function Update-ApplyButton { $script:nApply++ }
+function Set-Badge { }
+Import-SrcFunction 'Set-Staged'
+$StageBatch = $true; foreach ($i in 1..20) { Set-Staged @{ Current = 0; Staged = $null } 1 }; $StageBatch = $false
+Test-Eq 'P-05 : aucun recomptage pendant la sélection groupée' $script:nApply 0
+Set-Staged @{ Current = 0; Staged = $null } 1
+Test-Eq 'P-05 : recomptage pour un clic seul'            $script:nApply 1
+Test-Eq 'P-05 : recomptage final dans Select-RecLevel'   ($code -match 'finally \{ \$script:StageBatch = \$false; Update-ApplyButton \}') $true
+Remove-Item function:Update-ApplyButton, function:Set-Badge -ErrorAction SilentlyContinue
+
+# ---------- revue 1.20.16, P-08 : empreinte SHA-256 sans Get-FileHash au démarrage
+Import-SrcFunction 'Get-FileSha256'
+$hf = [IO.Path]::GetTempFileName(); [IO.File]::WriteAllBytes($hf, [byte[]](1..200))
+Test-Eq 'P-08 : même empreinte que Get-FileHash' (Get-FileSha256 $hf) ((Get-FileHash -LiteralPath $hf -Algorithm SHA256).Hash)
+Remove-Item -LiteralPath $hf -Force
+Test-Eq 'P-08 : plus de Get-FileHash dans Sync-StableExe' ([regex]::Match($code, '(?s)function Sync-StableExe \{.*?\n\}').Value -match 'Get-FileSha256 \$StableExe' -and [regex]::Match($code, '(?s)function Sync-StableExe \{.*?\n\}').Value -notmatch 'Get-FileHash') $true
+
+# ---------- revue 1.20.16, H-09 : applications préinstallées de l'utilisateur ciblé (autre compte administrateur)
+Import-SrcFunction 'Get-SoftUserAppxRow'
+$catH = @{ 'Clipchamp.Clipchamp' = 'Clipchamp'; 'Microsoft.BingNews' = 'Actualités'; 'Microsoft.GetHelp' = 'Obtenir de l''aide' }
+$pkH = @(
+    [pscustomobject]@{ Name = 'Clipchamp.Clipchamp'; PackageFullName = 'Clipchamp.Clipchamp_3.0.1_neutral__yxz26nhyzhsrt'; PackageFamilyName = 'Clipchamp.Clipchamp_yxz26nhyzhsrt'; Version = '3.0.1'; NonRemovable = $false; SignatureKind = 'Store' }
+    [pscustomobject]@{ Name = 'Microsoft.BingNews'; PackageFullName = 'Microsoft.BingNews_4.1_x64__8wekyb3d8bbwe'; PackageFamilyName = 'Microsoft.BingNews_8wekyb3d8bbwe'; Version = '4.1'; NonRemovable = $false; SignatureKind = 'Store' }
+    [pscustomobject]@{ Name = 'Microsoft.GetHelp'; PackageFullName = 'Microsoft.GetHelp_10_x64__8wekyb3d8bbwe'; PackageFamilyName = 'Microsoft.GetHelp_8wekyb3d8bbwe'; Version = '10'; NonRemovable = $true; SignatureKind = 'Store' }
+    [pscustomobject]@{ Name = 'Microsoft.WindowsCalculator'; PackageFullName = 'Microsoft.WindowsCalculator_11_x64__8wekyb3d8bbwe'; PackageFamilyName = 'Microsoft.WindowsCalculator_8wekyb3d8bbwe'; Version = '11'; NonRemovable = $false; SignatureKind = 'Store' })
+$appsH = @(@{ Id = 'MSIX\Microsoft.BingNews_4.1_x64__8wekyb3d8bbwe'; LocalId = 'MSIX\Microsoft.BingNews_4.1_x64__8wekyb3d8bbwe'; Pfn = 'Microsoft.BingNews_8wekyb3d8bbwe' })
+$rowH = @(Get-SoftUserAppxRow $pkH $appsH $catH)
+Test-Eq 'H-09 : seule l''application manquante ajoutée' (($rowH | ForEach-Object { $_.Pfn }) -join ',') 'Clipchamp.Clipchamp_yxz26nhyzhsrt'
+Test-Eq 'H-09 : libellé du catalogue, source Store'    ('{0}|{1}|{2}' -f $rowH[0].Name, $rowH[0].Src, $rowH[0].ForUser) 'Clipchamp|store|True'
+Test-Eq 'H-09 : aucune liste = aucune ligne'           (@(Get-SoftUserAppxRow @() $appsH $catH).Count) 0
+Test-Eq 'H-09 : tout déjà listé = aucune ligne'        (@(Get-SoftUserAppxRow $pkH @(@{ Pfn = 'Clipchamp.Clipchamp_yxz26nhyzhsrt' }, $appsH[0]) $catH).Count) 0
+Test-Eq 'H-09 : complété seulement pour un autre compte' ($code -match '\$Sync\.WgUser = @\{ Sid = \$UserSid; Name = \$UserName; Other = \(\$HkuSidOk -and \$UserSid -and \$UserSid -ne \$me\)') $true
+Test-Eq 'H-08 : paquet absent signalé dans le bilan'  ($code -match "if \(-not \`$found\) \{ Write-TaskLog '  non retiré : aucun paquet de ce nom installé[^']*' 'WARN' \}") $true
+
+# ---------- revue 1.20.16, I-02 : contrôle profond du dossier de l'application et empreinte du script du lanceur
+if (Test-NativeType 'AppDir' 'I-02 : AppDir.Check') {
+    $it = Join-Path ([IO.Path]::GetTempPath()) ('olivm-i02-' + [guid]::NewGuid().ToString('N')); [void][IO.Directory]::CreateDirectory("$it\a\b"); [IO.File]::WriteAllText("$it\a\b\f.txt", 'x')
+    try {
+        # dossier du compte de test (propriétaire = l'utilisateur, pas Administrateurs) : écart signalé avec son chemin
+        $w = [_OlivM.AppDir]::Check($it, 100)
+        Test-Eq 'I-02 : arborescence non conforme signalée' ([bool]$w) $true
+        Test-Eq 'I-02 : motif lisible'                     ($w -match 'propriétaire|héritage|écriture permise') $true
+        Test-Eq 'I-02 : plafond d''éléments'                ([_OlivM.AppDir]::Check($it, 1) -match 'propriétaire|plus de 1') $true
+        Test-Eq 'I-02 : dossier absent signalé'            ([bool]([_OlivM.AppDir]::Check("$it\absent", 100))) $true
+    } finally { try { [IO.Directory]::Delete($it, $true) } catch { $null = $_ } }
+}
+$esrc = [IO.File]::ReadAllText((Join-Path $root 'src\00-entree.ps1'), $utf8)
+Test-Eq 'I-02 : contrôle profond avant « ok »'         ($esrc -match '(?s)Get-DirAclState \$Path \} catch \{ \$false \}\)\) \{\s+\$why = Test-AppDirTree \$Path\s+if \(-not \$why\) \{ return ''ok'' \}') $true
+Test-Eq 'I-02 : recontrôle après mise en conformité'   ($esrc -match '\$after = Test-AppDirTree \$Path\s+if \(\$after\) \{ \$script:AppDirIssue = \$after; return ''unsafe'' \}') $true
+$lsrcI = [IO.File]::ReadAllText((Join-Path $root 'launcher\Lanceur.cs'), $utf8)
+Test-Eq 'I-02 : lanceur, contrôle profond'             ($lsrcI -match 'if \(IsSafe\(root\) && DeepOk\(root\)\) return true;' -and $lsrcI -match 'return IsSafe\(root\) && !IsLink\(root\) && DeepOk\(root\);') $true
+# commande réelle du lanceur exécutée : script conforme lancé, script remplacé refusé (code 3, rien d'exécuté)
+$cmdI = [regex]::Match($lsrcI, 'psi\.Arguments = "-NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -Command \\"(.+?)\\"";').Groups[1].Value
+if (Test-Prereq ([bool]$cmdI) 'I-02 : commande du lanceur introuvable') {
+    $sf = Join-Path ([IO.Path]::GetTempPath()) ('olivm-i02-' + [guid]::NewGuid().ToString('N') + '.ps1')
+    $body = [Text.Encoding]::UTF8.GetBytes("'lance'`n")
+    [IO.File]::WriteAllBytes($sf, $body)
+    $sha = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($body)) -replace '-', ''
+    $oldEnv = @($env:_OLIVM_SELF, $env:_OLIVM_SCRIPT_SHA256)
+    try {
+        $env:_OLIVM_SELF = $sf; $env:_OLIVM_SCRIPT_SHA256 = $sha
+        $o1 = & "$env:windir\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -Command $cmdI; $c1 = $LASTEXITCODE
+        Test-Eq 'I-02 : script conforme exécuté'            ("$c1|$(@($o1) -join '')") '0|lance'
+        [IO.File]::WriteAllBytes($sf, [Text.Encoding]::UTF8.GetBytes("'remplace'`n"))
+        $o2 = & "$env:windir\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -Command $cmdI; $c2 = $LASTEXITCODE
+        Test-Eq 'I-02 : script remplacé jamais exécuté'     ("$c2|$(@($o2) -join '')") '3|'
+    } finally { $env:_OLIVM_SELF = $oldEnv[0]; $env:_OLIVM_SCRIPT_SHA256 = $oldEnv[1]; Remove-Item -LiteralPath $sf -Force -ErrorAction SilentlyContinue }
 }
 
 $total =$script:Pass + $script:Fail.Count

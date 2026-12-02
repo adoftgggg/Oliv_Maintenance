@@ -52,6 +52,7 @@ function Get-LightHex([string]$Hex, [double]$Amt) {
     '#{0:X2}{1:X2}{2:X2}' -f [int]($r + (255 - $r) * $Amt), [int]($g + (255 - $g) * $Amt), [int]($b + (255 - $b) * $Amt)
 }
 function Show-SpaceAnalyzer {
+    Write-PerfMark 'win' 'Space'; Write-PerfIdle 'win-idle' 'Space'
     if ($TreeUI.Win -and $TreeUI.Win.IsVisible) { $TreeUI.Win.Activate(); return }
     if (-not ('_OlivM.DirScan' -as [type])) { Write-UiLog "Analyseur d'espace indisponible : code natif non chargé." 'ERROR'; return }
     [xml]$x = @'
@@ -126,6 +127,7 @@ function Show-SpaceAnalyzer {
     foreach ($n in 'Drives', 'Pick', 'Stop', 'Go', 'Up', 'Open', 'PathText', 'Map', 'MapHint', 'Legend', 'List', 'ListHint', 'Prog', 'Status') {
         $TreeUI[$n] = $w.FindName($n)
     }
+    Register-IdleBar $TreeUI.Prog
     $TreeUI.MapHintIdle = $TreeUI.MapHint.Text
     $TreeUI.Target = "$env:SystemDrive\"
     $TreeUI.DriveBtns = [Collections.ArrayList]::new(); $TreeUI.DriveSig = $null
@@ -362,8 +364,31 @@ function Show-TreeMenu($Src) {
     & $add 'Supprimer définitivement' { param($s, $e) Start-TreeDelete $s.Tag $false } $ok
     $m.IsOpen = $true
 }
+$TreeDelScript = @'
+$d = $Sync.TreeDel; $rc = 0
+$par = [IO.Path]::GetDirectoryName("$($d.Path)".TrimEnd('\'))
+if (-not $d.Recycle -and $par -and $par.TrimEnd('\').Length -ge 3) {
+    try { $c = [_OlivM.SafeFs]::Remove($d.Path, $par, $false); if ($c[1] -or $c[2]) { $rc = 32 } } catch { $rc = 5 }
+} else { $rc = [_OlivM.DirScan]::Delete($d.Path, [bool]$d.Recycle) }
+$Sync.TreeDelResult = @{ Code = $rc; Exists = (Test-Path -LiteralPath $d.Path) }
+'@
+# Contrôle juste avant la suppression (revue 1.20.16, X-01) : élément « N autres éléments » (son chemin est celui du dossier
+# parent), emplacement protégé (Test-TreeProtected et limite commune SafeFs.Protected : profils et leurs dossiers connus,
+# OneDrive, dossier de l'application, Windows d'un autre lecteur...), chemin réel différent du chemin analysé (dossier parent
+# remplacé par une jonction depuis l'analyse ; l'outil tourne en administrateur). Renvoie le motif, $null si permis.
+function Get-TreeDeleteRefusal($Item) {
+    if (-not $Item -or $Item.Other -or -not "$($Item.Path)") { return 'élément regroupé ou sans chemin' }
+    if (Test-TreeProtected $Item.Path) { return 'emplacement protégé' }
+    $why = [_OlivM.SafeFs]::Protected("$($Item.Path)"); if ($why) { return $why }
+    $real = $(try { [_OlivM.SafeFs]::Real("$($Item.Path)") } catch { $null })
+    if (-not $real) { return 'élément introuvable (déjà supprimé ou déplacé depuis l''analyse)' }
+    if ($real -ine [_OlivM.SafeFs]::Norm("$($Item.Path)")) { return "le chemin mène désormais ailleurs ($real) : un dossier a été remplacé par un lien depuis l'analyse" }
+    $null
+}
 function Start-TreeDelete($Item, [bool]$Recycle) {
-    if ($TreeUI.Job -or $TreeUI.DelJob -or (Test-TreeProtected $Item.Path)) { return }
+    if ($TreeUI.Job -or $TreeUI.DelJob) { return }
+    $why = Get-TreeDeleteRefusal $Item
+    if ($why) { Write-UiLog ('Suppression refusée : {0} ({1}).' -f "$($Item.Path)", $why) 'WARN'; Show-Info "Suppression refusée.`n`n$($Item.Path)`n$why"; return }
     if ($BgJobs.ContainsKey('TreeDel')) { Show-Info 'Une suppression lancée avant la fermeture de l''analyseur est encore en cours : attendre sa fin (Journal).'; return }
     $what = $(if ($Item.IsDir) { 'le dossier' } else { 'le fichier' })
     $how = $(if ($Recycle) { "Mettre $what à la corbeille ?" } else { "Supprimer définitivement $what ?" })
@@ -377,7 +402,9 @@ function Start-TreeDelete($Item, [bool]$Recycle) {
     if (-not (Confirm-Action ("$how`n`n$det`n`n$note"))) { return }
     $Sync.TreeDel = @{ Path = $Item.Path; Recycle = $Recycle }; $Sync.TreeDelResult = $null
     $TreeUI.DelItem = $Item
-    $TreeUI.DelJob = New-PsJob '$d = $Sync.TreeDel; $rc = [_OlivM.DirScan]::Delete($d.Path, [bool]$d.Recycle); $Sync.TreeDelResult = @{ Code = $rc; Exists = (Test-Path -LiteralPath $d.Path) }'
+    # suppression définitive : par handle sous le dossier parent vérifié (SafeFs : jonction posée après le contrôle = refus,
+    # code 5) ; corbeille : opération de l'Explorateur (seule à savoir y placer l'élément), juste après le contrôle
+    $TreeUI.DelJob = New-PsJob $TreeDelScript
     $TreeUI.Status.Text = "Suppression en cours : $($Item.Path)"; $TreeUI.Prog.Visibility = 'Visible'
     # pendant la suppression : ni analyse, ni changement d'emplacement (rétablis par Complete-TreeDelete)
     $TreeUI.Go.Visibility = 'Collapsed'; $TreeUI.Pick.IsEnabled = $false

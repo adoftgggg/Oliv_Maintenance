@@ -38,7 +38,15 @@ function Test-EnvDirCore([string]$P) {
             $x = [regex]::Replace($x, [regex]::Escape($m[0]), $m[1].Replace('$', '$$'), 'IgnoreCase')
         }
     }
-    $x = [Environment]::ExpandEnvironmentVariables($x)
+    # revue 1.20.16, X-13 / X-15 : autre %VARIABLE% (OneDrive, JAVA_HOME, variable de l'utilisateur ciblé...) développée
+    # seulement si elle est définie pour la machine ; sinon non vérifiable (environnement du compte administrateur) :
+    # dossier considéré présent, jamais proposé au retrait
+    foreach ($m in @([regex]::Matches($x, '%([^%]+)%'))) {
+        $n = $m.Groups[1].Value
+        $v = $(if ($n -in 'SystemRoot', 'windir', 'SystemDrive', 'ProgramFiles', 'ProgramFiles(x86)', 'ProgramW6432', 'ProgramData', 'ALLUSERSPROFILE', 'PUBLIC', 'CommonProgramFiles', 'CommonProgramFiles(x86)', 'CommonProgramW6432') { [Environment]::GetEnvironmentVariable($n) } else { [Environment]::GetEnvironmentVariable($n, 'Machine') })
+        if (-not $v) { return $true }
+        $x = $x.Replace($m.Value, $v)
+    }
     if ($x -notmatch '^[A-Za-z]:\\') { return $true }
     if (-not [IO.Directory]::Exists($x.Substring(0, 3))) { return $true }
     Test-Path -LiteralPath $x
@@ -110,6 +118,7 @@ $EnvXaml = @'
 </Window>
 '@
 function Show-EnvWindow {
+    Write-PerfMark 'win' 'Env'; Write-PerfIdle 'win-idle' 'Env'
     if ($EnvUI.Win) { if ($EnvUI.Win.WindowState -eq 'Minimized') { $EnvUI.Win.WindowState = 'Normal' }; [void]$EnvUI.Win.Activate(); return }
     $EnvDirCache.Clear()
     $w = [Windows.Markup.XamlReader]::Parse($EnvXaml)
@@ -237,6 +246,7 @@ function Edit-EnvVar([string]$Path, $Var) {
     else { $lines += "- avant : $($Var.Value)"; $lines += "+ après : $value" }
     if ((Show-Dialog "Enregistrer $name ($where) ?`n`nModifications :" 'Question' @(@{ T = 'Annuler'; V = $false; C = $true }, @{ T = 'Enregistrer'; V = $true; S = 'PrimaryBtn' }) $lines) -ne $true) { return }
     if (-not (Confirm-EnvFresh $Path $Var $name)) { return }
+    Save-EnvBackup $Path $Var
     try {
         $k = Open-RegKey $Path $true $true
         try {
@@ -248,6 +258,11 @@ function Edit-EnvVar([string]$Path, $Var) {
     } catch { Show-Info "Enregistrement impossible.`n`n$($_.Exception.Message)" 'Error' }
     Update-EnvView
 }
+# valeur précédente gardée avant toute écriture ou suppression (revue 1.20.16, X-13 : aucune copie avant) : journal fichier
+# du jour, pour la remettre à la main au besoin
+function Save-EnvBackup([string]$Path, $Var) {
+    if ($Var) { Write-FileLog ('Variable d''environnement {0} ({1}), valeur avant modification : {2}' -f $Var.Name, $Path, $Var.Value) 'APP' }
+}
 function Remove-EnvMissingDir([string]$Path, $Var) {
     $all = @($Var.Value -split ';' | Where-Object { $_ }); $miss = @($all | Where-Object { -not (Test-EnvDir $_) })
     if (-not $miss.Count) { return }
@@ -256,6 +271,7 @@ function Remove-EnvMissingDir([string]$Path, $Var) {
     if ((Show-Dialog "Retirer de $($Var.Name) ($where) les dossiers qui n'existent plus ?`n`nCes dossiers ont été supprimés (souvent par la désinstallation d'un logiciel) mais sont restés dans la variable :" 'Question' @(@{ T = 'Annuler'; V = $false; C = $true }, @{ T = 'Retirer'; V = $true; S = 'PrimaryBtn' }) $lines) -ne $true) { return }
     $value = (@($all | Where-Object { $_ -notin $miss }) -join ';')
     if (-not (Confirm-EnvFresh $Path $Var $Var.Name)) { return }
+    Save-EnvBackup $Path $Var
     try {
         $k = Open-RegKey $Path $true; try { $k.SetValue($Var.Name, $value, $(if ($Var.Kind -eq 'ExpandString' -or $value -match '%[^%]+%') { [Microsoft.Win32.RegistryValueKind]::ExpandString } else { [Microsoft.Win32.RegistryValueKind]::String })) } finally { $k.Close() }
         [void][_OlivM.Shell]::NotifySettingChange('Environment')
@@ -268,6 +284,7 @@ function Remove-EnvVar([string]$Path, $Var) {
     $where = $(if ($Path -eq $EnvSys) { 'système, tous les comptes' } else { "utilisateur $UserName" })
     if (-not (Confirm-Action "Supprimer la variable $($Var.Name) ($where) ?`n`nValeur : $($Var.Value)")) { return }
     if (-not (Confirm-EnvFresh $Path $Var $Var.Name)) { return }
+    Save-EnvBackup $Path $Var
     try {
         $k = Open-RegKey $Path $true; try { $k.DeleteValue($Var.Name, $false) } finally { $k.Close() }
         [void][_OlivM.Shell]::NotifySettingChange('Environment')

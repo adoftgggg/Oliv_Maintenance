@@ -102,6 +102,8 @@ function Show-ChoiceMenu($Btn) {
     $pop.PlacementTarget = $Btn; $pop.Placement = 'Bottom'; $pop.VerticalOffset = 4
     $bd = [Windows.Controls.Border]::new()
     $bd.CornerRadius = [Windows.CornerRadius]::new(8)
+    # zoom général (revue 1.20.16, C-07) : fenêtre flottante hors de la transformation de la fenêtre
+    $bd.SetResourceReference([Windows.FrameworkElement]::LayoutTransformProperty, 'UiMenuZoom')
     $bd.BorderThickness = New-Thickness 1 1 1 1
     $bd.Padding = New-Thickness 4 4 4 4
     $bd.Margin = New-Thickness 0 0 12 12
@@ -193,6 +195,7 @@ function Complete-TweakChange($R, $Want, $Now) {
     try { Update-TweakReference @("$($tw.Id)") } catch { Write-Ignored 'Réglages de référence' $_ }
 }
 function Invoke-TweakChange($R, $Want) {
+    Write-PerfMark 'tweak' "$($R.Tweak.Id)"; Write-PerfIdle 'tweak-idle' "$($R.Tweak.Id)"
     $tw = $R.Tweak
     # serveurs DNS : appliqués en arrière-plan, état « en cours » sur la ligne et bandeau d'activité, fin dans $BgJobDone['Dns']
     if ($tw.Id -eq 'DnsProvider') {
@@ -240,8 +243,11 @@ function Set-Staged($R, $Want) {
         $R.Staged = $Want
         Set-Badge $R 'staged'
     }
-    Update-ApplyButton
+    # sélection groupée (recommandations) : compteurs recalculés une seule fois à la fin (revue 1.20.16, P-05 : avant, un
+    # recomptage de toutes les lignes par réglage sélectionné)
+    if (-not $script:StageBatch) { Update-ApplyButton }
 }
+$StageBatch = $false
 function Get-StagedRow { @(@($TweakRows) + @($StartupRows) | Where-Object { $null -ne $_.Staged }) }
 # Pied de page affiché seulement s'il sert : sélection à appliquer (onglets de réglages et Maintenance), tâche en cours,
 # ou résultat de la dernière tâche (fermable). Appliquer : sélection présente hors traitement ; Interrompre : pendant un traitement.
@@ -615,7 +621,14 @@ function Remove-StartupEntry($Entry) {
     if ($ak) { try { $av = $ak.GetValue($Entry.ValueName, $null); if ($null -ne $av) { $appr = @('', "[$(Get-RegExportPath $Entry.Approved)]", (ConvertTo-RegExportLine $Entry.ValueName "$($ak.GetValueKind($Entry.ValueName))" $av)) } } finally { $ak.Close() } }
     if ($Entry.File) {
         $dest = Join-Path $bak ('{0}_{1}' -f $stamp, (Split-Path $Entry.File -Leaf))
-        Move-Item -LiteralPath $Entry.File -Destination $dest -Force -ErrorAction Stop
+        # copie dans le dossier protégé puis suppression par handle sous le dossier Démarrage vérifié (revue 1.20.16, X-11).
+        # Avant : Move-Item par nom, en administrateur, dans un dossier du profil modifiable sans élévation (dossier remplacé
+        # par une jonction entre l'affichage et le clic = fichier d'un autre dossier déplacé)
+        try {
+            [_OlivM.SafeFs]::CopyFile($Entry.File, $dest, $bak)
+            $rm = [_OlivM.SafeFs]::Remove($Entry.File, (Split-Path -Parent $Entry.File), $false)
+        } catch [Management.Automation.MethodInvocationException] { throw $_.Exception.InnerException }
+        if (-not $rm[0]) { Remove-Item -LiteralPath $dest -Force -ErrorAction SilentlyContinue; throw 'raccourci non supprimé (ouvert, lien ou dossier remplacé)' }
         $saved = $dest
         if ($appr.Count) { Set-Content -LiteralPath "$dest.etat.reg" -Encoding Unicode -Value (@('Windows Registry Editor Version 5.00') + $appr + @('')) }
     } else {
@@ -884,6 +897,7 @@ function Start-RdpFirewall([bool]$On) {
 # conseillée de $TweakRecValue, sur les onglets Système, Personnalisation et Sécurité (pages construites). Rien n'est
 # écrit : les lignes passent en « à appliquer » et la confirmation habituelle d'« Appliquer la sélection » liste tout
 function Show-RecMenu($Btn) {
+    Write-PerfMark 'win' 'RecMenu'; Write-PerfIdle 'win-idle' 'RecMenu'
     if (-not $Lazy.Done) { New-DeferredPage }
     # au-dessus du bouton : marge transparente de 12 px sous le cadre (place de l'ombre, modèle des menus) compensée, menu
     # à 4 px du bouton (avant : il flottait 12 px au-dessus)
@@ -921,9 +935,11 @@ function Get-RecTarget([string[]]$Levels, [switch]$All) {
     }
 }
 function Select-RecLevel([string[]]$Levels) {
+    Write-PerfMark 'rec' ($Levels -join ','); Write-PerfIdle 'rec-idle' ($Levels -join ',')
     $t = @(Get-RecTarget $Levels)
     if (-not $t.Count) { Show-Toast 'Rien à changer : ces réglages sont déjà comme conseillé'; return }
-    foreach ($x in $t) { Set-RowDisplay $x.Row $x.V; Set-Staged $x.Row $x.V }
+    $script:StageBatch = $true
+    try { foreach ($x in $t) { Set-RowDisplay $x.Row $x.V; Set-Staged $x.Row $x.V } } finally { $script:StageBatch = $false; Update-ApplyButton }
     $lbl = $(if ($Levels -contains 'R') { 'tout' } elseif ($Levels -contains 'O') { 'vertes et orange' } else { 'vertes' })
     Write-UiLog ('Recommandations ({0}) : {1} {2} en attente, à valider par « Appliquer la sélection ».' -f $lbl, $t.Count, (Get-Plural $t.Count 'réglage' 'réglages')) 'APP'
     Show-Toast ('{0} {1} : valider par « Appliquer la sélection »' -f $t.Count, (Get-Plural $t.Count 'réglage sélectionné' 'réglages sélectionnés'))

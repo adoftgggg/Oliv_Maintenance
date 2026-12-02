@@ -191,12 +191,32 @@ function Exit-App([int]$Code = 0) {
     # BIOS interrompu peut rendre le PC inutilisable) ; seules les tâches de fond de l'application sont arrêtées
     if ($Sync.OemInstalling) { [Environment]::Exit($Code) }
     try {
-        foreach ($c in @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$PID" -ErrorAction Stop)) {
-            if ([int]$c.ProcessId -in $keep) { continue }
-            & "$env:windir\System32\taskkill.exe" /PID $c.ProcessId /T /F 2>&1 | Out-Null
+        $all = @(Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, Name -ErrorAction Stop | ForEach-Object { @{ Id = [int]$_.ProcessId; Parent = [int]$_.ParentProcessId; Name = "$($_.Name)" } })
+        foreach ($k in @(Get-ExitKillList $PID $all $keep)) {
+            if ($k.Spared) { Write-FileLog ('Fermeture : {0} (PID {1}) laissé en cours ({2}).' -f $k.Name, $k.Id, $k.Spared) 'APP'; continue }
+            & "$env:windir\System32\taskkill.exe" /PID $k.Id /T /F 2>&1 | Out-Null
         }
     } catch {}
     [Environment]::Exit($Code)
+}
+# Processus enfants à arrêter à la fermeture (revue 1.20.16, X-04) : enfants directs de $Root hors $Keep ; un enfant dont
+# l'arbre contient un installeur ou un outil de disque est laissé en cours (Spared = motif) : arrêté de force, msiexec
+# (« Modifier » d'un logiciel), l'installeur d'Office (langues), diskpart (clé USB) ou DISM laissaient un logiciel à moitié
+# modifié ou une clé inutilisable. $All : @{ Id ; Parent ; Name } de tous les processus.
+function Get-ExitKillList([int]$Root, $All, [int[]]$Keep) {
+    $spare = 'msiexec.exe', 'diskpart.exe', 'setup.exe', 'setupact.exe', 'OfficeClickToRun.exe', 'OfficeC2RClient.exe', 'dism.exe', 'DismHost.exe', 'wusa.exe', 'sfc.exe', 'bcdboot.exe', 'bootsect.exe', 'format.com', 'chkdsk.exe', 'TrustedInstaller.exe', 'TiWorker.exe'
+    $kids = @{}; foreach ($p in $All) { if (-not $kids.ContainsKey($p.Parent)) { $kids[$p.Parent] = [Collections.Generic.List[object]]::new() }; $kids[$p.Parent].Add($p) }
+    foreach ($c in @(if ($kids.ContainsKey($Root)) { $kids[$Root] })) {
+        if ($c.Id -in $Keep -or $c.Id -eq $Root) { continue }
+        # arbre de l'enfant (profondeur limitée, PID réutilisé : boucle évitée)
+        $hit = $null; $seen = @{ $c.Id = 1 }; $todo = [Collections.Generic.Queue[object]]::new(); $todo.Enqueue($c)
+        while ($todo.Count -and -not $hit -and $seen.Count -lt 500) {
+            $x = $todo.Dequeue()
+            if ($spare -contains $x.Name) { $hit = "$($x.Name) en cours" }
+            if ($kids.ContainsKey($x.Id)) { foreach ($y in $kids[$x.Id]) { if (-not $seen.ContainsKey($y.Id)) { $seen[$y.Id] = 1; $todo.Enqueue($y) } } }
+        }
+        @{ Id = $c.Id; Name = $c.Name; Spared = $hit }
+    }
 }
 # Nom du réseau Wi-Fi : tâche dédiée, lancée à l'ouverture puis à chaque changement de réseau détecté par l'Accueil
 $SsidScript = @'

@@ -111,6 +111,51 @@ public static class AppDir {
             CloseHandle(tok);
         }
     }
+    // Contrôle profond (revue 1.20.16, I-02) : un compte standard qui avait préparé le dossier avant la mise en conformité
+    // peut garder un handle ouvert avec WRITE_DAC sur un sous-dossier ou un fichier (droits vérifiés à l'ouverture
+    // seulement) et réécrire ses droits APRÈS Fix ; seul le droit de la racine était contrôlé ensuite. Ici, chaque élément
+    // (par handle, lien jamais suivi) : ni lien, ni fichier à plusieurs noms, propriétaire Administrateurs ou SYSTEM, aucun
+    // autre compte autorisé en écriture. Renvoie null si tout est conforme, sinon le premier écart (chemin et motif).
+    // Plafond : Max éléments contrôlés (au-delà : non conforme, Fix refait tout).
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool GetKernelObjectSecurity(SafeFileHandle h, uint info, byte[] sd, uint len, out uint need);
+    const long WRITE_MASK = 0x500D0156;
+    public static string Check(string root, int max) {
+        string r = Path.GetFullPath(root).TrimEnd('\\');
+        int n = 0;
+        return CheckOne(r, true, ref n, max, 0);
+    }
+    static string CheckOne(string p, bool isRoot, ref int n, int max, int depth) {
+        if (++n > max) return p + " : plus de " + max + " éléments";
+        if (depth > 100) return p + " : arborescence trop profonde";
+        using (SafeFileHandle h = CreateFileW(Long(p), 0x20000 | 0x80, 7, IntPtr.Zero, 3, OPEN_REPARSE | BACKUP, IntPtr.Zero)) {
+            if (h.IsInvalid) return p + " : illisible (" + Marshal.GetLastWin32Error() + ")";
+            BHFI i; string f = Final(h);
+            if (f == null || (!isRoot && !f.Equals(p, StringComparison.OrdinalIgnoreCase))) return p + " : chemin réel différent";
+            if (!GetFileInformationByHandle(h, out i)) return p + " : attributs illisibles";
+            bool isDir = (i.Attr & A_DIR) != 0;
+            if ((i.Attr & A_LINK) != 0) return p + " : lien";
+            if (!isDir && i.Links > 1) return p + " : fichier à plusieurs noms";
+            uint need; byte[] b = new byte[512];
+            if (!GetKernelObjectSecurity(h, 1 | 4, b, (uint)b.Length, out need)) {
+                if (need <= b.Length || need > 65536) return p + " : droits illisibles";
+                b = new byte[need];
+                if (!GetKernelObjectSecurity(h, 1 | 4, b, (uint)b.Length, out need)) return p + " : droits illisibles";
+            }
+            RawSecurityDescriptor sd = new RawSecurityDescriptor(b, 0);
+            if (sd.Owner == null || (sd.Owner != Admins && sd.Owner != SystemSid)) return p + " : propriétaire " + sd.Owner;
+            if (isRoot && (sd.ControlFlags & ControlFlags.DiscretionaryAclProtected) == 0) return p + " : héritage non coupé";
+            if (sd.DiscretionaryAcl == null) return p + " : aucune liste de droits";
+            foreach (GenericAce a in sd.DiscretionaryAcl) {
+                CommonAce c = a as CommonAce;
+                if (c == null) { if (a.AceType == AceType.AccessAllowedObject) return p + " : droit d'accès inattendu"; continue; }
+                if (c.AceQualifier != AceQualifier.AccessAllowed || (c.AceFlags & AceFlags.InheritOnly) != 0) continue;
+                if (c.SecurityIdentifier == Admins || c.SecurityIdentifier == SystemSid) continue;
+                if ((c.AccessMask & WRITE_MASK) != 0) return p + " : écriture permise à " + c.SecurityIdentifier;
+            }
+            if (isDir) foreach (string x in List(f)) { string why = CheckOne(f + "\\" + x, false, ref n, max, depth + 1); if (why != null) return why; }
+        }
+        return null;
+    }
     // Dir : chemin réel d'un dossier déjà mis en conformité (personne d'autre que les administrateurs n'y crée ni ne renomme)
     static void FixChildren(string dir, ref int bad, int depth) {
         if (depth > 100) { bad++; return; }

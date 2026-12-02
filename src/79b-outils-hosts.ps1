@@ -49,14 +49,15 @@ function Write-HostsFile([string]$Own, [string[]]$Block) {
     try { Write-HostsFileCore $Own $Block } finally { $ToolsUI.HostsWriting = $false }
 }
 function Write-HostsFileCore([string]$Own, [string[]]$Block) {
-    # contenu actuel gardé à chaque modification (20 dernières versions), restaurable depuis les Paramètres
-    try {
-        if (Test-Path -LiteralPath $HostsFile) {
+    # contenu actuel gardé à chaque modification (20 dernières versions), restaurable depuis les Paramètres. Sauvegarde
+    # impossible : rien n'est écrit (revue 1.20.16, X-12 : avant, le fichier était remplacé sans copie restaurable)
+    if (Test-Path -LiteralPath $HostsFile) {
+        try {
             [void][IO.Directory]::CreateDirectory($HostsBakDir)
             Copy-Item -LiteralPath $HostsFile -Destination (Join-Path $HostsBakDir ('hosts_{0:yyyyMMdd-HHmmss-fff}.txt' -f (Get-Date))) -Force -ErrorAction Stop
-            Get-ChildItem -LiteralPath $HostsBakDir -Filter 'hosts_*.txt' -File | Sort-Object Name -Descending | Select-Object -Skip 20 | Remove-Item -Force -ErrorAction SilentlyContinue
-        }
-    } catch { Write-Ignored 'Sauvegarde datée du fichier hosts' $_ }
+        } catch { throw "sauvegarde du contenu actuel impossible, fichier hosts laissé inchangé ($($_.Exception.Message))" }
+        try { Get-ChildItem -LiteralPath $HostsBakDir -Filter 'hosts_*.txt' -File | Sort-Object Name -Descending | Select-Object -Skip 20 | Remove-Item -Force -ErrorAction SilentlyContinue } catch { Write-Ignored 'Anciennes sauvegardes du fichier hosts' $_ }
+    }
     Update-HostsBackupButton
     # lecture seule (protection posée par l'utilisateur ou un outil contre les programmes qui modifient hosts) : retirée le
     # temps de l'écriture puis remise, même en cas d'échec (avant : retirée définitivement, sans avertissement)

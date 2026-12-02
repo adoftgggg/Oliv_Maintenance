@@ -99,6 +99,7 @@ function Invoke-LazyStep {
         'Debloat' { New-DebloatCard }
         'End' {
             $Lazy.Done = $true
+            Write-PerfIdle 'lazy-end'
             Update-ApplyButton; Update-PendingBar
             # page de réglages ouverte pendant l'attente : « Lecture des réglages... » retiré, cartes affichées ; index de
             # recherche refait (construit sans ces pages pendant l'attente)

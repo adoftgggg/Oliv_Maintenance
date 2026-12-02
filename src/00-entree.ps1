@@ -150,15 +150,31 @@ function Remove-DirLink([string]$Path, [switch]$Deep) {
     }
     $n
 }
+# écart de l'arborescence (chemin et motif) ou chaîne vide ; contrôle natif commun avec le lanceur (AppDir.Check)
+$AppDirIssue = ''
+function Test-AppDirTree([string]$Path) {
+    try { "$([_OlivM.AppDir]::Check($Path, 20000))" } catch { "$Path : contrôle impossible ($($_.Exception.Message))" }
+}
 function Protect-AppDir([string]$Path) {
     if (Test-PathLink $Path) { Remove-PathLink $Path }
     [void][IO.Directory]::CreateDirectory($Path)
-    if ($(try { Get-DirAclState $Path } catch { $false })) { [void](Remove-DirLink $Path); return 'ok' }
+    # racine conforme : contrôle profond de toute l'arborescence (revue 1.20.16, I-02 : droits d'un sous-dossier réécrits par
+    # un handle ouvert avant la mise en conformité), quelques dizaines de ms ; écart : nouvelle mise en conformité
+    if ($(try { Get-DirAclState $Path } catch { $false })) {
+        $why = Test-AppDirTree $Path
+        if (-not $why) { return 'ok' }
+        $script:AppDirIssue = $why
+    }
     # droits non conformes : racine puis contenu, par handle, de haut en bas (liens et fichiers à plusieurs noms retirés)
     [void][_OlivM.AppDir]::Fix($Path)
     $cache = Join-Path $Path 'Maintenance\_etat\cache'
-    if (Test-Path -LiteralPath $cache) { Remove-Item -LiteralPath $cache -Recurse -Force -ErrorAction SilentlyContinue }
-    if ((Get-DirAclState $Path) -and -not (Test-PathLink $Path)) { 'fixed' } else { 'unsafe' }
+    if (Test-Path -LiteralPath $cache) { try { [_OlivM.SafeFs]::RemoveTree($cache) } catch { $null = $_ } }
+    # écart encore présent juste après la mise en conformité (droits réécrits aussitôt par un handle resté ouvert) : non
+    # sûr, les fonctions qui exécutent un outil en administrateur depuis ce dossier sont alors refusées ($AppDirSafe)
+    if (-not (Get-DirAclState $Path) -or (Test-PathLink $Path)) { return 'unsafe' }
+    $after = Test-AppDirTree $Path
+    if ($after) { $script:AppDirIssue = $after; return 'unsafe' }
+    'fixed'
 }
 
 # ---------- Modules PowerShell chargés seulement depuis des dossiers réservés aux administrateurs

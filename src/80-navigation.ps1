@@ -25,6 +25,7 @@ function Move-TabIndicator([string]$Name, [bool]$Animate = $true) {
 # Changement d'onglet : page affichée (avec son effet de glissement) puis trait déplacé sous l'onglet
 function Show-Page([string]$Name) {
     $Sync.UiStep = "ouverture de l'onglet $Name"
+    Write-PerfMark 'page' $Name; Write-PerfIdle 'page-idle' $Name
     foreach ($p in $PageNames) { $Ui["Nav$p"].Tag = $(if ($p -eq $Name) { 'on' } else { '' }) }
     $Sync.CurPage = $Name
     Update-Footer
