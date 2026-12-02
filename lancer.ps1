@@ -6,6 +6,7 @@
     $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     $repo = 'adoftgggg/Oliv_Maintenance'
+    $tmp = $null
     try {
         Write-Host 'Oliv_Maintenance : recherche de la dernière version publiée...' -ForegroundColor Cyan
         $r = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/latest" -Headers @{ 'User-Agent' = 'Oliv_Maintenance'; 'Accept' = 'application/vnd.github+json' } -UseBasicParsing -TimeoutSec 20
@@ -28,6 +29,8 @@
         Write-Host 'Lancement (Windows demande l''autorisation administrateur)...' -ForegroundColor Cyan
         Start-Process -FilePath $dst
     } catch {
+        # téléchargement interrompu (coupure, délai dépassé) : fichier partiel retiré de Téléchargements
+        if ($tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
         Write-Host "Oliv_Maintenance : $($_.Exception.Message)" -ForegroundColor Red
         Write-Host "Téléchargement manuel : https://github.com/$repo/releases/latest" -ForegroundColor Yellow
     }

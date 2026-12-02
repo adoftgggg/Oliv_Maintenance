@@ -1,14 +1,17 @@
 # Taille et position des fenêtres mémorisées (option des Paramètres, activée par défaut) : _etat\fenetres.json
 $WinFile = Join-Path (Get-LogPath 'Etat') 'fenetres.json'
+# écriture atomique et lecture avec repli sur la version précédente (.bak) : avant, un fichier tronqué (arrêt brutal pendant
+# l'écriture) faisait perdre toutes les positions et l'option « mémoriser » revenait à sa valeur par défaut. Aucun des deux
+# lisible : copies .illisible gardées, nouveau fichier écrit à la prochaine fermeture de fenêtre.
 $WinPos = @{ Enabled = $true; W = @{} }
 try {
-    if (Test-Path -LiteralPath $WinFile) {
-        $j = Get-Content -LiteralPath $WinFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    $j = (Read-JsonState $WinFile 'Lecture des positions de fenêtres').Data
+    if ($j) {
         if ($null -ne $j.Enabled) { $WinPos.Enabled = [bool]$j.Enabled }
         if ($j.W) { foreach ($pp in $j.W.PSObject.Properties) { $WinPos.W[$pp.Name] = $pp.Value } }
     }
 } catch { Write-Ignored 'Lecture des positions de fenêtres' $_ }
-function Save-WindowPositionStore { try { ConvertTo-Json -InputObject @{ Enabled = $WinPos.Enabled; W = $WinPos.W } -Depth 4 | Set-Content -LiteralPath $WinFile -Encoding UTF8 } catch { Write-Ignored 'Enregistrement des positions de fenêtres' $_ } }
+function Save-WindowPositionStore { try { Write-FileAtomic $WinFile (ConvertTo-Json -InputObject @{ Enabled = $WinPos.Enabled; W = $WinPos.W } -Depth 4) } catch { Write-Ignored 'Enregistrement des positions de fenêtres' $_ } }
 # Placement par l'API Windows (GetWindowPlacement / SetWindowPlacement) : coordonnées de l'écran réel, plusieurs écrans et
 # mises à l'échelle différentes gérés par Windows, qui ramène aussi sur un écran visible une fenêtre placée sur un écran débranché
 function Save-WindowPlacement([string]$Name, $Win) {
@@ -55,7 +58,8 @@ try {
 }
 if ($UiZoom -lt 0.8 -or $UiZoom -gt 1.5) { $UiZoom = 1.0 }
 # fenêtres Analyse de l'espace disque et Logiciels : zoom propre à chaque fenêtre ($WinZoom, clé = Uid de la fenêtre),
-# mémorisé (_etat\zoom-<fenêtre>.txt), commandes en bas de la fenêtre ; les boîtes de dialogue suivent le zoom général
+# mémorisé (_etat\zoom-<fenêtre>.txt), commandes en bas de la fenêtre ; les boîtes de dialogue (Show-Dialog, Clé USB)
+# suivent le zoom général (Set-DialogZoom)
 $WinZoom = @{}
 # Zoom des fenêtres secondaires : texte de la liste seul (tailles de police multipliées), le reste de la fenêtre inchangé.
 # Taille d'origine de chaque élément mémorisée sans le retenir en mémoire (ConditionalWeakTable) ; seuls les éléments dont
@@ -137,6 +141,9 @@ function Set-UiZoom([double]$Z, [bool]$Show = $true) {
     # toutes les fenêtres ouvertes (variables d'environnement et moniteur compris : avant, la fenêtre Variables gardait
     # le zoom de son ouverture)
     foreach ($w in @($Window, $TreeUI.Win, $SoftUI.Win, $EnvUI.Win, $MonUI.Win)) { Set-WindowZoom $w }
+    # colonnes des pages et format des onglets recalculés pour la largeur utile au nouveau zoom, après la mise en page
+    # (avant : seulement au prochain redimensionnement de la fenêtre)
+    [void]$Window.Dispatcher.BeginInvoke([Action]{ try { Update-Responsive } catch { Write-Ignored 'Mise en page après le zoom' $_ } }, [Windows.Threading.DispatcherPriority]::Loaded)
     try { [IO.File]::WriteAllText($ZoomFile, $Z.ToString([Globalization.CultureInfo]::InvariantCulture)) } catch { Write-Ignored 'Enregistrement du zoom' $_ }
     if ($SetUI.Zoom) {
         foreach ($b in $SetUI.Zoom) {

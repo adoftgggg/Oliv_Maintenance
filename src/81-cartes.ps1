@@ -40,12 +40,19 @@ function Set-CardShown($C, [bool]$Show) {
 function Update-CardVisibility([string]$Page) {
     if (-not $CardPages.Contains($Page)) { return }
     foreach ($c in (Get-AllPageCard $Page)) {
-        Set-CardShown $c (-not $HiddenCards.Contains($c.Key))
+        # bandeau fixe : toujours affiché (masqué par une version précédente : réaffiché et retiré de la liste)
+        $fixed = Test-CardFixed $c
+        if ($fixed -and $HiddenCards.Remove($c.Key)) { Save-HiddenCard }
+        Set-CardShown $c ($fixed -or -not $HiddenCards.Contains($c.Key))
         if (-not $c.El.ContextMenu) {
             $cm = [Windows.Controls.ContextMenu]::new()
-            $mi = [Windows.Controls.MenuItem]::new(); $mi.Header = 'Masquer cette carte'; $mi.Tag = $c; $mi.Icon = $null
-            $mi.Add_Click({ param($s, $e) Hide-Card $s.Tag })
-            [void]$cm.Items.Add($mi)
+            # « Masquer cette carte » absent sur les bandeaux fixes (avant : masquables par le clic droit, puis réaffichés
+            # en silence par la fenêtre de personnalisation, qui les présente comme toujours affichés)
+            if (-not $fixed) {
+                $mi = [Windows.Controls.MenuItem]::new(); $mi.Header = 'Masquer cette carte'; $mi.Tag = $c; $mi.Icon = $null
+                $mi.Add_Click({ param($s, $e) Hide-Card $s.Tag })
+                [void]$cm.Items.Add($mi)
+            }
             $m2 = [Windows.Controls.MenuItem]::new(); $m2.Header = 'Cartes masquées...'; $m2.Add_Click({ Show-CardPicker })
             [void]$cm.Items.Add($m2)
             $m3 = [Windows.Controls.MenuItem]::new(); $m3.Header = 'Ordre des cartes par défaut (cet onglet)'; $m3.Tag = $Page; $m3.Add_Click({ param($s, $e) Reset-CardOrder "$($s.Tag)" })
@@ -211,6 +218,12 @@ function Save-CardOrigin([string]$Page) {
         if ($ci -ge 0) { $CardMove.Orig[$h] = @{ C = $c; Page = $Page; Col = $ci; Pos = $p.Children.IndexOf($c.El) } }
     }
 }
+# lignes « Page|Titre|colonne|position » valides seulement (fichier de configuration modifié à la main ou abîmé : avant,
+# erreur de conversion ou Insert(-1) à chaque affichage de l'onglet, ordre à moitié appliqué)
+function Test-CardOrderLine([string]$Line) { $Line -match '^[^|]+\|[^|]+\|\d{1,4}\|\d{1,4}$' }
+function ConvertFrom-CardOrderLine([string[]]$Lines) {
+    foreach ($x in $Lines) { if (Test-CardOrderLine $x) { $f = $x -split '\|'; @{ Key = "$($f[0])|$($f[1])"; Col = [int]$f[2]; Pos = [int]$f[3] } } }
+}
 function Restore-CardOrder([string]$Page) {
     Save-CardOrigin $Page
     $saved = @((Get-RegValue $CardRegKey "CartesOrdre_$Page") | Where-Object { $_ }); if (-not $saved.Count) { return }
@@ -218,7 +231,7 @@ function Restore-CardOrder([string]$Page) {
     $sig = ($cards | ForEach-Object { [Runtime.CompilerServices.RuntimeHelpers]::GetHashCode($_.El) }) -join ','
     if ($CardMove.Applied[$Page] -eq $sig) { return }
     $cols = @(Get-CardColumn $Page); $byKey = @{}; foreach ($c in $cards) { $byKey[$c.Key] = $c }
-    $want = @(foreach ($x in $saved) { $f = "$x" -split '\|'; if ($f.Count -ge 4) { @{ Key = "$($f[0])|$($f[1])"; Col = [int]$f[2]; Pos = [int]$f[3] } } }) | Sort-Object { $_.Col }, { $_.Pos }
+    $want = @(ConvertFrom-CardOrderLine $saved) | Sort-Object { $_.Col }, { $_.Pos }
     foreach ($w in $want) {
         $c = $byKey[$w.Key]; if (-not $c -or $w.Col -ge $cols.Count) { continue }
         $dst = $cols[$w.Col]; $p = $c.El.Parent; if ($p -isnot [Windows.Controls.Panel]) { continue }
@@ -238,6 +251,7 @@ function Reset-CardOrder([string]$Page, [switch]$Quiet) {
     if (-not $Quiet) { Write-UiLog ('{0} : ordre des cartes par défaut rétabli.' -f $CardPages[$Page]) 'APP' }
 }
 function Hide-Card($C) {
+    if (Test-CardFixed $C) { return }
     [void]$HiddenCards.Add($C.Key); Save-HiddenCard; Set-CardShown $C $false
     Write-UiLog ('Carte « {0} » masquée (réaffichage : Paramètres > Onglets et cartes affichés).' -f $C.Title) 'APP'
     Show-CardToast $C

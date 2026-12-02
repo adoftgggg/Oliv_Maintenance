@@ -44,8 +44,14 @@ if ($Sync.LicAct) {
         $out += @(& $cs //nologo $sl /ato 2>&1)
         $r.ActOk = $LASTEXITCODE -eq 0; $r.ActMsg = ((@($out) | ForEach-Object { "$_".Trim() } | Where-Object { $_ }) -join ' ')
     } catch { $r.ActOk = $false; $r.ActMsg = $_.Exception.Message }
-    $p = @(Get-CimInstance SoftwareLicensingProduct -Filter "ApplicationID='55c92734-d682-4d71-983e-d6ec3f16059f' AND PartialProductKey IS NOT NULL" -ErrorAction SilentlyContinue | Sort-Object @{ Expression = { [int]([int]$_.LicenseStatus -ne 1) } }, @{ Expression = { [int]$_.LicenseStatus } })[0]
-    if ($p) { $r.Name = "$($p.Name)"; $r.Desc = "$($p.Description)"; $r.Status = [int]$p.LicenseStatus; $r.Partial = "$($p.PartialProductKey)"; $r.Family = "$($p.LicenseFamily)" }
+    # relecture par Select-WinLicense, comme la lecture de départ (avant : tri sans écarter les compléments, un ESU activé
+    # affiché « Activé » juste après un échec de l'activation de Windows ; délai de grâce non relu)
+    $p = Select-WinLicense @(Get-CimInstance SoftwareLicensingProduct -Filter "ApplicationID='55c92734-d682-4d71-983e-d6ec3f16059f' AND PartialProductKey IS NOT NULL" -ErrorAction SilentlyContinue)
+    if ($p) {
+        $r.Name = "$($p.Name)"; $r.Desc = "$($p.Description)"; $r.Status = [int]$p.LicenseStatus; $r.Partial = "$($p.PartialProductKey)"; $r.Grace = [int]$p.GracePeriodRemaining; $r.Family = "$($p.LicenseFamily)"
+        # réussite annoncée seulement si Windows est bien activé à la relecture (code de retour de slmgr.vbs peu fiable)
+        if ($r.ActOk -and [int]$p.LicenseStatus -ne 1) { $r.ActOk = $false; $r.ActMsg = (('{0} (Windows toujours non activé à la relecture)' -f $r.ActMsg)).Trim() }
+    }
 }
 if ($r.Partial) { $r.Full = Get-InstalledKey $r.Partial }
 $Sync.Lic = $r

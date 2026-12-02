@@ -1,13 +1,27 @@
 # ================= Réseaux Wi-Fi enregistrés (netsh wlan export profile key=clear : XML indépendant de la langue)
 $WifiScript = @'
 $r = @{ Items = @() }
-# profils exportés avec les clés en clair : dossier temporaire du compte administrateur (privé à ce compte ; le dossier de
-# l'application dans ProgramData est lisible par tous les utilisateurs). Restes d'une lecture interrompue (processus
-# arrêté avant la suppression) effacés avant chaque lecture.
-foreach ($old in @([IO.Directory]::GetDirectories($env:TEMP, 'olivm-wifi-*'))) { try { [IO.Directory]::Delete($old, $true) } catch { $null = $_ } }
-$dir = Join-Path $env:TEMP ('olivm-wifi-' + [guid]::NewGuid().ToString('N'))
+# profils exportés avec les clés en clair : sous-dossier unique du dossier protégé de l'application (Outils), créé
+# directement avec des droits réservés aux Administrateurs et à SYSTEM (sans héritage : le dossier Outils est lisible par
+# les Utilisateurs). Avant : %TEMP% du compte administrateur, lisible par ses programmes non élevés quand ce compte est
+# celui de la session. Dossier de l'application non protégé : lecture refusée. Supprimé dans tous les cas ; restes d'une
+# lecture interrompue (ici et dans %TEMP%, versions précédentes) effacés avant chaque lecture, par handle (_OlivM.SafeFs)
+foreach ($old in @([IO.Directory]::GetDirectories($env:TEMP, 'olivm-wifi-*'))) { try { [void][_OlivM.SafeFs]::Remove($old, $env:TEMP, $false) } catch { $null = $_ } }
+$base = Join-Path $env:ProgramData 'Oliv_Maintenance\Outils'
+$dir = Join-Path $base ('olivm-wifi-' + [guid]::NewGuid().ToString('N'))
 try {
-    [void][IO.Directory]::CreateDirectory($dir)
+    if (-not $Sync.AppDirSafe) { throw ('dossier de l''application ({0}) non sécurisé : mots de passe Wi-Fi non lus.' -f (Split-Path $base)) }
+    [void][IO.Directory]::CreateDirectory($base)
+    foreach ($old in @([IO.Directory]::GetDirectories($base, 'olivm-wifi-*'))) { try { [void][_OlivM.SafeFs]::Remove($old, $base, $false) } catch { $null = $_ } }
+    $ds = [Security.AccessControl.DirectorySecurity]::new()
+    $ds.SetAccessRuleProtection($true, $false)
+    foreach ($sid in 'S-1-5-32-544', 'S-1-5-18') {
+        $ds.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new($sid), 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow'))
+    }
+    # DROITS DU PROPRIÉTAIRE (S-1-3-4) réduits à la lecture des attributs : si le propriétaire est le compte lui-même (et non
+    # le groupe Administrateurs), ses programmes non élevés ne peuvent pas réécrire ces droits (droit implicite du propriétaire)
+    $ds.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new('S-1-3-4'), 'ReadAttributes', 'ContainerInherit, ObjectInherit', 'None', 'Allow'))
+    [void][IO.Directory]::CreateDirectory($dir, $ds)
     $out = & (Join-Path $env:windir 'System32\netsh.exe') wlan export profile key=clear folder="$dir" 2>&1
     $files = @(Get-ChildItem -LiteralPath $dir -Filter *.xml -File)
     if (-not $files.Count -and $LASTEXITCODE -ne 0) { $r.Error = ((@($out) | ForEach-Object { "$_".Trim() } | Where-Object { $_ }) -join ' ') }
@@ -21,7 +35,7 @@ try {
         } catch { $null = $_ }
     }
 } catch { $r.Error = $_.Exception.Message }
-finally { try { [IO.Directory]::Delete($dir, $true) } catch { $null = $_ } }
+finally { if ([IO.Directory]::Exists($dir)) { try { [void][_OlivM.SafeFs]::Remove($dir, $base, $false) } catch { Write-Ignored 'Suppression des profils Wi-Fi exportés' $_ } } }
 $Sync.Wifi = $r
 '@
 function Start-WifiRead {
@@ -42,14 +56,14 @@ function Update-WifiCard($R) {
         $hasKey = [bool]$w.Key
         $sec = @{ Shown = $false; Clear = $w.Key + '   ·   ' + (Get-WifiAuthText $w.Auth); Masked = (Get-MaskedText 'xxxxxxxxxx') + '   ·   ' + (Get-WifiAuthText $w.Auth) }
         $eye = $(if ($hasKey) { New-ToolIconButton 0xE7B3 'Afficher / masquer le mot de passe' $sec { param($s, $e) Switch-ToolSecret $s.Tag $s } })
-        $cp = $(if ($hasKey) { New-ToolIconButton 0xE8C8 'Copier le mot de passe' $w { param($s, $e) [void](Invoke-CopyButton $s $s.Tag.Key 'Copié' ('Mot de passe du réseau Wi-Fi « {0} » copié.' -f $s.Tag.Name)) } })
+        $cp = $(if ($hasKey) { New-ToolIconButton 0xE8C8 'Copier le mot de passe' $w { param($s, $e) [void](Invoke-CopyButton $s $s.Tag.Key 'Copié' ('Mot de passe du réseau Wi-Fi « {0} » copié.' -f $s.Tag.Name) -Secret) } })
         $del = New-ToolIconButton 0xE74D 'Oublier ce réseau' $w { param($s, $e) Remove-WifiProfile $s.Tag.Name }
         $sub = $(if ($hasKey) { (Get-MaskedText 'xxxxxxxxxx') + '   ·   ' + (Get-WifiAuthText $w.Auth) } else { Get-WifiAuthText $w.Auth })
         $row = New-ToolRow $w.Name $sub @($eye, $cp, $del) $(if ($w.Auto) { 'Connexion automatique' } else { 'Connexion manuelle' })
         $sec.Box = $row.Sub
         [void]$b.Children.Add($row.Row)
     }
-    $n = New-Text ('{0} réseau(x) enregistré(s). Mot de passe en clair visible uniquement ici (droits administrateur).' -f $items.Count) 'Muted'; $n.FontSize = 12; $n.TextWrapping = 'Wrap'; $n.Margin = New-Thickness 40 6 10 12
+    $n = New-Text ('{0} {1}. Mot de passe en clair visible uniquement ici (droits administrateur).' -f $items.Count, (Get-Plural $items.Count 'réseau enregistré' 'réseaux enregistrés')) 'Muted'; $n.FontSize = 12; $n.TextWrapping = 'Wrap'; $n.Margin = New-Thickness 40 6 10 12
     [void]$b.Children.Add($n)
 }
 # nom transmissible à netsh : « * » y désigne tous les profils (« Oublier » les effaçait tous) et un guillemet coupe

@@ -209,5 +209,5 @@ function New-GameShortcut {
         [void][Runtime.InteropServices.Marshal]::ReleaseComObject($sh)
         Write-UiLog "Mode jeu : raccourcis « Mode jeu ON » et « Mode jeu OFF » créés sur le Bureau ($desk)." 'OK'
         Show-Info "Raccourcis créés sur le Bureau : « Mode jeu ON » et « Mode jeu OFF ».`n`nWindows demande l'élévation à chaque utilisation (réglages du poste)." 'Ok'
-    } catch { Write-UiLog "Mode jeu, raccourcis : $($_.Exception.Message)" 'ERROR' }
+    } catch { Write-UiLog "Mode jeu, raccourcis : $($_.Exception.Message)" 'ERROR'; Show-Info "Création des raccourcis impossible.`n`n$($_.Exception.Message)" 'Error' }
 }

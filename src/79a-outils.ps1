@@ -2,6 +2,8 @@
 # variables d'environnement. Cartes construites à la 1re ouverture de l'onglet ; lectures longues en tâche de fond.
 $ToolsUI = @{ Built = $false }
 $HostsFile = Join-Path $env:windir 'System32\drivers\etc\hosts'
+# copie unique du fichier hosts des versions précédentes : plus écrite ni relue (remplacée par les versions datées de
+# hosts-sauvegardes), fichier existant conservé, y compris à la réinitialisation (règle des sauvegardes)
 $HostsBackup = Join-Path (Get-LogPath 'Etat') 'hosts.sauvegarde'
 $HostsBakDir = Join-Path (Get-LogPath 'Etat') 'hosts-sauvegardes'
 $HostsMarkA = '# >>> Oliv_Maintenance : blocage pubs et traqueurs'

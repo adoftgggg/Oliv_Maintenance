@@ -97,19 +97,24 @@ try {
                 $bc = @(Get-CimInstance -Namespace 'root/wmi' -ClassName BatteryCycleCount -ErrorAction SilentlyContinue); if ($bc.Count) { $cyc = ($bc | Measure-Object -Property CycleCount -Sum).Sum }
                 $src = 'WMI root\wmi'
             } catch {}
-            if ($dsg -le 0 -or $ful -le 0) {
-                $xf = Join-Path $env:TEMP 'olivm-batterie.xml'
-                & "$env:windir\System32\powercfg.exe" /batteryreport /xml /output $xf 2>&1 | Out-Null
-                if (Test-Path -LiteralPath $xf) {
-                    [xml]$bx = Get-Content -LiteralPath $xf -Raw
-                    $dsg = [double]0; $ful = [double]0; $cyc = $null
-                    foreach ($bn in @($bx.SelectNodes("//*[local-name()='Battery']"))) {
-                        $d = $bn.SelectSingleNode("*[local-name()='DesignCapacity']"); $f = $bn.SelectSingleNode("*[local-name()='FullChargeCapacity']"); $c = $bn.SelectSingleNode("*[local-name()='CycleCount']")
-                        if ($d) { $dsg += [double]$d.InnerText }; if ($f) { $ful += [double]$f.InnerText }; if ($c -and "$($c.InnerText)" -match '^\d+$') { $cyc = [int]$cyc + [int]$c.InnerText }
+            # repli powercfg (administrateur) : rapport écrit dans le dossier protégé de l'application, sous un nom unique (avant :
+            # %TEMP% sous un nom fixe, modifiable sans élévation : lien pré-placé ou rapport remplacé avant sa lecture) ; repli
+            # ignoré si ce dossier n'est pas protégé
+            if (($dsg -le 0 -or $ful -le 0) -and $Sync.AppDirSafe) {
+                $bd = Join-Path $env:ProgramData 'Oliv_Maintenance\Outils'; [void][IO.Directory]::CreateDirectory($bd)
+                $xf = Join-Path $bd ('batterie-' + [guid]::NewGuid().ToString('N') + '.xml')
+                try {
+                    & "$env:windir\System32\powercfg.exe" /batteryreport /xml /output $xf 2>&1 | Out-Null
+                    if (Test-Path -LiteralPath $xf) {
+                        [xml]$bx = Get-Content -LiteralPath $xf -Raw
+                        $dsg = [double]0; $ful = [double]0; $cyc = $null
+                        foreach ($bn in @($bx.SelectNodes("//*[local-name()='Battery']"))) {
+                            $d = $bn.SelectSingleNode("*[local-name()='DesignCapacity']"); $f = $bn.SelectSingleNode("*[local-name()='FullChargeCapacity']"); $c = $bn.SelectSingleNode("*[local-name()='CycleCount']")
+                            if ($d) { $dsg += [double]$d.InnerText }; if ($f) { $ful += [double]$f.InnerText }; if ($c -and "$($c.InnerText)" -match '^\d+$') { $cyc = [int]$cyc + [int]$c.InnerText }
+                        }
+                        $src = 'powercfg /batteryreport'
                     }
-                    Remove-Item -LiteralPath $xf -Force -ErrorAction SilentlyContinue
-                    $src = 'powercfg /batteryreport'
-                }
+                } finally { Remove-Item -LiteralPath $xf -Force -ErrorAction SilentlyContinue }
             }
             $slow.Battery = $(if ($dsg -gt 0 -and $ful -gt 0) { @{ Design = $dsg; Full = $ful; Cycles = $cyc; Source = $src } } elseif ($hasBat) { @{ Unknown = $true } } else { @{ None = $true } })
         }
@@ -175,6 +180,8 @@ function Exit-App([int]$Code = 0) {
     try { $Sync.InfoStop = $true; $Sync.CleanScanStop = $true; $Sync.Cancel = $true; $Sync.WuCancel = $true } catch {}
     try { foreach ($k in @($BgJobs.Keys)) { try { [void]$BgJobs[$k].PS.BeginStop($null, $null) } catch {} } } catch {}
     try { if ($TreeUI.Job) { [_OlivM.DirScan]::Cancel = $true } } catch {}
+    # secret copié il y a moins de 60 s (32-interface-base) : effacé du presse-papiers, l'application ne pourra plus le faire
+    try { if ($ClipSecret.Text) { Clear-SecretClip } } catch {}
     $keep = @()
     foreach ($v in $Sync.ChildPid, $Sync.RelaunchPid) { if ($v) { $keep += [int]$v } }
     # mise à jour prête (94-mise-a-jour) : script de remplacement lancé maintenant que la fenêtre est fermée, jamais arrêté
@@ -281,15 +288,35 @@ function Start-InfoCollector {
     $Sync.PrnRequest = $true; $Sync.DiskRequest = $true
     [_OlivM.VolWatch]::Start()
 }
+# bouton Actualiser d'une carte lue en arrière-plan (imprimantes, santé des disques) : grisé « Lecture en cours » dès le
+# clic, puis rétabli avec un bandeau bref à la fin de la lecture demandée (avant : aucun signe que le clic était pris en
+# compte, liste redessinée à l'identique). Started : la lecture lancée après le clic (une lecture déjà en cours au
+# moment du clic ne compte pas)
+$CardRefresh = @{}
+function Request-CardRefresh($Btn, [string]$Key, [string]$Done) {
+    $CardRefresh[$Key] = @{ Btn = $Btn; Done = $Done; Started = $false; Tip = $(if ($Btn) { $Btn.ToolTip } else { $null }) }
+    if ($Btn) { $Btn.IsEnabled = $false; $Btn.ToolTip = 'Lecture en cours...' }
+    if ($Key -eq 'InfoPrn') { $Sync.PrnRequest = $true } else { $Sync.DiskRequest = $true }
+}
+function Complete-CardRefresh([string]$Key) {
+    $r = $CardRefresh[$Key]; if (-not $r -or -not $r.Started) { return }
+    $CardRefresh.Remove($Key)
+    if ($r.Btn) { $r.Btn.IsEnabled = $true; $r.Btn.ToolTip = $r.Tip }
+    Show-Toast $r.Done
+}
+$BgJobDone['InfoPrn'] = { Complete-CardRefresh 'InfoPrn' }
+$BgJobDone['InfoDisk'] = { Complete-CardRefresh 'InfoDisk' }
 # minuteur : passes imprimantes / disques demandées (Actualiser, F5, changement de volumes) et volumes lus par VolWatch
 function Watch-InfoRequest {
     if ($Sync.PrnRequest -and -not $BgJobs.ContainsKey('InfoPrn')) {
         $Sync.PrnRequest = $false
         Start-BgJob 'InfoPrn' ($InfoLib + "`n" + $InfoPrnScript)
+        if ($CardRefresh['InfoPrn']) { $CardRefresh['InfoPrn'].Started = $true }
     }
     if ($Sync.DiskRequest -and -not $BgJobs.ContainsKey('InfoDisk')) {
         $Sync.DiskRequest = $false
         Start-BgJob 'InfoDisk' ($InfoLib + "`n" + $InfoDiskScript)
+        if ($CardRefresh['InfoDisk']) { $CardRefresh['InfoDisk'].Started = $true }
     }
     [_OlivM.VolWatch]::IntervalMs = $(if ($Sync.InfoVisible) { 5000 } else { 30000 })
     if ($Sync.VolRequest) { $Sync.VolRequest = $false; [_OlivM.VolWatch]::Refresh() }

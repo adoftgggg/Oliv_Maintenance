@@ -17,9 +17,10 @@ $WuLib = $PluralLib + @'
 function Set-JobStep([string]$Key, [int]$Step, [int]$Steps, [string]$Label, [double]$Sub = -1) {
     $Sync["${Key}Step"] = @{ Step = $Step; Steps = [math]::Max(1, $Steps); Label = $Label; Sub = $Sub }
 }
-# Recherche WUA interruptible : BeginSearch + ISearchJob.RequestAbort quand $Sync.WuCancel passe à vrai.
-# BeginSearch exige un objet de rappel (_OlivM.WuSearchCb, native\WindowsUpdate.cs). Échec -> Search synchrone.
-function Invoke-WuSearch($Searcher, [string]$Criteria) {
+# Recherche WUA interruptible : BeginSearch + ISearchJob.RequestAbort quand $Sync.<CancelKey> passe à vrai (WuCancel par
+# défaut, OemCancelled pour la recherche constructeur). BeginSearch exige un objet de rappel (_OlivM.WuSearchCb,
+# native\WindowsUpdate.cs). Échec -> Search synchrone.
+function Invoke-WuSearch($Searcher, [string]$Criteria, [string]$CancelKey = 'WuCancel') {
     $job = $null
     try {
         $job = $Searcher.BeginSearch($Criteria, [_OlivM.WuSearchCb]::new(), $null)
@@ -27,20 +28,28 @@ function Invoke-WuSearch($Searcher, [string]$Criteria) {
     if (-not $job) { return $Searcher.Search($Criteria) }
     $asked = $false
     while (-not $job.IsCompleted) {
-        if ($Sync.WuCancel -and -not $asked) { try { $job.RequestAbort() } catch {}; $asked = $true }
+        if ($Sync[$CancelKey] -and -not $asked) { try { $job.RequestAbort() } catch {}; $asked = $true }
         Start-Sleep -Milliseconds 250
     }
     $r = $Searcher.EndSearch($job)
-    if ($Sync.WuCancel) { throw 'recherche annulée' }
+    if ($Sync[$CancelKey]) { throw 'recherche annulée' }
     $r
 }
-# winget : alias du compte, sinon exécutable du paquet App Installer (contexte administrateur où l'alias manque). Plus de
-# recherche par le PATH : un dossier du PATH modifiable sans élévation, placé avant WindowsApps, faisait lancer un autre
-# winget.exe en administrateur
+# winget lancé en administrateur : seul l'exécutable du paquet App Installer de Microsoft, installé sous
+# %ProgramFiles%\WindowsApps (dossier protégé), est accepté. Ni PATH ni alias du profil (WindowsApps du compte) : un
+# programme sans élévation du même compte pouvait y déposer son propre winget.exe, lancé ensuite en administrateur.
+# Même code dans src\20c-taches-worker.ps1 et src\51-windows-update.ps1 (scripts des runspaces).
+function Test-WingetPath([string]$Path) {
+    if (-not $Path -or -not $env:ProgramFiles) { return $false }
+    try { $f = [IO.Path]::GetFullPath($Path); $b = [IO.Path]::GetFullPath((Join-Path $env:ProgramFiles 'WindowsApps')).TrimEnd('\') + '\' } catch { return $false }
+    $f.StartsWith($b, [StringComparison]::OrdinalIgnoreCase) -and $f.Substring($b.Length) -match '^Microsoft\.DesktopAppInstaller_[^\\]+_8wekyb3d8bbwe\\winget\.exe$'
+}
 function Find-Winget {
-    $c = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\winget.exe'; if (Test-Path -LiteralPath $c) { return $c }
-    $pk = Get-AppxPackage -AllUsers -Name Microsoft.DesktopAppInstaller -ErrorAction SilentlyContinue | Sort-Object Version -Descending | Select-Object -First 1
-    if ($pk) { $c = Join-Path $pk.InstallLocation 'winget.exe'; if (Test-Path -LiteralPath $c) { return $c } }
+    $pk = @(Get-AppxPackage -AllUsers -Name Microsoft.DesktopAppInstaller -ErrorAction SilentlyContinue | Where-Object { "$($_.PublisherId)" -eq '8wekyb3d8bbwe' } | Sort-Object Version -Descending)
+    foreach ($k in $pk) {
+        $c = Join-Path "$($k.InstallLocation)" 'winget.exe'
+        if ((Test-WingetPath $c) -and (Test-Path -LiteralPath $c -PathType Leaf)) { return $c }
+    }
     $null
 }
 function Get-KB([string]$Title) { if ($Title -match '(KB\d{6,8})') { $Matches[1] } else { '' } }
@@ -196,6 +205,9 @@ function Update-WuProgress {
 function Start-WuSearch {
     Close-BgJob
     if ($Sync.WuSearching -or $Sync.Running -or $BgJobs.ContainsKey('Wu')) { return $false }
+    # installation constructeur en cours (ses pilotes passent aussi par l'agent Windows Update) : jamais en même temps (avant :
+    # recherche lancée, bloquée derrière l'installation, avancement figé)
+    if ($Sync.OemInstalling) { Write-UiLog 'Recherche Windows Update non lancée : installation des mises à jour constructeur en cours (relancer une fois terminée).' 'WARN'; return $false }
     $Sync.WuCancel = $false
     $Sync.WuSearching = $true; $Sync.WuStartT = [DateTime]::Now; $Sync.WuStep = $null
     Start-BgJob 'Wu' $WuSearchScript
@@ -256,7 +268,7 @@ function Get-RebootState([switch]$Force) {
         $who = $(if ($dst -match '(?i)\\Program Files( \(x86\))?\\([^\\]+)') { $Matches[2] } elseif ($dst -match '(?i)\\Windows\\(System32|SysWOW64)\\drivers\\') { 'pilote Windows' } elseif ($dst -match '(?i)\\Windows\\') { 'fichier système Windows' } elseif ($dst -match '(?i)\\ProgramData\\([^\\]+)') { $Matches[1] } else { Split-Path $dst -Leaf })
         if (-not $rep.Contains($who)) { $rep.Add($who) }
     }
-    if ($rep.Count) { $why.Add('fichiers en cours d''utilisation à remplacer au démarrage : ' + (@($rep | Select-Object -First 3) -join ', ') + $(if ($rep.Count -gt 3) { ' et {0} autre(s)' -f ($rep.Count - 3) } else { '' })) }
+    if ($rep.Count) { $why.Add('fichiers en cours d''utilisation à remplacer au démarrage : ' + (@($rep | Select-Object -First 3) -join ', ') + $(if ($rep.Count -gt 3) { ' et {0} {1}' -f ($rep.Count - 3), (Get-Plural ($rep.Count - 3) 'autre' 'autres') } else { '' })) }
     $cn1 = Get-RegValue 'HKLM\SYSTEM\CurrentControlSet\Control\ComputerName\ActiveComputerName' 'ComputerName'; $cn2 = Get-RegValue 'HKLM\SYSTEM\CurrentControlSet\Control\ComputerName\ComputerName' 'ComputerName'
     if ($cn1 -and $cn2 -and $cn1 -ne $cn2) { $why.Add("nouveau nom du poste ($cn2)") }
     # vérification de disque : bit dirty (chkdsk /f programmé sur un volume en cours d'utilisation) ou BootExecute modifié (chkntfs)
@@ -298,6 +310,8 @@ function Invoke-ScheduledReboot([int]$Seconds, [string]$Reason = 'pour finaliser
         return
     }
     $Sync.RebootAt = $at; Save-RebootAt; Show-RebootCountdown
+    # file d'attente bloquée tant que le redémarrage est programmé : bandeau mis à jour
+    try { Update-QueueInfo } catch { Write-Ignored 'File d''attente' $_ }
     Write-UiLog $(if ($Seconds -le 60) { 'Redémarrage du poste lancé.' } else { 'Redémarrage du poste programmé à {0:dd/MM/yyyy HH:mm}.' -f $at })
     if (-not $Sync.AutoReboot) {
         Add-SessionEvent 'Redémarrage' $(if ($Seconds -le 60) { 'Redémarrage du poste' } else { 'Redémarrage programmé' }) $(if ($Seconds -le 60) { 'lancé' } else { '{0:dd/MM HH:mm}' -f $at }) 'info' $Reason
@@ -393,6 +407,20 @@ function Set-TimePickerValue($Tp, [DateTime]$T) {
 }
 # $Intro : raison affichée en titre (« Mise à jour installée : ... ») ; $Reason : fin du message Windows à l'utilisateur
 function Request-Reboot([string]$Intro, [string]$Reason = 'pour finaliser les mises à jour') {
+    # tâche ou installation en cours, ou action en file d'attente : ni question ni redémarrage maintenant, demande reportée
+    # à la fin de toute la file (Complete-RunChain). Avant : redémarrage dans 2 min programmé à la fin des mises à jour
+    # Windows, puis installation constructeur (BIOS) lancée et coupée par le redémarrage
+    if (Test-RebootDefer $RunQueue.Count (Test-RunBusy)) {
+        $Sync.RebootDeferred = @(@($Sync.RebootDeferred | Where-Object { $_ }) + @(@{ Intro = $(if ($Intro) { $Intro } else { 'Redémarrage du poste demandé.' }); Reason = $Reason }))
+        Write-UiLog 'Redémarrage du poste : proposé à la fin des actions en cours et en file d''attente (aucun redémarrage avant).' 'WARN'
+        Show-Toast 'Redémarrage proposé à la fin des actions en cours' $false
+        return
+    }
+    # demandes reportées par les éléments précédents de la chaîne : une seule question
+    if ($Intro -and $Sync.RebootDeferred) {
+        $m = Get-DeferredReboot (@($Sync.RebootDeferred) + @(@{ Intro = $Intro; Reason = $Reason })); $Sync.RebootDeferred = $null
+        $Intro = $m.Intro; $Reason = $m.Reason
+    }
     # « Redémarrer à la fin si nécessaire » coché : redémarrage dans 2 min sans question (annulable dans la carte Windows Update)
     if ($Intro -and $Sync.AutoReboot) {
         Invoke-ScheduledReboot 120 $Reason
@@ -500,6 +528,8 @@ function Stop-ScheduledReboot {
         return
     }
     $Sync.RebootAt = $null; $Sync.WuShown = $null; Save-RebootAt; Show-RebootCountdown
+    # file d'attente débloquée : suite lancée par le minuteur (Watch-Oem)
+    try { Update-QueueInfo } catch { Write-Ignored 'File d''attente' $_ }
     Write-UiLog 'Redémarrage programmé annulé.'
     Add-SessionEvent 'Redémarrage' 'Redémarrage programmé' 'annulé' 'warn'
 }
@@ -525,7 +555,9 @@ function Start-AllUpdateSearch {
 function Update-AllSearchButton {
     Update-AllInstallButton
     if ($InfoUI.AllSearchBtn) {
-        $InfoUI.AllSearchBtn.IsEnabled = -not $Sync.Running -and -not ($Sync.WuSearching -and ($Sync.OemRunning -or $Sync.OemInstalling))
+        $InfoUI.AllSearchBtn.IsEnabled = -not $Sync.Running -and -not $Sync.OemInstalling -and -not ($Sync.WuSearching -and $Sync.OemRunning)
+        $InfoUI.AllSearchBtn.ToolTip = $(if ($Sync.OemInstalling) { 'Installation des mises à jour constructeur en cours : recherche possible une fois terminée' } else { $null })
+        [Windows.Controls.ToolTipService]::SetShowOnDisabled($InfoUI.AllSearchBtn, $true)
     }
 }
 function Update-WuButton {
@@ -533,7 +565,7 @@ function Update-WuButton {
     $busy = [bool]$Sync.WuSearching
     $InfoUI.WuCancelBtn.Visibility = $(if ($busy -and -not $Sync.WuCancel) { 'Visible' } else { 'Collapsed' })
     $InfoUI.WuSearchBtn.Visibility = $(if ($busy -and -not $Sync.WuCancel) { 'Collapsed' } else { 'Visible' })
-    $InfoUI.WuSearchBtn.IsEnabled = -not $busy -and -not $Sync.Running
+    $InfoUI.WuSearchBtn.IsEnabled = -not $busy -and -not $Sync.Running -and -not $Sync.OemInstalling
     Update-AllSearchButton
     Update-WuPauseButton
 }
@@ -599,7 +631,7 @@ function Show-WuPending {
     $InfoUI.WuUnRebootBtn.Visibility = $(if ($hasRb -and $planned) { 'Visible' } else { 'Collapsed' })
     $InfoUI.WuProg = $null
     if (-not $w) {
-        if ($Sync.WuCancel -or -not $Sync.WuSearching) { Add-StateLine $InfoUI.WuPanel $(if ($Sync.WuCancel) { 'Recherche annulée' } else { 'Lecture de Windows Update...' }) 'MutedBrush' }
+        if ($Sync.WuCancel -or -not $Sync.WuSearching) { Add-StateLine $InfoUI.WuPanel $(if ($Sync.WuCancel) { 'Recherche annulée' } elseif ($Sync.WuSearchDeferred) { 'Nouvelle lecture de Windows Update après les mises à jour constructeur' } else { 'Lecture de Windows Update...' }) 'MutedBrush' }
         else { $InfoUI.WuProg = Add-ProgressLine $InfoUI.WuPanel ''; Update-WuProgress }
         $InfoUI.WuBtn.IsEnabled = $false; $InfoUI.WuAge.Text = ''; return
     }

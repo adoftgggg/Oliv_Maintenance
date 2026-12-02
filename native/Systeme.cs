@@ -15,6 +15,18 @@ public static class Shell {
     [DllImport("shell32.dll")] static extern void SHChangeNotify(int e, uint f, IntPtr a, IntPtr b);
     public static void NotifyShellRefresh() { SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero); }
     public static bool NotifySettingChange(string section) { IntPtr r; return SendMessageTimeout(new IntPtr(0xFFFF), 0x001A, IntPtr.Zero, section, 2, 1000, out r) != IntPtr.Zero; }
+    // réglages de l'Explorateur appliqués : une seule diffusion groupée, faite dans un fil du pool .NET (le fil d'interface
+    // n'attend plus les fenêtres lentes) ; SMTO_ABORTIFHUNG et 300 ms au plus par fenêtre, puis rafraîchissement des
+    // fenêtres de l'Explorateur si demandé. Échecs ignorés (notification de confort, le réglage est déjà écrit).
+    public static void NotifyShellChangeAsync(string[] sections, bool refresh) {
+        string[] secs = sections == null ? new string[0] : (string[])sections.Clone();
+        System.Threading.ThreadPool.QueueUserWorkItem(delegate(object o) {
+            try {
+                foreach (string s in secs) { IntPtr r; SendMessageTimeout(new IntPtr(0xFFFF), 0x001A, IntPtr.Zero, s, 2, 300, out r); }
+                if (refresh) NotifyShellRefresh();
+            } catch { }
+        });
+    }
     // chaîne indirecte « @%SystemRoot%\system32\input.dll,-5000 » (noms traduits des claviers) ; null si introuvable
     [DllImport("shlwapi.dll", CharSet = CharSet.Unicode)] static extern int SHLoadIndirectString(string src, StringBuilder buf, int cch, IntPtr res);
     public static string Indirect(string s) { StringBuilder b = new StringBuilder(512); return SHLoadIndirectString(s, b, 512, IntPtr.Zero) == 0 ? b.ToString() : null; }
@@ -175,6 +187,13 @@ public static class WinPlace {
     // Windows (WindowChrome) ; sans effet avant Windows 11 (attribut inconnu : code d'erreur renvoyé, ignoré)
     [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h, int attr, ref int value, int size);
     public static bool RoundCorners(IntPtr h) { int v = 2; return DwmSetWindowAttribute(h, 33, ref v, 4) == 0; }
+    // barre de titre native en mode sombre ou clair (DWMWA_USE_IMMERSIVE_DARK_MODE = 20, Windows 10 20H1 et suivants ;
+    // 19 sur les versions antérieures de Windows 10) : boîtes de dialogue qui gardent la barre de Windows
+    public static bool DarkTitle(IntPtr h, bool dark) {
+        int v = dark ? 1 : 0;
+        if (DwmSetWindowAttribute(h, 20, ref v, 4) == 0) return true;
+        return DwmSetWindowAttribute(h, 19, ref v, 4) == 0;
+    }
     public static int[] Overhang(IntPtr h) {
         RC w; if (!GetWindowRect(h, out w)) return null;
         MI i = new MI(); i.Size = Marshal.SizeOf(typeof(MI));
@@ -211,5 +230,11 @@ public static class VolWatch {
         }
         Vols = l.ToArray(); Sig = sig.ToString(); System.Threading.Interlocked.Increment(ref stamp);
     }
+}
+// Points de restauration : suppression par l'API de la Restauration du système (srclient.dll, SRRemoveRestorePoint) avec le
+// numéro de séquence du point ; Windows ne retire que le cliché de ce point. Code Win32 renvoyé (0 = supprimé).
+public static class RestorePt {
+    [DllImport("srclient.dll")] static extern uint SRRemoveRestorePoint(uint seq);
+    public static int Remove(uint seq) { return (int)SRRemoveRestorePoint(seq); }
 }
 }

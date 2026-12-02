@@ -47,17 +47,20 @@ function Add-SearchUnit($Root, [string]$Page, [string]$Card, $List) {
         $tag = "$($Root.Tag)"; $st = $Root.Style
         if ($tag -like 'card:*') {
             $Card = $tag.Substring(5)
+            # carte masquée par l'utilisateur : ni elle ni ses lignes dans les résultats (avant : résultat qui n'ouvrait rien)
+            if ($HiddenCards -and $HiddenCards.Contains("$Page|$Card")) { return }
             [void]$List.Add(@{ Page = $Page; Card = $Card; Title = $Card; Body = ''; El = $Root; Kind = 'card' })
         }
-        elseif ($st -and ($st -eq $Window.TryFindResource('Panel'))) {
+        elseif ($st -and ($st -eq $SearchUI.St.Panel)) {
             # carte décrite en XAML : titre = premier texte de style Section
             $acc = [Collections.ArrayList]::new(); Get-UiText $Root $acc
             if ($acc.Count) {
                 $Card = "$($acc[0])"
+                if ($HiddenCards -and $HiddenCards.Contains("$Page|$Card")) { return }
                 [void]$List.Add(@{ Page = $Page; Card = $Card; Title = $Card; Body = (@($acc | Select-Object -Skip 1) -join ' '); El = $Root; Kind = 'card' })
             }
         }
-        elseif ($tag -eq 'kv' -or ($st -and ($st -eq $Window.TryFindResource('HoverPlain') -or $st -eq $Window.TryFindResource('HoverLine') -or $st -eq $Window.TryFindResource('HoverRow')))) {
+        elseif ($tag -eq 'kv' -or ($st -and ($st -eq $SearchUI.St.Plain -or $st -eq $SearchUI.St.Line -or $st -eq $SearchUI.St.Row))) {
             $acc = [Collections.ArrayList]::new(); Get-UiText $Root $acc
             if ($acc.Count) {
                 $tip = "$($Root.ToolTip)"; if ($Root.ToolTip -isnot [string]) { $tip = '' }
@@ -79,10 +82,15 @@ function Add-SearchUnit($Root, [string]$Page, [string]$Card, $List) {
 }
 function Update-SearchIndex {
     Initialize-Search
-    if (-not $Lazy.Done) { New-DeferredPage }
+    # pages de réglages en attente de la lecture anticipée : index fait sans elles (refait à la fin de leur construction,
+    # 73-pages-differees.ps1), plutôt que de figer la saisie
+    if (-not $Lazy.Done -and -not ($Lazy.Steps -and (Test-LazyPreWait (Get-LazyElapsed)))) { New-DeferredPage }
+    # styles des lignes lus une fois par reconstruction (avant : jusqu'à 4 recherches de ressource par bordure)
+    $SearchUI.St = @{ Panel = $Window.TryFindResource('Panel'); Plain = $Window.TryFindResource('HoverPlain'); Line = $Window.TryFindResource('HoverLine'); Row = $Window.TryFindResource('HoverRow') }
     if (-not $SetUI.Built) { New-SettingsPage }
     $list = [Collections.ArrayList]::new()
-    foreach ($p in $PageNames) { Add-SearchUnit $Ui["Page$p"] $p '' $list }
+    # onglets masqués par l'utilisateur : hors de la recherche (avant : un résultat ouvrait un onglet absent de la barre)
+    foreach ($p in $PageNames) { if ($HiddenTabs -and $HiddenTabs.Contains("$p")) { continue }; Add-SearchUnit $Ui["Page$p"] $p '' $list }
     Add-SearchUnit $Ui.SettingsPanel 'Settings' '' $list
     # Paramètres : cartes des rubriques non affichées (détachées) indexées aussi
     if ($SetUI.SecCards) { foreach ($c in $SetUI.SecCards.Values) { if (-not $c.Parent) { Add-SearchUnit $c 'Settings' '' $list } } }
@@ -233,10 +241,12 @@ function Open-SearchResult([int]$I) {
     }
     [void]$Window.Dispatcher.BeginInvoke([Action]{
         try {
-            # parents repliés (catégorie du Nettoyage, liste réduite) : rouverts pour rendre l'élément visible
+            # parents repliés (catégorie du Nettoyage, liste réduite) : rouverts pour rendre l'élément visible ; jamais une
+            # carte (repliée par son propre code parce qu'elle est vide, ou masquée : avant, carte vide remise en Visible)
             $p = $el
             while ($p) {
-                if ($p -is [Windows.UIElement] -and "$($p.Visibility)" -eq 'Collapsed' -and $p -ne $el) { $p.Visibility = 'Visible' }
+                $isCard = $p -is [Windows.Controls.Border] -and ("$($p.Tag)" -like 'card:*' -or ($SearchUI.St -and $p.Style -and $p.Style -eq $SearchUI.St.Panel))
+                if ($p -is [Windows.UIElement] -and "$($p.Visibility)" -eq 'Collapsed' -and $p -ne $el -and -not $isCard) { $p.Visibility = 'Visible' }
                 $p = [Windows.LogicalTreeHelper]::GetParent($p)
             }
             $el.BringIntoView()
@@ -297,11 +307,11 @@ function Update-SearchLayout {
         # quand les onglets changent de largeur (pastille de modifications en attente, format des onglets) ;
         # sinon centré dans l'espace libre entre les onglets et les boutons de droite
         $hb = $Ui.HeaderBar; $hw = $hb.ActualWidth
-        $l = $hb.ColumnDefinitions[0].ActualWidth + 12; $r = $hw - $hb.ColumnDefinitions[2].ActualWidth - $hb.ColumnDefinitions[3].ActualWidth - 12
+        $l = $hb.ColumnDefinitions[0].ActualWidth + 12; $r = $hw - $hb.ColumnDefinitions[2].ActualWidth - 12
         $sym = 2 * [math]::Min($hw / 2 - $l, $r - $hw / 2)
         if ($sym -ge 220) {
             [Windows.Controls.Grid]::SetColumn($Ui.SearchBox, 0)
-            [Windows.Controls.Grid]::SetColumnSpan($Ui.SearchBox, 4)
+            [Windows.Controls.Grid]::SetColumnSpan($Ui.SearchBox, 3)
             $w = $sym
         }
         else { [Windows.Controls.Grid]::SetColumn($Ui.SearchBox, 1); [Windows.Controls.Grid]::SetColumnSpan($Ui.SearchBox, 1); $w = $avail }

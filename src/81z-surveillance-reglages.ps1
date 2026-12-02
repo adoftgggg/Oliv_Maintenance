@@ -1,25 +1,43 @@
 # ---------- Réglages modifiés en dehors de l'application, et mise à jour de Windows
-# État de référence : valeurs de tous les réglages au dernier passage de l'application (_etat\reglages-reference.json, avec
+# État de référence : valeurs de tous les réglages au dernier passage de l'application (_etat\reglages-reference-<SID>.json, avec
 # la build et la version de Windows). Mis à jour à chaque réglage appliqué par l'application et à la fermeture. À l'ouverture
 # (une fois l'interface au repos), comparaison avec les valeurs du moment : un réglage qui a changé sans l'application (Windows,
 # une mise à jour, un autre logiciel, une stratégie) est signalé par un bandeau d'activité ; si la version de Windows a changé
 # entre-temps (mise à jour de fonctionnalité), le bandeau le dit et propose de réappliquer la configuration d'avant.
-$TweakRefFile = Join-Path (Get-LogPath 'Etat') 'reglages-reference.json'
+# référence propre à chaque compte (SID dans le nom du fichier) : les réglages HKCU sont ceux du compte de la session. Avant :
+# un fichier commun, le compte B comparé aux valeurs du compte A (faux écarts, « rétablir » recopiait les choix de A). L'ancien
+# fichier commun (reglages-reference.json, sans SID : compte d'origine inconnu) est ignoré et laissé sur le disque.
+function Get-TweakRefPath([string]$Dir, [string]$Sid) {
+    if ($Sid -notmatch '^S-1-[0-9-]+$') { $Sid = 'inconnu' }
+    Join-Path $Dir ('reglages-reference-{0}.json' -f $Sid)
+}
+# compte dont la ruche HKCU est lue : utilisateur de la session, ou compte du processus en repli (HKCU du processus)
+$TweakRefSid = $(if ($HkuSidOk) { $UserSid } else { ([Security.Principal.WindowsIdentity]::GetCurrent()).User.Value })
+$TweakRefFile = Get-TweakRefPath (Get-LogPath 'Etat') $TweakRefSid
 $GameTweakIds = 'PowerPlan', 'Hags', 'MousePrecision', 'GameModeWin'
 $TweakWatch = @{ Row = $null; Diff = @(); Checked = $false }
 function Get-WinVersionTag { '{0}|{1}' -f $Build, $WinDisplayVer }
+# écriture atomique (Write-FileAtomic, version précédente en .bak) et lecture avec repli sur le .bak (Read-JsonState) :
+# avant, un fichier tronqué par une coupure était traité comme absent et réécrit avec les valeurs du moment, sans message
+# (les changements faits hors de l'application entre-temps n'étaient plus signalés). Aucun des deux lisible : copies
+# .illisible gardées, nouvelle référence posée (sinon plus jamais de comparaison).
+# référence d'un autre compte (SID enregistré différent, fichier copié) : ignorée, comme une 1re ouverture
+function Read-TweakReference {
+    $d = (Read-JsonState $TweakRefFile 'Réglages de référence').Data
+    if ($d -and "$($d.Sid)" -and "$($d.Sid)" -ne $TweakRefSid) { return $null }
+    $d
+}
 function Save-TweakReference {
     if (-not $TweakWatch.Checked) { return }   # rien d'écrit avant la comparaison de l'ouverture (sinon les écarts seraient effacés)
     $vals = [ordered]@{}; foreach ($r in @($TweakRows)) { if ($r.Tweak -and $r.Enabled -and $null -ne $r.Current) { $vals["$($r.Tweak.Id)"] = $r.Current } }
     if (-not $vals.Count) { return }
-    try { [IO.File]::WriteAllText($TweakRefFile, (ConvertTo-Json -InputObject ([ordered]@{ Win = (Get-WinVersionTag); Game = [bool](Get-GameModeOn); Display = "$WinDisplayVer"; Build = $Build; Date = [DateTime]::Now.ToString('o'); Values = $vals }) -Depth 3), [Text.UTF8Encoding]::new($false)) }
+    try { Write-FileAtomic $TweakRefFile (ConvertTo-Json -InputObject ([ordered]@{ Sid = $TweakRefSid; Win = (Get-WinVersionTag); Game = [bool](Get-GameModeOn); Display = "$WinDisplayVer"; Build = $Build; Date = [DateTime]::Now.ToString('o'); Values = $vals }) -Depth 3) }
     catch { Write-Ignored 'Réglages de référence' $_ }
 }
 # changement fait par l'application (réglage, mode jeu, restauration) : valeurs relues et reportées tout de suite dans la
 # référence, même avant la comparaison de l'ouverture (sinon la volonté de l'utilisateur était signalée comme un écart)
 function Update-TweakReference([string[]]$Ids) {
-    $ref = $null
-    if (Test-Path -LiteralPath $TweakRefFile) { try { $ref = Get-Content -LiteralPath $TweakRefFile -Raw -Encoding UTF8 | ConvertFrom-Json } catch { $ref = $null } }
+    $ref = Read-TweakReference
     if (-not $ref) { if ($TweakWatch.Checked) { Save-TweakReference }; return }
     $vals = [ordered]@{}; foreach ($p in $ref.Values.PSObject.Properties) { $vals[$p.Name] = $p.Value }
     foreach ($id in $Ids) {
@@ -28,14 +46,16 @@ function Update-TweakReference([string[]]$Ids) {
     }
     # écart déjà signalé pour ces réglages : retiré du bandeau
     if ($TweakWatch.Diff) { $TweakWatch.Diff = @($TweakWatch.Diff | Where-Object { "$($_.R.Tweak.Id)" -notin $Ids }); if (-not $TweakWatch.Diff.Count) { Close-TweakDriftBanner } }
-    try { [IO.File]::WriteAllText($TweakRefFile, (ConvertTo-Json -InputObject ([ordered]@{ Win = "$($ref.Win)"; Game = [bool](Get-GameModeOn); Display = "$($ref.Display)"; Build = $ref.Build; Date = [DateTime]::Now.ToString('o'); Values = $vals }) -Depth 3), [Text.UTF8Encoding]::new($false)) }
+    try { Write-FileAtomic $TweakRefFile (ConvertTo-Json -InputObject ([ordered]@{ Sid = $TweakRefSid; Win = "$($ref.Win)"; Game = [bool](Get-GameModeOn); Display = "$($ref.Display)"; Build = $ref.Build; Date = [DateTime]::Now.ToString('o'); Values = $vals }) -Depth 3) }
     catch { Write-Ignored 'Réglages de référence' $_ }
 }
 function Test-TweakReference {
     if ($TweakWatch.Checked) { return }
+    # lecture anticipée des réglages lents encore en cours : comparaison reportée de 3 s (construction des pages sans
+    # attente sur le fil d'interface, valeurs de la lecture anticipée utilisées)
+    if (-not $Lazy.Done -and $Lazy.Steps -and (Test-LazyPreWait (Get-LazyElapsed))) { $TweakWatch.Timer.Interval = [TimeSpan]::FromSeconds(3); $TweakWatch.Timer.Start(); return }
     if (-not $Lazy.Done) { New-DeferredPage }
-    $ref = $null
-    if (Test-Path -LiteralPath $TweakRefFile) { try { $ref = Get-Content -LiteralPath $TweakRefFile -Raw -Encoding UTF8 | ConvertFrom-Json } catch { Write-Ignored 'Réglages de référence' $_ } }
+    $ref = Read-TweakReference
     $TweakWatch.Checked = $true
     if (-not $ref) { Save-TweakReference; return }   # 1re ouverture : référence posée, rien à comparer
     # valeurs relues maintenant (la ligne garde la valeur de sa construction) ; seules les valeurs encore applicables sont comparées
@@ -77,14 +97,14 @@ function Close-TweakDriftBanner {
 function Restore-TweakReference {
     $diff = @($TweakWatch.Diff); if (-not $diff.Count) { Close-TweakDriftBanner; return }
     if ($Sync.Running) { Show-Info 'Une tâche est en cours : rétablir les réglages une fois terminée.'; return }
-    if (-not (Confirm-List ('Rétablir {0} {1} ?' -f $diff.Count, (Get-Plural $diff.Count 'réglage' 'réglages')) @($diff | ForEach-Object { $_.Line }) 'Valeur actuelle > valeur rétablie (celle du dernier passage de l''application). Un instantané des réglages actuels est enregistré avant.' 'Rétablir')) { return }
+    if (-not (Confirm-List ('Rétablir {0} {1} ?' -f $diff.Count, (Get-Plural $diff.Count 'réglage' 'réglages')) (@($diff | ForEach-Object { $_.Line }) + @(Get-TweakDataLossLine $diff | ForEach-Object { 'Attention : ' + $_ })) 'Valeur actuelle > valeur rétablie (celle du dernier passage de l''application). Un instantané des réglages actuels est enregistré avant.' 'Rétablir')) { return }
     Save-TweakSnapshot 'Avant le rétablissement des réglages modifiés hors de l''application' @($diff | ForEach-Object { $_.Line })
     foreach ($d in $diff) { Invoke-TweakChange $d.R $d.V }
     Update-ApplyButton
     Close-TweakDriftBanner; $TweakWatch.Diff = @()
     Save-TweakReference
     Write-UiLog ('{0} {1}.' -f $diff.Count, (Get-Plural $diff.Count 'réglage rétabli' 'réglages rétablis')) 'OK'
-    Add-SessionEvent 'Réglages' 'Réglages modifiés hors de l''application' ('{0} rétabli(s)' -f $diff.Count) 'ok'
+    Add-SessionEvent 'Réglages' 'Réglages modifiés hors de l''application' ('{0} {1}' -f $diff.Count, (Get-Plural $diff.Count 'rétabli' 'rétablis')) 'ok'
     Show-Toast ('{0} {1}' -f $diff.Count, (Get-Plural $diff.Count 'réglage rétabli' 'réglages rétablis'))
 }
 # comparaison lancée une fois l'application au repos (pages de réglages construites en arrière-plan d'interface)

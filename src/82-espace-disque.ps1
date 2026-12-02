@@ -106,9 +106,9 @@ function Show-SpaceAnalyzer {
       <Border DockPanel.Dock="Left" Height="30" Padding="2,0" Margin="0,0,12,0" CornerRadius="6" Background="{DynamicResource BgBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" VerticalAlignment="Center"
               ToolTip="Taille du texte de la liste (80 à 150 %) : Ctrl + molette ou Ctrl + / Ctrl -, clic sur le pourcentage ou Ctrl + 0 pour revenir à 100 %">
         <StackPanel Orientation="Horizontal">
-          <Button x:Name="ZoomOut" Style="{DynamicResource IconBtn}" Width="28" Height="26" FontSize="12" Content="&#xE71F;"/>
+          <Button x:Name="ZoomOut" Style="{DynamicResource IconBtn}" Width="28" Height="26" FontSize="12" Content="&#xE71F;" ToolTip="Réduire le texte"/>
           <TextBlock x:Name="ZoomTxt" Foreground="{DynamicResource MutedBrush}" FontSize="12" Width="44" TextAlignment="Center" VerticalAlignment="Center" Cursor="Hand" Text="100 %"/>
-          <Button x:Name="ZoomIn" Style="{DynamicResource IconBtn}" Width="28" Height="26" FontSize="12" Content="&#xE8A3;"/>
+          <Button x:Name="ZoomIn" Style="{DynamicResource IconBtn}" Width="28" Height="26" FontSize="12" Content="&#xE8A3;" ToolTip="Agrandir le texte"/>
         </StackPanel>
       </Border>
       <TextBlock x:Name="Status" Foreground="{DynamicResource MutedBrush}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
@@ -139,7 +139,9 @@ function Show-SpaceAnalyzer {
         if ($f) { Set-TreeTarget $f }
     })
     $TreeUI.Go.Add_Click({ Start-TreeScan })
-    $TreeUI.Stop.Add_Click({ [_OlivM.DirScan]::Cancel = $true; $TreeUI.Status.Text = 'Annulation en cours...' })
+    # clic pris en compte : bouton grisé et « Annulation en cours » gardé jusqu'à la fin du dossier en cours (avant : message
+    # remplacé par la progression au tic suivant, bouton toujours actif)
+    $TreeUI.Stop.Add_Click({ [_OlivM.DirScan]::Cancel = $true; $TreeUI.Stop.IsEnabled = $false; $TreeUI.Status.Text = 'Annulation en cours...' })
     $TreeUI.Up.Add_Click({ if ($TreeUI.Stack.Count) { $TreeUI.Stack.RemoveAt($TreeUI.Stack.Count - 1); Show-TreeNode } })
     $TreeUI.Open.Add_Click({ if ($TreeUI.Node) { Start-Process explorer.exe -ArgumentList ('"{0}"' -f $TreeUI.Node.Path) } })
     $TreeUI.Map.Add_SizeChanged({ if ($TreeUI.Node) { Show-TreeMap; if ($TreeUI.Sel) { Set-TreeSelection $TreeUI.Sel } } })
@@ -183,7 +185,7 @@ function Update-TreeDrive {
         $b.Height = 30; $b.Padding = New-Thickness 10 0 10 0; $b.Margin = New-Thickness 0 0 6 0
         $fr = Format-SizeUi $v.Free
         $b.ToolTip = '{0} sur {1}{2}' -f $(if ($v.Free -le 0) { 'Plein' } else { '{0} {1}' -f $fr, (Get-PluralOf $fr 'libre' 'libres') }), (Format-SizeUi $v.Total), $(if ($v.Rem) { '  ·  amovible' } else { '' })
-        $b.DataContext = $v.Name; $b.Tag = $(if ($v.Name -eq $TreeUI.Target) { 'on' } else { '' }); Set-TreeDriveLock $b ([bool]$TreeUI.Job)
+        $b.DataContext = $v.Name; $b.Tag = $(if ($v.Name -eq $TreeUI.Target) { 'on' } else { '' }); Set-TreeDriveLock $b ([bool]($TreeUI.Job -or $TreeUI.DelJob))
         $b.Add_Click({ param($s, $e) Set-TreeTarget $s.DataContext })
         [void]$TreeUI.Drives.Children.Add($b); [void]$TreeUI.DriveBtns.Add($b)
     }
@@ -193,12 +195,13 @@ function Update-TreeDrive {
     }
 }
 function Set-TreeTarget([string]$Path) {
-    if ($TreeUI.Job) { return }
+    if ($TreeUI.Job -or $TreeUI.DelJob) { return }
     $TreeUI.Target = $Path; $TreeUI.PathText.Text = $Path
     foreach ($b in $TreeUI.DriveBtns) { $b.Tag = $(if ($b.DataContext -eq $Path) { 'on' } else { '' }) }
 }
+# suppression en cours : pas d'analyse (avant : analyse lancée puis plus jamais suivie, fenêtre bloquée sur « Analyse en cours »)
 function Start-TreeScan {
-    if ($TreeUI.Job) { return }
+    if ($TreeUI.Job -or $TreeUI.DelJob) { return }
     # emplacement disparu (clé USB retirée, dossier supprimé) : dit dans la ligne d'état (avant : clic sans aucune réponse)
     if (-not (Test-Path -LiteralPath $TreeUI.Target)) { $TreeUI.Status.Text = "Emplacement introuvable : $($TreeUI.Target) (lecteur retiré ou dossier supprimé)."; return }
     $TreeUI.Root = $null
@@ -268,10 +271,12 @@ function Get-TreeScanProgress([double]$Bytes, [double]$Used, [int]$Done, [int]$T
     @{ Pct = 0; Text = $(if ($Bytes -gt 0) { '{0} lus' -f (Format-SizeUi $Bytes) } else { 'Lecture en cours' }) }
 }
 function Update-TreeScan {
-    if ($TreeUI.DelJob) { if ($TreeUI.DelJob.Handle.IsCompleted) { Complete-TreeDelete; $TreeUI.Timer.Stop() }; return }
+    # fin de suppression : minuteur gardé si une analyse est aussi suivie (défense, Start-TreeScan la refuse pendant une suppression)
+    if ($TreeUI.DelJob) { if ($TreeUI.DelJob.Handle.IsCompleted) { Complete-TreeDelete; if (-not $TreeUI.Job) { $TreeUI.Timer.Stop() } }; return }
     $j = $TreeUI.Job; if (-not $j) { $TreeUI.Timer.Stop(); return }
     $el = [DateTime]::Now - $TreeUI.Start
     if (-not $j.Handle.IsCompleted) {
+        if ([_OlivM.DirScan]::Cancel) { $TreeUI.Status.Text = 'Annulation en cours (fin du dossier en cours)...'; return }
         $p = Get-TreeScanProgress ([double][_OlivM.DirScan]::Bytes) $TreeUI.Used ([_OlivM.DirScan]::TopDone) ([_OlivM.DirScan]::TopTotal)
         $TreeUI.Prog.Value = $p.Pct
         $head = ('Analyse en cours  ·  {0}{1}  ·  {2:N0} ' + (Get-Plural ([_OlivM.DirScan]::Scanned) 'fichier' 'fichiers') + '  ·  {3:mm\:ss}  ·  ') -f $(if ($p.Pct -gt 0) { "$($p.Pct) %  ·  " } else { '' }), $p.Text, [_OlivM.DirScan]::Scanned, $el
@@ -363,12 +368,20 @@ function Start-TreeDelete($Item, [bool]$Recycle) {
     $what = $(if ($Item.IsDir) { 'le dossier' } else { 'le fichier' })
     $how = $(if ($Recycle) { "Mettre $what à la corbeille ?" } else { "Supprimer définitivement $what ?" })
     $det = "{0}`n{1}{2}" -f $Item.Path, (Format-SizeUi $Item.Size), $(if ($Item.IsDir) { '  ·  {0:N0} {1}' -f $Item.Files, (Get-Plural $Item.Files 'fichier' 'fichiers') } else { '' })
-    $note = $(if ($Recycle) { 'Restauration possible depuis la corbeille. Un élément trop volumineux pour la corbeille peut être supprimé définitivement par Windows.' } else { 'Suppression sans passer par la corbeille : aucune restauration possible.' })
+    # application élevée avec un autre compte administrateur que celui de la session : Windows place l'élément dans la
+    # corbeille de ce compte-là, invisible depuis la session de l'utilisateur (avant : « restauration possible depuis la
+    # corbeille » sans plus de précision)
+    $other = $(try { $UserSid -and [Security.Principal.WindowsIdentity]::GetCurrent().User.Value -ne $UserSid } catch { $false })
+    $note = $(if ($Recycle -and $other) { "Élément placé dans la corbeille du compte administrateur $env:USERDOMAIN\$env:USERNAME (l'application tourne sous ce compte) : il n'apparaîtra pas dans la corbeille de $UserName, restauration seulement depuis une session de ce compte. Un élément trop volumineux pour la corbeille peut être supprimé définitivement par Windows." }
+        elseif ($Recycle) { 'Restauration possible depuis la corbeille. Un élément trop volumineux pour la corbeille peut être supprimé définitivement par Windows.' } else { 'Suppression sans passer par la corbeille : aucune restauration possible.' })
     if (-not (Confirm-Action ("$how`n`n$det`n`n$note"))) { return }
     $Sync.TreeDel = @{ Path = $Item.Path; Recycle = $Recycle }; $Sync.TreeDelResult = $null
     $TreeUI.DelItem = $Item
     $TreeUI.DelJob = New-PsJob '$d = $Sync.TreeDel; $rc = [_OlivM.DirScan]::Delete($d.Path, [bool]$d.Recycle); $Sync.TreeDelResult = @{ Code = $rc; Exists = (Test-Path -LiteralPath $d.Path) }'
     $TreeUI.Status.Text = "Suppression en cours : $($Item.Path)"; $TreeUI.Prog.Visibility = 'Visible'
+    # pendant la suppression : ni analyse, ni changement d'emplacement (rétablis par Complete-TreeDelete)
+    $TreeUI.Go.Visibility = 'Collapsed'; $TreeUI.Pick.IsEnabled = $false
+    foreach ($b in $TreeUI.DriveBtns) { Set-TreeDriveLock $b $true }
     Write-UiLog ('{0} : {1} ({2})' -f $(if ($Recycle) { 'Mise à la corbeille' } else { 'Suppression définitive' }), $Item.Path, (Format-SizeUi $Item.Size))
     $TreeUI.Timer.Start()
 }
@@ -389,7 +402,8 @@ function Complete-TreeDelete {
     $j = $TreeUI.DelJob; $it = $TreeUI.DelItem; $TreeUI.DelJob = $null; $TreeUI.DelItem = $null
     try { [void]$j.PS.EndInvoke($j.Handle) } catch {}
     try { $j.PS.Runspace.Dispose(); $j.PS.Dispose() } catch {}
-    $TreeUI.Prog.Visibility = 'Collapsed'
+    $TreeUI.Prog.Visibility = 'Collapsed'; $TreeUI.Go.Visibility = 'Visible'; $TreeUI.Pick.IsEnabled = $true
+    foreach ($b in $TreeUI.DriveBtns) { Set-TreeDriveLock $b $false }
     $r = $Sync.TreeDelResult
     if ($r -and -not $r.Exists) {
         # retrait de l'élément et mise à jour des tailles jusqu'à la racine

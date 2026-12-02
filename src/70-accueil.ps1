@@ -302,7 +302,7 @@ function Initialize-InfoPage {
 
     $c = New-Card 'Imprimantes' '' ([string][char]0xE749)
     $InfoUI.PrnPanel = [Windows.Controls.StackPanel]::new(); [void]$c.Body.Children.Add($InfoUI.PrnPanel)
-    [void](Add-CardIcon $c 0xE72C 'Actualiser' { $Sync.PrnRequest = $true })
+    [void](Add-CardIcon $c 0xE72C 'Actualiser' { param($s, $e) Request-CardRefresh $s 'InfoPrn' 'Imprimantes relues' })
     Add-InfoCard $c $Ui.InfoMid
     Update-Printer
 
@@ -407,7 +407,7 @@ function Initialize-InfoPage {
     $c = New-Card 'Stockage' '' ([string][char]0xEDA2)
     $InfoUI.VolPanel  = [Windows.Controls.StackPanel]::new(); [void]$c.Body.Children.Add($InfoUI.VolPanel)
     $InfoUI.DiskPanel = [Windows.Controls.StackPanel]::new(); [void]$c.Body.Children.Add($InfoUI.DiskPanel)
-    [void](Add-CardIcon $c 0xE72C 'Actualiser la santé des disques' { $Sync.DiskRequest = $true })
+    [void](Add-CardIcon $c 0xE72C 'Actualiser la santé des disques' { param($s, $e) Request-CardRefresh $s 'InfoDisk' 'Santé des disques relue' })
     Add-InfoCard $c $Ui.InfoRight
 
     $InfoUI.F = $f; $InfoUI.Vols = @{}; $InfoUI.VolSig = ''; $InfoUI.DiskSig = ''; $InfoUI.NetSig = ''

@@ -6,14 +6,17 @@
     1. Concatène src\*.ps1 dans l'ordre alphabétique (préfixe numérique = ordre de chargement).
     2. Inscrit la version (fichier VERSION ou -Version) et la date de compilation (heure de Paris).
        Compile native\*.cs en une DLL embarquée compressée dans le script ($NativeDll, chargée en mémoire au démarrage).
-    3. Contrôles bloquants : syntaxe PowerShell du script principal et de chaque script embarqué (here-strings),
-       XAML bien formé, caractères interdits (BMP > U+07FF, U+2010-U+201F), absence de BOM.
-       Analyse statique PSScriptAnalyzer (tools\PSScriptAnalyzerSettings.psd1) si le module est installé.
+    3. Contrôles bloquants : version et date bien inscrites, syntaxe PowerShell du script principal et de chaque script
+       embarqué (here-strings), fonctions définies deux fois dans un même script, XAML bien formé, caractères interdits
+       (BMP > U+07FF, U+2010-U+201F), absence de BOM, mentions interdites dans tous les fichiers texte du projet,
+       [math]::Min / Max avec un entier littéral en premier argument ; lancer.ps1 : syntaxe, BOM et caractères ;
+       tools\*.ps1 : syntaxe. Analyse statique PSScriptAnalyzer (tools\PSScriptAnalyzerSettings.psd1) des sources, des
+       scripts embarqués, de lancer.ps1 et de tools\*.ps1 si le module est installé.
     4. Exécute les tests unitaires (tests\Run-Tests.ps1).
-    5. Écrit dist\Oliv_Maintenance.cmd en UTF-8 sans BOM, fins de ligne CRLF.
-    6. Compile le lanceur dist\Oliv_Maintenance_<version>.exe (launcher\Lanceur.cs, script embarqué compressé, manifeste
+    5. Compile le lanceur dist\Oliv_Maintenance_<version>.exe (launcher\Lanceur.cs et native\Droits.cs, script embarqué compressé, manifeste
        requireAdministrator, icône, version). Windows PowerShell 5.1 uniquement : sous PowerShell 7, seule la syntaxe
        est contrôlée si le compilateur Mono (mcs) est présent.
+    6. Écrit dist\Oliv_Maintenance.cmd en UTF-8 sans BOM, fins de ligne CRLF.
 
 .PARAMETER SkipTests
     N'exécute pas tests\Run-Tests.ps1 avant l'écriture du livrable (déconseillé).
@@ -94,6 +97,9 @@ foreach ($f in $files) {
 $code = $sb.ToString().TrimEnd("`n")
 $code = [regex]::Replace($code, "(?m)^\`$AppVersion = '[^']*'", "`$AppVersion = '$ver'")
 $code = [regex]::Replace($code, "(?m)^\`$BuildDate  = '[^']*'", "`$BuildDate  = '$stamp'")
+# motif qui ne correspond plus (alignement modifié dans les sources) : avant, aucune erreur et livrable à l'ancienne version
+if (-not $code.Contains("`n`$AppVersion = '$ver'")) { throw "Version non inscrite : ligne `$AppVersion = '...' introuvable en début de ligne dans src\" }
+if (-not $code.Contains("`n`$BuildDate  = '$stamp'")) { throw "Date non inscrite : ligne `$BuildDate  = '...' (deux espaces) introuvable en début de ligne dans src\" }
 
 # ---------- code natif (native\*.cs) : une DLL compilée ici, embarquée compressée dans le script ($NativeDll, 01-natif.ps1)
 # et chargée en mémoire au démarrage : plus aucune compilation C# sur le poste (0,5 à 1 s par bloc à chaque première
@@ -131,10 +137,29 @@ $code = $code.Replace("'__NATIVE_DLL__'", "'" + [Convert]::ToBase64String($nms.T
 $natKo = $nb.Length / 1KB
 
 # ---------- contrôles
+# fonction définie deux fois dans un même périmètre d'exécution : la seconde remplace la première sans erreur (1.20.6 :
+# Get-UiText de 85-recherche remplaçait celle de 81-parametres, recherche des Paramètres hors service). Seules les fonctions
+# de niveau script comptent : une fonction locale à une fonction ou à un bloc de script { } a sa propre portée. Noms
+# renvoyés une fois chacun, casse ignorée (comme PowerShell).
+function Get-DuplicateFunction([string]$Code) {
+    $a = [Management.Automation.Language.Parser]::ParseInput($Code, [ref]$null, [ref]$null)
+    $seen = @{}; $dup = [Collections.Generic.List[string]]::new()
+    foreach ($f in $a.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] }, $true)) {
+        $top = $true
+        for ($p = $f.Parent; $p; $p = $p.Parent) {
+            if ($p -is [Management.Automation.Language.FunctionDefinitionAst] -or $p -is [Management.Automation.Language.ScriptBlockExpressionAst]) { $top = $false; break }
+        }
+        if (-not $top) { continue }
+        $k = $f.Name.ToLowerInvariant()
+        if (-not $seen.ContainsKey($k)) { $seen[$k] = $true } elseif (-not $dup.Contains($f.Name)) { $dup.Add($f.Name) }
+    }
+    $dup
+}
 $errors = [Collections.Generic.List[string]]::new()
 $tok = $null; $perr = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseInput($code, [ref]$tok, [ref]$perr)
 foreach ($e in $perr) { $errors.Add("Syntaxe (script principal) ligne $($e.Extent.StartLineNumber) : $($e.Message)") }
+foreach ($n in @(Get-DuplicateFunction $code)) { $errors.Add("Fonction définie deux fois dans le script principal : $n (la seconde remplace la première)") }
 # scripts embarqués : here-strings entre apostrophes = code PowerShell (runspaces) ou XAML (commence par <)
 $here = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $n.StringConstantType -eq 'SingleQuotedHereString' }, $true)
 $nPs = 0; $nXml = 0
@@ -147,12 +172,33 @@ foreach ($h in $here) {
         $nPs++
         $e2 = $null; [void][System.Management.Automation.Language.Parser]::ParseInput($v, [ref]$null, [ref]$e2)
         foreach ($e in $e2) { $errors.Add("Syntaxe (script embarqué ligne $($h.Extent.StartLineNumber)) +$($e.Extent.StartLineNumber) : $($e.Message)") }
+        # chaque script embarqué séparément : deux scripts différents peuvent définir la même fonction pour deux runspaces
+        foreach ($n in @(Get-DuplicateFunction $v)) { $errors.Add("Fonction définie deux fois dans le script embarqué ligne $($h.Extent.StartLineNumber) : $n") }
     }
 }
 # caractères interdits : 3 octets en UTF-8 (lecture incertaine par Invoke-Expression selon la page de codes) et guillemets typographiques
-$bad = @{}
-foreach ($ch in $code.ToCharArray()) { $c = [int]$ch; if (($c -gt 0x7FF -and $c -lt 0xD800) -or ($c -ge 0xE000 -and $c -le 0xFFFF) -or ($c -ge 0x2010 -and $c -le 0x201F)) { $bad[('U+{0:X4}' -f $c)] = 1 } }
-if ($bad.Count) { $errors.Add('Caractères interdits : ' + (@($bad.Keys | Sort-Object) -join ', ')) }
+function Get-BadChar([string]$Text) {
+    $bad = @{}
+    foreach ($ch in $Text.ToCharArray()) { $c = [int]$ch; if (($c -gt 0x7FF -and $c -lt 0xD800) -or ($c -ge 0xE000 -and $c -le 0xFFFF) -or ($c -ge 0x2010 -and $c -le 0x201F)) { $bad[('U+{0:X4}' -f $c)] = 1 } }
+    @($bad.Keys | Sort-Object)
+}
+$bad = @(Get-BadChar $code)
+if ($bad.Count) { $errors.Add('Caractères interdits : ' + ($bad -join ', ')) }
+# scripts annexes : lancer.ps1 (exécuté chez l'utilisateur par irm | iex : mêmes contrôles que les sources, avant une
+# erreur n'apparaissait qu'au lancement) et tools\*.ps1 (syntaxe et analyse statique seules : lancés par -File sous
+# Windows PowerShell 5.1, ils gardent leur BOM pour la lecture des accents)
+$lancer = Join-Path $root 'lancer.ps1'
+$extra = @(@(Get-Item -LiteralPath $lancer) + @(Get-ChildItem -LiteralPath (Join-Path $root 'tools') -Filter '*.ps1' -File | Sort-Object Name))
+foreach ($f in $extra) {
+    $fb = [IO.File]::ReadAllBytes($f.FullName); $ft = $utf8.GetString($fb).TrimStart([char]0xFEFF)
+    $e2 = $null; [void][System.Management.Automation.Language.Parser]::ParseInput($ft, [ref]$null, [ref]$e2)
+    foreach ($e in $e2) { $errors.Add("Syntaxe ($($f.Name)) ligne $($e.Extent.StartLineNumber) : $($e.Message)") }
+    if ($f.FullName -eq $lancer) {
+        if ($fb.Length -ge 3 -and $fb[0] -eq 0xEF -and $fb[1] -eq 0xBB -and $fb[2] -eq 0xBF) { $errors.Add('lancer.ps1 : BOM interdit (UTF-8 sans BOM attendu)') }
+        $bad = @(Get-BadChar $ft)
+        if ($bad.Count) { $errors.Add('lancer.ps1 : caractères interdits : ' + ($bad -join ', ')) }
+    }
+}
 # édition personnelle (dépôt public) : aucune mention de l'édition professionnelle ni de ses outils dans le script ni dans
 # aucun fichier texte du projet (sources, lanceur, outils, tests, README). CLAUDE.md (consignes locales, jamais publié, exclu
 # par .gitignore) n'est pas contrôlé : citer la règle ne doit pas bloquer le livrable
@@ -160,8 +206,13 @@ $perso = '(?i)4\s?sys|dat{2}o'
 foreach ($chk in @(@('script', $code), @('lanceur', [IO.File]::ReadAllText((Join-Path $root 'launcher\Lanceur.cs'), $utf8)))) {
     if ($chk[1] -match $perso) { $errors.Add("Édition personnelle : mention « $($Matches[0]) » trouvée dans le $($chk[0]) (interdit).") }
 }
-foreach ($f in @(Get-ChildItem -LiteralPath $root -Recurse -File -Include *.ps1, *.psd1, *.md, *.cs, *.txt, *.rc, *.json, *.xml | Where-Object { $_.FullName -notmatch '[\\/](dist|\.git)[\\/]' -and $_.FullName -ne (Join-Path $root 'CLAUDE.md') })) {
-    if ([IO.File]::ReadAllText($f.FullName) -match $perso) { $errors.Add("Édition personnelle : mention « $($Matches[0]) » dans $($f.FullName.Substring($root.Length + 1)) (interdit).") }
+# tous les fichiers de l'arborescence, quelle que soit leur extension, cachés compris (-Force : .gitignore, VERSION,
+# .claude\..., futur *.yml, *.cmd, *.html...), sauf dist, .git et CLAUDE.md ; fichiers binaires (octet nul) ignorés. Avant :
+# liste d'extensions, fichiers sans extension et fichiers cachés jamais contrôlés
+foreach ($f in @(Get-ChildItem -LiteralPath $root -Recurse -File -Force | Where-Object { $_.FullName -notmatch '[\\/](dist|\.git)[\\/]' -and $_.FullName -ne (Join-Path $root 'CLAUDE.md') })) {
+    $fb = [IO.File]::ReadAllBytes($f.FullName)
+    if ([Array]::IndexOf($fb, [byte]0) -ge 0) { continue }
+    if ($utf8.GetString($fb) -match $perso) { $errors.Add("Édition personnelle : mention « $($Matches[0]) » dans $($f.FullName.Substring($root.Length + 1)) (interdit).") }
 }
 # [math]::Min / Max avec un entier littéral et une valeur décimale : PowerShell choisit la surcharge Int32 (3,7 -> 4,
 # 0,3 -> 0, au-delà de 2 Go : exception). Littéral à typer ([double]0) sauf si l'autre argument est un entier explicite.
@@ -205,6 +256,13 @@ if (-not $SkipLint) {
                 }
             }
         }
+        # scripts annexes : mêmes règles ; Write-Host est leur seule sortie (console), comme le bloc de démarrage
+        foreach ($f in $extra) {
+            foreach ($l in @(& $lintRun ([IO.File]::ReadAllText($f.FullName, $utf8).TrimStart([char]0xFEFF)))) {
+                if ($l.RuleName -eq 'PSAvoidUsingWriteHost') { continue }
+                $errors.Add(('Analyse statique {0}:{1} [{2}] {3}' -f $f.Name, $l.Line, $l.RuleName, $l.Message))
+            }
+        }
     } else { Write-Host '  Analyse statique ignorée : module PSScriptAnalyzer absent.' -ForegroundColor Yellow }
     # verbes approuvés seulement depuis PowerShell 6 (Build, Deploy) : refusés par l'analyse sous Windows PowerShell 5.1
     foreach ($m in [regex]::Matches($code, '(?im)^\s*function\s+((Build|Deploy)-[\w-]+)')) { $errors.Add("Verbe non approuvé sous Windows PowerShell 5.1 : $($m.Groups[1].Value)") }
@@ -222,18 +280,16 @@ if (-not $SkipTests) {
     if ($LASTEXITCODE -ne 0) { throw 'Tests en échec : livrable non produit.' }
 }
 
-# ---------- écriture
 $dist = Join-Path $root 'dist'
 [void][IO.Directory]::CreateDirectory($dist)
-$out = Join-Path $dist 'Oliv_Maintenance.cmd'
-[IO.File]::WriteAllText($out, $code.Replace("`n", "`r`n") + "`r`n", $utf8)
-$size = (Get-Item -LiteralPath $out).Length
-Write-Host ('Oliv_Maintenance {0} ({1}) : {2} sources, {3} scripts embarqués, {4} XAML, code natif {5} fichiers C# ({6:N0} Ko), {7:N0} Ko -> {8}' -f $ver, $stamp, $files.Count, $nPs, $nXml, $natSrc.Count, $natKo, ($size / 1KB), $out) -ForegroundColor Green
 
 # ---------- lanceur Oliv_Maintenance.exe (launcher\Lanceur.cs)
 # Compilateur C# du .NET Framework 4.x (CodeDom) : disponible uniquement sous Windows PowerShell 5.1. Ailleurs, l'exe n'est
 # pas produit ; si le compilateur Mono (mcs) est présent, la syntaxe du lanceur est tout de même contrôlée.
 $cs = [IO.File]::ReadAllText((Join-Path (Join-Path $root 'launcher') 'Lanceur.cs'), $utf8).Replace('__VERSION4__', "$ver.0").Replace('__VERSION__', $ver)
+# droits du dossier de l'application : même code natif que l'application (native\Droits.cs), compilé avec le lanceur
+$csDroits = Join-Path (Join-Path $root 'native') 'Droits.cs'
+$csDroitsText = [IO.File]::ReadAllText($csDroits, $utf8)
 $gz = Join-Path $obj 'app.ps1.gz'
 $ms = [IO.File]::Create($gz)
 try { $z = [IO.Compression.GZipStream]::new($ms, [IO.Compression.CompressionMode]::Compress); $b = $utf8.GetBytes($code.Replace("`n", "`r`n") + "`r`n"); $z.Write($b, 0, $b.Length); $z.Dispose() } finally { $ms.Dispose() }
@@ -273,7 +329,7 @@ if ($PSVersionTable.PSEdition -ne 'Core') {
     [void]$cp.ReferencedAssemblies.Add('System.dll')
     [void]$cp.EmbeddedResources.Add($gz)
     $cp.CompilerOptions = '/target:winexe /platform:anycpu /optimize+ /win32icon:"{0}" /win32manifest:"{1}"' -f $ico, $manifest
-    $res = [Microsoft.CSharp.CSharpCodeProvider]::new().CompileAssemblyFromSource($cp, $cs)
+    $res = [Microsoft.CSharp.CSharpCodeProvider]::new().CompileAssemblyFromSource($cp, [string[]]@($cs, $csDroitsText))
     $errs = @($res.Errors | Where-Object { -not $_.IsWarning })
     if ($errs.Count) { $errs | ForEach-Object { Write-Host "  Lanceur ligne $($_.Line) : $($_.ErrorText)" -ForegroundColor Red }; throw 'Compilation du lanceur en échec : Oliv_Maintenance.exe non produit.' }
     Write-Host ('Lanceur {0} : {1:N0} Ko -> {2}' -f $ver, ((Get-Item -LiteralPath $exeOut).Length / 1KB), $exeOut) -ForegroundColor Green
@@ -318,16 +374,23 @@ END
             if ($LASTEXITCODE -ne 0) { $o | ForEach-Object { Write-Host "  $_" -ForegroundColor Red }; throw 'Lanceur : ressources Win32 en échec.' }
             $src = Join-Path $obj 'Lanceur.cs'; [IO.File]::WriteAllText($src, $cs, $utf8)
             $api = '/usr/lib/mono/4.8-api'
-            $o = & $mcs.Source -nologo -langversion:5 -optimize+ -platform:anycpu -target:winexe ("-out:$exeOut") ("-resource:$gz,app.ps1.gz") -win32res:app.res -nostdlib "-r:$api/mscorlib.dll" "-r:$api/System.dll" $src 2>&1
+            $o = & $mcs.Source -nologo -langversion:5 -optimize+ -platform:anycpu -target:winexe ("-out:$exeOut") ("-resource:$gz,app.ps1.gz") -win32res:app.res -nostdlib "-r:$api/mscorlib.dll" "-r:$api/System.dll" $src $csDroits 2>&1
             if ($LASTEXITCODE -ne 0) { $o | ForEach-Object { Write-Host "  $_" -ForegroundColor Red }; throw 'Compilation du lanceur en échec : Oliv_Maintenance.exe non produit.' }
         } finally { Pop-Location }
         Write-Host ('Lanceur {0} (Mono) : {1:N0} Ko -> {2} (à signer sous Windows : .\build.ps1 -SignOnly)' -f $ver, ((Get-Item -LiteralPath $exeOut).Length / 1KB), $exeOut) -ForegroundColor Green
     } elseif ($mcs) {
         $src = Join-Path $obj 'Lanceur.cs'; [IO.File]::WriteAllText($src, $cs, $utf8)
-        $o = & $mcs.Source -nologo -langversion:5 -target:winexe -out:(Join-Path $obj 'controle.exe') ("-resource:$gz,app.ps1.gz") ("-win32icon:$ico") -r:System.dll $src 2>&1
+        $o = & $mcs.Source -nologo -langversion:5 -target:winexe -out:(Join-Path $obj 'controle.exe') ("-resource:$gz,app.ps1.gz") ("-win32icon:$ico") -r:System.dll $src $csDroits 2>&1
         if ($LASTEXITCODE -ne 0) { $o | ForEach-Object { Write-Host "  $_" -ForegroundColor Red }; throw 'Lanceur : erreurs de syntaxe C#.' }
         Write-Host 'Lanceur : syntaxe C# 5 contrôlée (mcs). Oliv_Maintenance.exe à produire sous Windows PowerShell 5.1.' -ForegroundColor Yellow
     } else {
         Write-Host 'Oliv_Maintenance.exe non produit : construire sous Windows PowerShell 5.1.' -ForegroundColor Yellow
     }
 }
+
+# ---------- écriture du .cmd, après le lanceur : une compilation du lanceur en échec ne laisse plus dans dist un .cmd de la
+# nouvelle version sans son exe
+$out = Join-Path $dist 'Oliv_Maintenance.cmd'
+[IO.File]::WriteAllText($out, $code.Replace("`n", "`r`n") + "`r`n", $utf8)
+$size = (Get-Item -LiteralPath $out).Length
+Write-Host ('Oliv_Maintenance {0} ({1}) : {2} sources, {3} scripts embarqués, {4} XAML, code natif {5} fichiers C# ({6:N0} Ko), {7:N0} Ko -> {8}' -f $ver, $stamp, $files.Count, $nPs, $nXml, $natSrc.Count, $natKo, ($size / 1KB), $out) -ForegroundColor Green

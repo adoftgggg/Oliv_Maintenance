@@ -130,8 +130,15 @@ function Measure-LogLine($Lines) {
 }
 # lignes reçues du minuteur (texte multi-lignes) : mémorisées, compteurs mis à jour de façon incrémentale (pas de
 # relecture des 20 000 lignes à chaque tick) ; affichage différé tant que l'onglet Journal n'est pas visible
+# découpe en lignes, sans la ligne vide finale. Avant : un texte vide donnait $new[0..-1], soit deux lignes vides
+function Split-LogText([string]$Text) {
+    $new = @($Text -split "`r?`n")
+    if ($new.Count -and $new[-1] -eq '') { $new = @($new | Select-Object -First ($new.Count - 1)) }
+    , [string[]]$new
+}
 function Add-LogLine([string]$Text) {
-    $new = $Text -split "`r?`n"; if ($new.Count -and $new[-1] -eq '') { $new = $new[0..($new.Count - 2)] }
+    $new = Split-LogText $Text
+    if (-not $new.Count) { return }
     $LogView.Lines.AddRange([string[]]$new)
     if ($LogView.Lines.Count -gt 20000) { $LogView.Lines.RemoveRange(0, $LogView.Lines.Count - 15000); $LogView.Rebuild = $true }
     else { $c = Measure-LogLine $new; foreach ($k in 'E', 'W', 'A', 'Shown') { $LogView.Cnt[$k] += $c[$k] } }

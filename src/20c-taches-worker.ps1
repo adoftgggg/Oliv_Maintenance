@@ -1,12 +1,20 @@
 # Tâches du worker, partie 3 : winget, Microsoft Store, logiciels, applications, exécution des tâches
 $WorkerScript += "`n" + @'
-# winget : alias du compte, sinon exécutable du paquet App Installer (contexte administrateur où l'alias manque). Plus de
-# recherche par le PATH : un dossier du PATH modifiable sans élévation, placé avant WindowsApps, faisait lancer un autre
-# winget.exe en administrateur
+# winget lancé en administrateur : seul l'exécutable du paquet App Installer de Microsoft, installé sous
+# %ProgramFiles%\WindowsApps (dossier protégé), est accepté. Ni PATH ni alias du profil (WindowsApps du compte) : un
+# programme sans élévation du même compte pouvait y déposer son propre winget.exe, lancé ensuite en administrateur.
+# Même code dans src\20c-taches-worker.ps1 et src\51-windows-update.ps1 (scripts des runspaces).
+function Test-WingetPath([string]$Path) {
+    if (-not $Path -or -not $env:ProgramFiles) { return $false }
+    try { $f = [IO.Path]::GetFullPath($Path); $b = [IO.Path]::GetFullPath((Join-Path $env:ProgramFiles 'WindowsApps')).TrimEnd('\') + '\' } catch { return $false }
+    $f.StartsWith($b, [StringComparison]::OrdinalIgnoreCase) -and $f.Substring($b.Length) -match '^Microsoft\.DesktopAppInstaller_[^\\]+_8wekyb3d8bbwe\\winget\.exe$'
+}
 function Find-Winget {
-    $c = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\winget.exe'; if (Test-Path -LiteralPath $c) { return $c }
-    $pk = Get-AppxPackage -AllUsers -Name Microsoft.DesktopAppInstaller -ErrorAction SilentlyContinue | Sort-Object Version -Descending | Select-Object -First 1
-    if ($pk) { $c = Join-Path $pk.InstallLocation 'winget.exe'; if (Test-Path -LiteralPath $c) { return $c } }
+    $pk = @(Get-AppxPackage -AllUsers -Name Microsoft.DesktopAppInstaller -ErrorAction SilentlyContinue | Where-Object { "$($_.PublisherId)" -eq '8wekyb3d8bbwe' } | Sort-Object Version -Descending)
+    foreach ($k in $pk) {
+        $c = Join-Path "$($k.InstallLocation)" 'winget.exe'
+        if ((Test-WingetPath $c) -and (Test-Path -LiteralPath $c -PathType Leaf)) { return $c }
+    }
     $null
 }
 # Mise à jour des logiciels cochés dans la fenêtre Logiciels : winget upgrade silencieux, un à la fois
@@ -77,11 +85,14 @@ function Invoke-SoftToolAsUser([string[]]$A, [string]$Name, [scriptblock]$OnLine
     $out = Join-Path $dir 'out.txt'; $rcf = Join-Path $dir 'rc.txt'
     $rc = -1
     try {
-        [void][IO.Directory]::CreateDirectory($dir)
         $q = @($A | ForEach-Object { '"' + ("$_" -replace '%', '%%' -replace '"', '') + '"' }) -join ' '
         $cmd = "@echo off`r`nwinget $q >`"$out`" 2>&1`r`n>`"$rcf.tmp`" echo %ERRORLEVEL%`r`nmove /y `"$rcf.tmp`" `"$rcf`" >nul`r`n"
         # page de code OEM (850 en France) : cmd lit les .cmd ainsi ; en ASCII un profil accentué (C:\Users\Frédéric) devenait « Fr?d?ric »
-        [IO.File]::WriteAllText((Join-Path $dir 'run.cmd'), $cmd, [Text.Encoding]::GetEncoding([Globalization.CultureInfo]::CurrentCulture.TextInfo.OEMCodePage))
+        # dossier et script créés par handle depuis le Temp de l'utilisateur (_OlivM.SafeFs.WriteFile : dossiers ouverts un à
+        # un sans suivre de lien, fichier créé neuf). Avant : CreateDirectory puis WriteAllText par nom, en administrateur ;
+        # une jonction posée entre les deux faisait écrire run.cmd ailleurs (dans un dossier système, à la place d'un fichier
+        # du même nom). Temp de l'utilisateur lui-même atteint par une jonction : refusé, winget non lancé (message d'erreur)
+        [_OlivM.SafeFs]::WriteFile((Join-Path $dir 'run.cmd'), (Split-Path $dir), [Text.Encoding]::GetEncoding([Globalization.CultureInfo]::CurrentCulture.TextInfo.OEMCodePage).GetBytes($cmd))
         $act = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\conhost.exe" -Argument ('--headless "{0}\System32\cmd.exe" /d /c "{1}"' -f $env:SystemRoot, (Join-Path $dir 'run.cmd'))
         $pr = New-ScheduledTaskPrincipal -UserId $Sync.UserName -LogonType Interactive -RunLevel Limited
         $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 2) -Hidden
@@ -125,7 +136,8 @@ function Invoke-SoftToolAsUser([string[]]$A, [string]$Name, [scriptblock]$OnLine
     } finally {
         $Sync.ChildName = $null
         try { Unregister-ScheduledTask -TaskName $tn -TaskPath '\Oliv_Maintenance\' -Confirm:$false -ErrorAction Stop } catch { Write-Ignored 'Suppression de la tâche winget' $_ }
-        try { [IO.Directory]::Delete($dir, $true) } catch { Write-Ignored 'Dossier temporaire winget' $_ }
+        # dossier du Temp de l'utilisateur (modifiable sans élévation) : supprimé par handle, chemin réel contrôlé
+        try { [void][_OlivM.SafeFs]::Remove($dir, (Split-Path $dir), $false) } catch { Write-Ignored 'Dossier temporaire winget' $_ }
     }
     $rc
 }
@@ -154,7 +166,7 @@ function Get-StoreAppVersion([string]$Pfn) {
 }
 function Add-StoreHistory($X, [string]$Now) {
     try { $rec = @{ Date = (Get-Date).ToString('o'); Name = "$($X.Name)"; Id = "$($X.Pfn)"; From = "$($X.From)"; To = $Now; Ok = $true; Code = 0; User = "$env:USERNAME"; Computer = "$env:COMPUTERNAME" }
-          [IO.File]::AppendAllText((Join-Path $Sync.LogRoot '_etat\logiciels-historique.jsonl'), (ConvertTo-Json -Compress -InputObject $rec) + [Environment]::NewLine, [Text.UTF8Encoding]::new($false)) } catch { Write-Ignored 'Historique des mises à jour de logiciels' $_ }
+          [_OlivM.SharedFile]::AppendText((Join-Path $Sync.LogRoot '_etat\logiciels-historique.jsonl'), (ConvertTo-Json -Compress -InputObject $rec) + [Environment]::NewLine) } catch { Write-Ignored 'Historique des mises à jour de logiciels' $_ }
 }
 # Désinstallation (winget uninstall de l'identifiant installé : « ARP\... » = désinstalleur déclaré par l'éditeur,
 # « MSIX\... » = paquet) ou réinstallation : désinstallation puis installation de la dernière version (paquet winget, ou
@@ -227,7 +239,7 @@ function Invoke-SoftRemoveItem($X, $Wg) {
     try {
         $rec = @{ Date = (Get-Date).ToString('o'); Name = "$($X.Name)"; Id = $id; From = "$($X.From)"; To = $(if ($note) { $note } elseif ($re) { 'réinstallation' } else { 'désinstallation' }); Ok = ($state -eq 'ok'); Code = [int64]$rc; User = "$env:USERNAME"; Computer = "$env:COMPUTERNAME" }
         if ($state -ne 'ok') { $rec.Out = @($Sync.SoftRun.Items[$id].Out) }
-        [IO.File]::AppendAllText((Join-Path $Sync.LogRoot '_etat\logiciels-historique.jsonl'), (ConvertTo-Json -Compress -InputObject $rec) + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
+        [_OlivM.SharedFile]::AppendText((Join-Path $Sync.LogRoot '_etat\logiciels-historique.jsonl'), (ConvertTo-Json -Compress -InputObject $rec) + [Environment]::NewLine)
     } catch { Write-Ignored 'Historique des logiciels' $_ }
 }
 # programmes qui bloquent le logiciel, juste avant son installeur : processus du même nom que le logiciel, puis tout
@@ -478,7 +490,7 @@ function Invoke-Task_SoftUpgrade {
             $rec = @{ Date = (Get-Date).ToString('o'); Name = "$($x.Name)"; Id = "$($x.Id)"; From = "$($x.From)"; To = "$($x.To)"; Ok = [bool]$good; Code = [int64]$rc; User = "$env:USERNAME"; Computer = "$env:COMPUTERNAME" }
             if (-not $good) { $rec.Out = @($Sync.SoftRun.Items["$($x.Id)"].Out) }
             $hl = ConvertTo-Json -Compress -InputObject $rec
-            [IO.File]::AppendAllText((Join-Path $Sync.LogRoot '_etat\logiciels-historique.jsonl'), $hl + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
+            [_OlivM.SharedFile]::AppendText((Join-Path $Sync.LogRoot '_etat\logiciels-historique.jsonl'), $hl + [Environment]::NewLine)
         } catch { Write-Ignored 'Historique des mises à jour de logiciels' $_ }
     }
     if ($list.Count) { Write-TaskLog ('winget : {0}/{1} {2}.' -f $ok, $list.Count, (Get-Plural $list.Count 'logiciel mis à jour' 'logiciels mis à jour')) $(if ($ok -eq $list.Count) { 'OK' } else { 'WARN' }) }
@@ -527,7 +539,8 @@ function Invoke-Task_Clean {
                 $g = [double]0; $script:ClearLeft = 0
                 foreach ($t in @(Resolve-CleanTarget $it)) {
                     if ($t.Kind -eq 'D') { $g += Clear-Folder $t.Path }
-                    else { try { Remove-Item -LiteralPath $t.Path -Force -ErrorAction Stop; $g += $t.Len } catch { $script:ClearLeft++ } }
+                    # fichier seul (miniatures...) : supprimé par handle, chemin réel contrôlé (Clear-Folder, 20a)
+                    else { try { $r = [_OlivM.SafeFs]::Remove($t.Path, [IO.Path]::GetDirectoryName($t.Path), $false); if ($r[0]) { $g += $t.Len } else { $script:ClearLeft++ } } catch { $script:ClearLeft++ } }
                 }
                 Write-TaskLog $(if ($g -gt 0) { 'Libéré : {0}' -f (Format-Size $g) } else { 'Déjà vide : rien à libérer.' }) 'OK'
                 if ($script:ClearLeft) { Write-TaskLog ('{0} {1} (fichier ouvert par une application ou accès refusé).' -f $script:ClearLeft, (Get-Plural $script:ClearLeft 'élément conservé' 'éléments conservés')) }

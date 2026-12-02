@@ -38,15 +38,13 @@ function Format-Size {
     if ($Bytes -ge 1GB) { '{0:N2} Go' -f ($Bytes / 1GB) } elseif ($Bytes -ge 1MB) { '{0:N1} Mo' -f ($Bytes / 1MB) } else { '{0:N0} Ko' -f ($Bytes / 1KB) }
 }
 function Get-DirSize { param([string]$Path) Get-FastSize $Path }
-# suppression récursive qui ne traverse jamais un point de jonction ou un lien (le lien seul est supprimé, jamais sa cible)
+# Suppressions en administrateur dans des dossiers modifiables par un utilisateur standard (profils, Temp, cache du Store,
+# Windows\Temp...) : par handle, code natif _OlivM.SafeFs (native\Fichiers.cs). Chaque élément est ouvert sans suivre de lien,
+# son chemin réel doit rester sous le dossier nettoyé, puis il est supprimé par ce même handle. Avant : attributs lus puis
+# suppression par nom, une jonction posée entre les deux (dossier parent remplacé) faisait supprimer un fichier système.
+# Lien rencontré : le lien seul est supprimé, jamais sa cible. Erreurs ignorées (élément gardé).
 function Remove-TreeSafe([string]$Dir) {
-    foreach ($e in [IO.DirectoryInfo]::new($Dir).EnumerateFileSystemInfos()) {
-        try {
-            if ($e.Attributes -band [IO.FileAttributes]::ReparsePoint) { if ($e -is [IO.DirectoryInfo]) { [IO.Directory]::Delete($e.FullName, $false) } else { [IO.File]::Delete($e.FullName) }; continue }
-            if ($e -is [IO.DirectoryInfo]) { Remove-TreeSafe $e.FullName } else { if ($e.Attributes -band [IO.FileAttributes]::ReadOnly) { $e.Attributes = 'Normal' }; $e.Delete() }
-        } catch { $null = $_ }
-    }
-    try { [IO.Directory]::Delete($Dir, $false) } catch { $null = $_ }
+    try { [void][_OlivM.SafeFs]::Remove($Dir, [IO.Path]::GetDirectoryName($Dir), $false) } catch { $null = $_ }
 }
 function Clear-Folder {
     param([string]$Path)
@@ -54,15 +52,10 @@ function Clear-Folder {
     # dossier atteint par un lien (jonction posée dans un profil) : jamais vidé, sa cible peut être un dossier protégé
     if (Test-CleanLinkPath $Path) { Write-TaskLog "Dossier ignoré : $Path passe par une jonction ou un lien (jamais suivi par le nettoyage)." 'WARN'; return [double]0 }
     $before = Get-DirSize $Path
-    foreach ($item in Get-ChildItem -LiteralPath $Path -Force -ErrorAction SilentlyContinue) {
-        try {
-            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-                if ($item.PSIsContainer) { [IO.Directory]::Delete($item.FullName, $false) } else { [IO.File]::Delete($item.FullName) }
-            } else {
-                if ($item.PSIsContainer) { Remove-TreeSafe $item.FullName } else { if ($item.Attributes -band [IO.FileAttributes]::ReadOnly) { $item.Attributes = 'Normal' }; $item.Delete() }
-            }
-        } catch {}
-    }
+    try { $r = [_OlivM.SafeFs]::Remove($Path, $Path, $true) }
+    catch { $x = $_.Exception; if ($x.InnerException) { $x = $x.InnerException }; Write-TaskLog "Dossier ignoré : $Path ($($x.Message))." 'WARN'; return [double]0 }
+    # éléments dont le chemin réel sortait du dossier (jonction posée pendant le nettoyage) : jamais supprimés
+    if ($r[2]) { Write-TaskLog ('{0} : {1} {2} (jonction ou lien posé pendant le nettoyage).' -f $Path, $r[2], (Get-Plural $r[2] 'élément ignoré' 'éléments ignorés')) 'WARN' }
     # éléments restants (fichiers ouverts par une application, droits) : comptés pour le journal de la tâche
     $script:ClearLeft += @(Get-ChildItem -LiteralPath $Path -Force -ErrorAction SilentlyContinue).Count
     $after = Get-DirSize $Path

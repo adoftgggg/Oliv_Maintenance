@@ -83,7 +83,8 @@ function Get-SoftLocalId($App) { $(if ($App.LocalId) { "$($App.LocalId)" } elsei
 function Invoke-SoftRemove($Items, [string]$Mode) {
     $sel = @($Items | Where-Object { $_ -and (Get-SoftLocalId $_) })
     if (-not $sel.Count) { return }
-    if ($Sync.Running) { Show-Info 'Une tâche est déjà en cours. Relancer une fois terminée.'; return }
+    # tâche, installation constructeur ou file d'attente : refus avant la confirmation (Start-Worker refuserait ensuite)
+    if (-not (Test-DirectRunAllowed)) { return }
     $re = $Mode -eq 'reinstall'; $one = $sel.Count -eq 1
     $head = $(if ($re) { $(if ($one) { 'Réinstaller {0} ?' -f (Get-SoftShortName $sel[0].Name) } else { "Réinstaller ces $($sel.Count) logiciels ?" }) } else { $(if ($one) { 'Désinstaller {0} ?' -f (Get-SoftShortName $sel[0].Name) } else { "Désinstaller ces $($sel.Count) logiciels ?" }) })
     $lines = @($sel | ForEach-Object { '{0}  ·  {1}  ·  {2}' -f $_.Name, $_.From, $_.SrcLabel })

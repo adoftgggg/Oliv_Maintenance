@@ -12,69 +12,73 @@ function Save-HistoryEvent($E) {
     try {
         $f = Join-Path (Get-LogPath 'Etat') 'historique.jsonl'
         $o = @{ Date = ([DateTime]$E.Time).ToString('o'); Cat = "$($E.Cat)"; Title = "$($E.Title)"; Result = "$($E.Result)"; Level = "$($E.Level)"; User = "$env:USERNAME" }
-        [IO.File]::AppendAllText($f, (ConvertTo-Json -Compress -InputObject $o) + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
+        # ajout partagé (lecture de l'historique en cours : avant, conflit de partage et ligne perdue), 3 essais
+        [_OlivM.SharedFile]::AppendText($f, (ConvertTo-Json -Compress -InputObject $o) + [Environment]::NewLine)
     } catch { Write-Ignored 'Historique du poste' $_ }
 }
-# Historique unique : actions de l'application (historique.jsonl) + mises à jour et installations de logiciels
-# (logiciels-historique.jsonl, écrit par la tâche de fond), filtrables par catégorie et par texte
-function Get-HistoryRow {
-    $out = [Collections.Generic.List[object]]::new()
-    foreach ($n in 'historique.jsonl', 'logiciels-historique.jsonl') {
-        $f = Join-Path (Get-LogPath 'Etat') $n
-        if (-not (Test-Path -LiteralPath $f)) { continue }
-        try {
-            # lecture par paquets (Read-JsonLine) : un ConvertFrom-Json par ligne figeait la fenêtre sur un long historique
-            foreach ($r in @(Read-JsonLine $f 'Historique : ligne illisible ignorée')) {
-                if (-not $r) { continue }
-                try { $d = [DateTime]$r.Date } catch { continue }
-                if ($n -eq 'historique.jsonl') { $out.Add([pscustomobject]@{ D = $d; Cat = "$($r.Cat)"; Title = "$($r.Title)"; Result = "$($r.Result)" }) }
-                else {
-                    $res = $(if ($r.Ok) { $(if ($r.From -and $r.To) { "$($r.From) > $($r.To)" } elseif ($r.To) { "installé ($($r.To))" } else { 'réussi' }) } else { 'échec (code {0})' -f $r.Code })
-                    $out.Add([pscustomobject]@{ D = $d; Cat = 'Logiciels'; Title = "$($r.Name)"; Result = $res })
-                }
-            }
-        } catch { Write-Ignored 'Lecture de l''historique' $_ }
-    }
-    # une mise à jour de logiciel figure parfois aussi dans l'historique des actions : doublons (même minute, même titre) retirés
-    $seen = @{}
-    @($out | Sort-Object D -Descending | Where-Object { $k = '{0:yyyyMMddHHmm}|{1}' -f $_.D, $_.Title; if ($seen[$k]) { $false } else { $seen[$k] = 1; $true } })
+# doublons retirés seulement entre les deux fichiers (même minute, même titre : une mise à jour de logiciel figure parfois
+# aussi dans l'historique des actions). Avant : aussi entre deux actions distinctes du même fichier (réglage activé puis
+# désactivé dans la minute, deux nettoyages...), seule la plus récente restait. Src : A = actions, L = logiciels.
+# Bibliothèque de la lecture en arrière-plan ($HistReadScript), chargée aussi ici (tests)
+$HistLib = @'
+# ligne d'un des deux fichiers en ligne affichée ; $null si sa date est illisible. $Soft : logiciels-historique.jsonl
+function ConvertTo-HistoryRow($R, [bool]$Soft) {
+    try { $d = [DateTime]$R.Date } catch { return $null }
+    if (-not $Soft) { return [pscustomobject]@{ D = $d; Cat = "$($R.Cat)"; Title = "$($R.Title)"; Result = "$($R.Result)"; Src = 'A' } }
+    $res = $(if ($R.Ok) { $(if ($R.From -and $R.To) { "$($R.From) > $($R.To)" } elseif ($R.To) { "installé ($($R.To))" } else { 'réussi' }) } else { 'échec (code {0})' -f $R.Code })
+    [pscustomobject]@{ D = $d; Cat = 'Logiciels'; Title = "$($R.Name)"; Result = $res; Src = 'L' }
 }
+function Select-HistoryUnique($Rows) {
+    $seen = @{}
+    @($Rows | Sort-Object D -Descending | Where-Object {
+        $k = '{0:yyyyMMddHHmm}|{1}' -f $_.D, $_.Title; $o = $seen[$k]
+        if ($o -and $o -ne "$($_.Src)") { $false } else { if (-not $o) { $seen[$k] = "$($_.Src)" }; $true }
+    })
+}
+'@
+. ([scriptblock]::Create($HistLib))
 function Format-HistoryLine($Rows) {
     $lines = [Collections.Generic.List[string]]::new(); $day = ''
+    # jours et mois en français quelle que soit la langue de Windows (avant : « Monday 01 December » sur un Windows anglais)
+    $fr = [Globalization.CultureInfo]::GetCultureInfo('fr-FR')
     foreach ($r in @($Rows | Select-Object -First 1000)) {
-        $k = $r.D.ToString('dddd dd MMMM yyyy')
+        $k = $r.D.ToString('dddd dd MMMM yyyy', $fr)
         if ($k -ne $day) { if ($day) { $lines.Add('') }; $lines.Add($k.Substring(0, 1).ToUpper() + $k.Substring(1)); $day = $k }
         $lines.Add(('  {0:HH:mm}   {1}  ·  {2}  ·  {3}' -f $r.D, $r.Cat, $r.Title, $r.Result))
     }
     if (-not $lines.Count) { $lines.Add('Aucune action ne correspond au filtre.') }
     @($lines)
 }
-# lecture, fusion et tri de l'historique en arrière-plan (avant : sur le fil de l'interface, fenêtre figée plusieurs secondes
-# sur un long historique) ; même résultat que Get-HistoryRow, gardée pour les autres appels
+# Historique unique : actions de l'application (historique.jsonl) + mises à jour et installations de logiciels
+# (logiciels-historique.jsonl, écrit par la tâche de fond), filtrables par catégorie et par texte. Lecture, fusion et tri
+# en arrière-plan (avant : sur le fil de l'interface, fenêtre figée plusieurs secondes sur un long historique), par paquets
+# de 500 lignes (un ConvertFrom-Json par ligne était trop lent)
 $HistReadScript = @'
 $q = $Sync.HistReq; $out = [Collections.Generic.List[object]]::new()
 foreach ($f in @($q.Files)) {
     if (-not [IO.File]::Exists($f)) { continue }
     $soft = $f -like '*logiciels-historique.jsonl'
-    $ls = @([IO.File]::ReadAllLines($f, [Text.Encoding]::UTF8) | Where-Object { $_.Trim() })
+    $ls = @([_OlivM.SharedFile]::ReadLines($f) | Where-Object { $_.Trim() })
     for ($i = 0; $i -lt $ls.Count; $i += 500) {
         $part = @($ls[$i..([math]::Min($i + 499, $ls.Count - 1))])
         $all = $null; try { $all = ConvertFrom-Json -InputObject ('[' + ($part -join ',') + ']') -ErrorAction Stop } catch { $all = $null }
         if ($null -eq $all) { $all = @(foreach ($l in $part) { try { ConvertFrom-Json -InputObject $l -ErrorAction Stop } catch { Write-Ignored 'Historique : ligne illisible ignorée' $_ } }) }
         foreach ($r in $all) {
             if (-not $r) { continue }
-            try { $d = [DateTime]$r.Date } catch { continue }
-            if (-not $soft) { $out.Add([pscustomobject]@{ D = $d; Cat = "$($r.Cat)"; Title = "$($r.Title)"; Result = "$($r.Result)" }) }
-            else {
-                $res = $(if ($r.Ok) { $(if ($r.From -and $r.To) { "$($r.From) > $($r.To)" } elseif ($r.To) { "installé ($($r.To))" } else { 'réussi' }) } else { 'échec (code {0})' -f $r.Code })
-                $out.Add([pscustomobject]@{ D = $d; Cat = 'Logiciels'; Title = "$($r.Name)"; Result = $res })
-            }
+            $row = ConvertTo-HistoryRow $r $soft
+            if ($row) { $out.Add($row) }
         }
     }
 }
-$seen = @{}
-$Sync.HistRows = @($out | Sort-Object D -Descending | Where-Object { $k = '{0:yyyyMMddHHmm}|{1}' -f $_.D, $_.Title; if ($seen[$k]) { $false } else { $seen[$k] = 1; $true } })
+$Sync.HistRows = @(Select-HistoryUnique $out)
 '@
+# fenêtre modale demandée depuis le minuteur (suite d'une tâche de fond, fin d'installation) : ouverte après la fin du
+# passage du minuteur. Avant : boucle modale ouverte dans le passage, les passages suivants s'y imbriquaient (2e boîte
+# empilée, file d'attente relancée pendant la question). $Arg : table des valeurs utiles (lues à l'ouverture)
+function Invoke-OutOfTick([scriptblock]$Action, [hashtable]$Arg = @{}) {
+    $Arg.Act = $Action
+    [void]$Window.Dispatcher.BeginInvoke([Action[object]]{ param($x) try { & $x.Act $x } catch { Write-Ignored 'Fenêtre ouverte après le minuteur' $_ } }, [Windows.Threading.DispatcherPriority]::Background, $Arg)
+}
 function Start-HistoryRead {
     if ($BgJobs.ContainsKey('Hist')) { return }
     $Sync.HistRows = $null
@@ -83,12 +87,13 @@ function Start-HistoryRead {
     $BgJobDone['Hist'] = {
         $Ui.HistoryBtn.IsEnabled = $true; if ($Ui.HistoryBtn.Tag) { $Ui.HistoryBtn.Content = $Ui.HistoryBtn.Tag }
         if ($null -eq $Sync.HistRows) { Write-UiLog 'Historique du poste : lecture impossible.' 'ERROR'; Show-Info 'Lecture de l''historique du poste impossible.' 'Error'; return }
-        try { Show-History @($Sync.HistRows) } catch { Write-UiLog "Historique du poste : $($_.Exception.Message)" 'ERROR' }
+        Invoke-OutOfTick { param($a) try { Show-History $a.Rows } catch { Write-UiLog "Historique du poste : $($_.Exception.Message)" 'ERROR' } } @{ Rows = @($Sync.HistRows) }
     }
-    Start-BgJob 'Hist' $HistReadScript
+    Start-BgJob 'Hist' ($HistLib + "`n" + $HistReadScript)
 }
+# $Rows : lignes lues en arrière-plan (Start-HistoryRead)
 function Show-History($Rows) {
-    $rows = $(if ($null -ne $Rows) { @($Rows) } else { @(Get-HistoryRow) })
+    $rows = @($Rows)
     if (-not $rows.Count) { Show-Info "Historique du poste`n`nAucune action enregistrée pour l'instant."; return }
     $st = @{ Rows = $rows; Cat = ''; Q = ''; Box = $null; Count = $null }
     $bar = [Windows.Controls.DockPanel]::new(); $bar.LastChildFill = $true
@@ -133,9 +138,39 @@ function Write-UiLog([string]$Message, [string]$Level = 'INFO') {
 # copie dans le presse-papiers (menus contextuels) : presse-papiers occupé par une autre application = avertissement
 # Copie dans le presse-papiers : renvoie $true / $false ; $Done = message de confirmation affiché (bandeau bref) quand la copie
 # vient d'un menu, sans bouton pour porter le retour visuel. Échec toujours signalé (bandeau rouge + journal).
-function Set-ClipText([string]$Text, [string]$Done) {
+# -Secret (clé de récupération BitLocker, clé Windows, mot de passe Wi-Fi) : texte exclu de l'historique du presse-papiers
+# (Win+V) et de sa synchronisation avec le compte Microsoft (formats CanIncludeInClipboardHistory et
+# CanUploadToCloudClipboard à 0, ExcludeClipboardContentFromMonitorProcessing), puis effacé au bout de 60 s s'il est
+# toujours dans le presse-papiers. Avant : copié comme un texte ordinaire, gardé sans limite dans l'historique et envoyé
+# au compte Microsoft, alors que l'affichage est remasqué au bout de 20 s.
+function New-SecretClipData([string]$Text) {
+    $d = [Windows.DataObject]::new()
+    $d.SetData([Windows.DataFormats]::UnicodeText, $Text)
+    foreach ($f in 'CanIncludeInClipboardHistory', 'CanUploadToCloudClipboard') { $d.SetData($f, [IO.MemoryStream]::new([BitConverter]::GetBytes([int]0))) }
+    $d.SetData('ExcludeClipboardContentFromMonitorProcessing', [IO.MemoryStream]::new([byte[]]@(0)))
+    $d
+}
+$ClipSecret = @{ Text = $null; Timer = $null }
+function Clear-SecretClip {
+    if ($ClipSecret.Timer) { $ClipSecret.Timer.Stop() }
+    $t = $ClipSecret.Text; $ClipSecret.Text = $null
+    if (-not $t) { return }
+    # presse-papiers remplacé entre-temps par autre chose : laissé tel quel
+    try { if ([Windows.Clipboard]::ContainsText() -and [Windows.Clipboard]::GetText() -ceq $t) { [Windows.Clipboard]::Clear() } } catch { Write-Ignored 'Effacement d''un secret du presse-papiers' $_ }
+}
+function Set-ClipText([string]$Text, [string]$Done, [switch]$Secret) {
     $ok = $false
-    for ($k = 0; $k -lt 5 -and -not $ok; $k++) { try { [Windows.Clipboard]::SetText($Text); $ok = $true } catch { if ($k -eq 4) { Write-UiLog "Copie dans le presse-papiers impossible : $($_.Exception.Message)" 'WARN' } else { Start-Sleep -Milliseconds 60 } } }
+    for ($k = 0; $k -lt 5 -and -not $ok; $k++) {
+        try {
+            if ($Secret) { [Windows.Clipboard]::SetDataObject((New-SecretClipData $Text), $true) } else { [Windows.Clipboard]::SetText($Text) }
+            $ok = $true
+        } catch { if ($k -eq 4) { Write-UiLog "Copie dans le presse-papiers impossible : $($_.Exception.Message)" 'WARN' } else { Start-Sleep -Milliseconds 60 } }
+    }
+    if ($ok -and $Secret) {
+        $ClipSecret.Text = $Text
+        if (-not $ClipSecret.Timer) { $ClipSecret.Timer = [Windows.Threading.DispatcherTimer]::new(); $ClipSecret.Timer.Interval = [TimeSpan]::FromSeconds(60); $ClipSecret.Timer.Add_Tick({ Clear-SecretClip }) }
+        $ClipSecret.Timer.Stop(); $ClipSecret.Timer.Start()
+    }
     if ($Done -or -not $ok) { Show-Toast $(if ($ok) { "$Done dans le presse-papiers" } else { 'Copie impossible : presse-papiers occupé par un autre programme' }) $ok }
     $ok
 }
@@ -200,8 +235,8 @@ function Show-Toast([string]$Text, [bool]$Ok = $true) {
 }
 # Bouton de copie (icône ou texte) : copie, puis le bouton affiche « Copié » / « Copiée » (accord avec ce qui est copié) et une
 # coche en vert pendant 3 s, ou l'échec en rouge
-function Invoke-CopyButton($Btn, [string]$Text, [string]$Word = 'Copié', [string]$Log) {
-    $ok = Set-ClipText $Text
+function Invoke-CopyButton($Btn, [string]$Text, [string]$Word = 'Copié', [string]$Log, [switch]$Secret) {
+    $ok = Set-ClipText $Text -Secret:$Secret
     if ($ok -and $Log) { Write-UiLog $Log 'APP' }
     Show-CopyFeedback $Btn $ok $Word
     $ok
@@ -220,7 +255,7 @@ function Add-SecretKeyRow($Body, [string]$Label, [string]$Key, [string]$Tip, [st
         $t.Box.Text = $(if ($t.Shown) { $t.Key } else { Get-MaskedText $t.Key }); Set-EyeState $s $t.Shown
         if ($t.Shown -and $t.Log) { Write-UiLog $t.Log 'APP' }
     }
-    $cp = New-ToolIconButton 0xE8C8 'Copier' @{ Key = $Key; Log = $CopyLog } { param($s, $e) [void](Invoke-CopyButton $s $s.Tag.Key 'Copiée' $s.Tag.Log) }
+    $cp = New-ToolIconButton 0xE8C8 'Copier' @{ Key = $Key; Log = $CopyLog } { param($s, $e) [void](Invoke-CopyButton $s $s.Tag.Key 'Copiée' $s.Tag.Log -Secret) }
     [void]$sp.Children.Add($eye); [void]$sp.Children.Add($cp)
     [Windows.Controls.Grid]::SetColumn($sp, $col); [void]$g.Children.Add($sp)
     $v
@@ -231,14 +266,20 @@ function Set-EyeState($Btn, [bool]$Shown) {
     $Btn.Content = [string][char]$(if ($Shown) { 0xED1A } else { 0xE7B3 })
     $Btn.ToolTip = $(if ($Shown) { 'Masquer' } else { 'Afficher' })
     if ($Shown) { $Btn.SetResourceReference([Windows.Controls.Control]::ForegroundProperty, 'AccentBrush') } else { $Btn.ClearValue([Windows.Controls.Control]::ForegroundProperty) }
-    # secret affiché : remasqué tout seul au bout de 20 s (même action qu'un clic sur l'œil, si toujours affiché)
-    $t = $EyeTimers[$Btn.GetHashCode()]; if ($t) { $t.Stop() }
+    # secret affiché : remasqué tout seul au bout de 20 s (même action qu'un clic sur l'œil, si toujours affiché). Minuteur
+    # gardé seulement pendant l'affichage : arrêté, détaché du bouton et retiré de la table au masquage ou à l'échéance
+    # (avant : un minuteur par bouton jamais libéré, qui retenait le bouton et sa carte après leur remplacement)
+    $k = [Runtime.CompilerServices.RuntimeHelpers]::GetHashCode($Btn)
+    $t = $EyeTimers[$k]; if ($t) { $t.Stop(); $t.Tag = $null; $EyeTimers.Remove($k) }
     if ($Shown) {
-        if (-not $t) {
-            $t = [Windows.Threading.DispatcherTimer]::new(); $t.Interval = [TimeSpan]::FromSeconds(20); $t.Tag = $Btn
-            $t.Add_Tick({ param($x, $e) $x.Stop(); $b = $x.Tag; if ($b.ToolTip -eq 'Masquer' -and $b.IsLoaded) { $b.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent, $b)) } })
-            $EyeTimers[$Btn.GetHashCode()] = $t
-        }
+        $t = [Windows.Threading.DispatcherTimer]::new(); $t.Interval = [TimeSpan]::FromSeconds(20); $t.Tag = @{ Btn = $Btn; Key = $k }
+        $t.Add_Tick({
+                param($x, $e)
+                $x.Stop(); $tg = $x.Tag; $x.Tag = $null; if (-not $tg) { return }
+                $EyeTimers.Remove($tg.Key); $b = $tg.Btn
+                if ($b.ToolTip -eq 'Masquer' -and $b.IsLoaded) { $b.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent, $b)) }
+            })
+        $EyeTimers[$k] = $t
         $t.Start()
     }
 }
@@ -253,9 +294,9 @@ function New-Brush([string]$Hex) {
     $BrushCache[$Hex]
 }
 $Themes = @{
-    Dark  = @{ BgBrush='#1E1F22'; PanelBrush='#2B2D31'; LineBrush='#4A4E56'; FgBrush='#F2F3F5'; MutedBrush='#B5BAC1'; AccentBrush='#2563EB'; HeadBrush='#7AB8FF'; BtnBrush='#383A40'; BtnHoverBrush='#44474E'; OnAccentBrush='#FFFFFF'; HoverBrush='#35373C'; ScrollBrush='#5A5E66'; CheckBorderBrush='#8E939C'; SelBrush='#3B82F6'
+    Dark  = @{ BgBrush='#1E1F22'; PanelBrush='#2B2D31'; LineBrush='#4A4E56'; FgBrush='#F2F3F5'; MutedBrush='#B5BAC1'; AccentBrush='#2563EB'; AccentHoverBrush='#1D4ED8'; HeadBrush='#7AB8FF'; BtnBrush='#383A40'; BtnHoverBrush='#44474E'; OnAccentBrush='#FFFFFF'; HoverBrush='#35373C'; ScrollBrush='#5A5E66'; CheckBorderBrush='#8E939C'; SelBrush='#3B82F6'
                OkFgBrush='#4ADE80'; WarnFgBrush='#FBBF24'; ErrFgBrush='#FCA5A5'; PendBgBrush='#3A2E14'; ToggleOffBrush='#7C818B'; DisabledFgBrush='#8B9099' }
-    Light = @{ BgBrush='#F2F3F5'; PanelBrush='#FFFFFF'; LineBrush='#C2C8D0'; FgBrush='#1D1F23'; MutedBrush='#555C67'; AccentBrush='#2563EB'; HeadBrush='#1D4ED8'; BtnBrush='#E6EAF0'; BtnHoverBrush='#D6DEEA'; OnAccentBrush='#FFFFFF'; HoverBrush='#E8EEF6'; ScrollBrush='#B0B7C0'; CheckBorderBrush='#7A828D'; SelBrush='#2563EB'
+    Light = @{ BgBrush='#F2F3F5'; PanelBrush='#FFFFFF'; LineBrush='#C2C8D0'; FgBrush='#1D1F23'; MutedBrush='#555C67'; AccentBrush='#2563EB'; AccentHoverBrush='#1D4ED8'; HeadBrush='#1D4ED8'; BtnBrush='#E6EAF0'; BtnHoverBrush='#D6DEEA'; OnAccentBrush='#FFFFFF'; HoverBrush='#E8EEF6'; ScrollBrush='#B0B7C0'; CheckBorderBrush='#7A828D'; SelBrush='#2563EB'
                OkFgBrush='#166534'; WarnFgBrush='#92400E'; ErrFgBrush='#B91C1C'; PendBgBrush='#FFF1D6'; ToggleOffBrush='#7A828D'; DisabledFgBrush='#7C828C' }
 }
 function Set-Theme([string]$Name) {
@@ -499,7 +540,9 @@ function New-SettingRow([string]$Label, [string]$Desc, [string]$Tip, [string]$Ef
 }
 
 function Set-Badge($R, [string]$State) {
-    $info = $EffectInfo[$R.Effect]
+    # en attente : effet du changement appliqué (R.Pending), qui peut différer de l'effet habituel du réglage (UAC réactivé :
+    # redémarrage requis) ; sinon effet du réglage
+    $info = $EffectInfo[$(if ($State -eq 'pending' -and $R.Pending -and $EffectInfo.ContainsKey("$($R.Pending)")) { "$($R.Pending)" } else { $R.Effect })]
     if ($State -ne 'staged') { $R.BadgeState = $State }
     switch ($State) {
         # modification en attente : pastille ambre et ligne teintée (repérable d'un coup d'œil, distincte du bleu des interrupteurs)
@@ -640,10 +683,17 @@ function Set-Meter($M, [double]$Percent, [string]$Text) {
 }
 
 # Menu Couper / Copier / Coller des champs de saisie : le menu intégré de WPF (classe interne, non stylable) gardait l'aspect
-# Windows d'origine. Menu de l'application (styles ContextMenu / MenuItem, coins arrondis) posé sur chaque champ à son
-# chargement, sauf s'il a déjà son propre menu. Raccourcis affichés à droite (InputGestureText des commandes)
+# Windows d'origine. Menu de l'application (styles ContextMenu / MenuItem, coins arrondis) créé au premier clic droit sur
+# le champ (avant : à chaque chargement de chaque champ, lignes clé / valeur comprises, des centaines de menus jamais
+# ouverts à chaque reconstruction d'une carte), sauf s'il a déjà son propre menu. Raccourcis affichés à droite
+# (InputGestureText des commandes). Mots de passe : Coller seulement (WPF interdit de couper ou copier un PasswordBox).
 function New-EditMenu($Box) {
     $cm = [Windows.Controls.ContextMenu]::new()
+    if ($Box -is [Windows.Controls.PasswordBox]) {
+        $mi = [Windows.Controls.MenuItem]::new(); $mi.Header = 'Coller'; $mi.Command = [Windows.Input.ApplicationCommands]::Paste; $mi.CommandTarget = $Box
+        [void]$cm.Items.Add($mi)
+        return $cm
+    }
     foreach ($c in @(@('Couper', [Windows.Input.ApplicationCommands]::Cut), @('Copier', [Windows.Input.ApplicationCommands]::Copy), @('Coller', [Windows.Input.ApplicationCommands]::Paste))) {
         $mi = [Windows.Controls.MenuItem]::new(); $mi.Header = $c[0]; $mi.Command = $c[1]; $mi.CommandTarget = $Box
         [void]$cm.Items.Add($mi)
@@ -653,7 +703,12 @@ function New-EditMenu($Box) {
     [void]$cm.Items.Add($mi)
     $cm
 }
-[Windows.EventManager]::RegisterClassHandler([Windows.Controls.Primitives.TextBoxBase], [Windows.FrameworkElement]::LoadedEvent, [Windows.RoutedEventHandler]{
+# gestionnaire de classe des types concrets (TextBox, RichTextBox, PasswordBox) : appelé avant celui de WPF, posé sur la
+# classe de base, qui ouvre le menu intégré quand le champ n'a pas de menu ; menu posé ici = menu ouvert par WPF
+$EditMenuOpening = [Windows.Controls.ContextMenuEventHandler]{
     param($s, $e)
     try { if (-not $s.ContextMenu) { $s.ContextMenu = New-EditMenu $s } } catch { Write-Ignored 'Menu des champs de saisie' $_ }
-})
+}
+foreach ($ty in [Windows.Controls.TextBox], [Windows.Controls.RichTextBox], [Windows.Controls.PasswordBox]) {
+    [Windows.EventManager]::RegisterClassHandler($ty, [Windows.FrameworkElement]::ContextMenuOpeningEvent, $EditMenuOpening)
+}

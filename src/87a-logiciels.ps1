@@ -178,6 +178,9 @@ try {
     $r.Apps = @($apps | Where-Object { -not $_.Drop } | Sort-Object { $_.Name })
     # entrées écartées (doublons d'un paquet déjà géré) : mémorisées pour que l'actualisation de la liste ne les fasse pas réapparaître
     $r.Dropped = @($apps | Where-Object { $_.Drop } | ForEach-Object { "$($_.LocalId)" })
+    # noms des paquets Appx réellement installés (tous les comptes) : une application n'est dite « préinstallée par Windows »
+    # (Get-SoftAppx) sur la foi d'un identifiant winget que si le paquet Appx de ce nom existe. $null = liste inconnue
+    try { $r.Appx = @(Get-AppxPackage -AllUsers -ErrorAction Stop | ForEach-Object { "$($_.Name)" } | Sort-Object -Unique) } catch { $r.Appx = $null }
     $r.SearchStamp = $(if ($Sync.WgListOnly) { $null } else { [DateTime]::Now.ToString('o') })
     # simple lecture (Mes applications) avec un inventaire précédent : liste installée actualisée, informations de la dernière
     # recherche complète conservées pour les logiciels toujours présents (rattachement au catalogue, mise à jour Store / winget
@@ -222,20 +225,24 @@ function Save-SoftInventory([string]$What = 'Enregistrement de l''inventaire des
     } catch { Write-Ignored $What $_ }
 }
 $SoftExclFile = Join-Path (Get-LogPath 'Etat') 'logiciels-exclus.json'
-$SoftExcl = @{}
-try {
-    if (Test-Path -LiteralPath $SoftExclFile) {
-        # parenthèses : sous Windows PowerShell 5.1, ConvertFrom-Json renvoie le tableau en un seul objet ; sans elles, dès 2
-        # logiciels exclus, une seule clé « A B » était lue et plus aucune exclusion ne s'appliquait au lancement suivant.
-        # Clés ainsi fusionnées enregistrées par les versions précédentes : séparées de nouveau (« source|id »)
-        foreach ($k in @((Get-Content -LiteralPath $SoftExclFile -Raw -Encoding UTF8 | ConvertFrom-Json))) {
-            foreach ($x in @("$k" -split '\s+(?=[^\s|]+\|)')) { if ($x) { $SoftExcl[$x] = $true } }
-        }
-    }
-} catch {
-    Write-Ignored 'Lecture des logiciels exclus' $_
+# fichier lu avec repli sur sa version précédente (.bak) et écrit de façon atomique (avant : Set-Content en place, un fichier
+# tronqué par une coupure faisait perdre toutes les exclusions au lancement suivant). Aucun des deux lisible : exclusions
+# vides pour cette session, fichier jamais réécrit ($SoftExclState.Ok faux), message au Journal à la première modification.
+function Read-SoftExcl([string]$Path) {
+    $st = Read-JsonState $Path 'Lecture des logiciels exclus'
+    $h = @{}
+    # tableau gardé dans une variable puis énuméré : sous Windows PowerShell 5.1, ConvertFrom-Json renvoie le tableau en un
+    # seul objet. Clés fusionnées « A B » des anciennes versions : séparées de nouveau (« source|id »)
+    $d = $st.Data
+    foreach ($k in @($d)) { foreach ($k2 in @($k)) { foreach ($x in @("$k2" -split '\s+(?=[^\s|]+\|)')) { if ($x) { $h[$x] = $true } } } }
+    @{ Ok = $st.Ok; Keys = $h }
 }
-function Save-SoftExcl { try { ConvertTo-Json -InputObject @($SoftExcl.Keys | Sort-Object) | Set-Content -LiteralPath $SoftExclFile -Encoding UTF8 } catch { Write-Ignored 'Enregistrement des logiciels exclus' $_ } }
+$SoftExclState = Read-SoftExcl $SoftExclFile
+$SoftExcl = $SoftExclState.Keys
+function Save-SoftExcl {
+    if (-not $SoftExclState.Ok) { Write-UiLog ('Logiciels exclus : fichier {0} illisible, laissé tel quel ; exclusion valable pour cette session seulement.' -f $SoftExclFile) 'WARN'; return }
+    try { Write-FileAtomic $SoftExclFile (ConvertTo-Json -InputObject @($SoftExcl.Keys | Sort-Object)) } catch { Write-Ignored 'Enregistrement des logiciels exclus' $_ }
+}
 function Get-SoftKey($A) { '{0}|{1}' -f $A.Src, $A.Id }
 $SoftHistFile = Join-Path (Get-LogPath 'Etat') 'logiciels-historique.jsonl'
 # historique relu seulement s'il a changé (taille, date) : avant, tout le fichier était relu et analysé à chaque affichage
@@ -277,6 +284,14 @@ function Stop-SoftSearch {
     Add-SessionEvent 'Logiciels' 'Recherche des mises à jour des logiciels' 'annulée' 'warn'
     Update-SoftView
 }
+# résumé à recalculer : état changé (signature : inventaire, recherche en cours, exclusions) ou résumé affiché
+function Get-SoftCardSig($R, [bool]$Running, $Excl) { '{0}|{1}|{2}' -f "$($R.Stamp)", $Running, (@($Excl.Keys | Sort-Object) -join ',') }
+function Test-SoftCardDue([string]$Sig, [bool]$Shown) {
+    if ($Sig -eq $SoftUI.CardSig -and -not $Shown) { return $false }
+    $SoftUI.CardSig = $Sig
+    $true
+}
+function Test-SoftCardShown { $Window.IsVisible -and $Window.WindowState -ne 'Minimized' -and ($Ui.PageMaint.Visibility -eq 'Visible' -or $Ui.PageApps.Visibility -eq 'Visible') }
 # carte de Maintenance : résumé du dernier inventaire
 function Update-SoftCard {
     if (-not $SoftUI.CardText) { return }
@@ -310,9 +325,15 @@ function Update-SoftCard {
         try { Update-SoftUpdBanner; if (-not $r.ListMerge) { Watch-PcAlert } } catch { Write-Ignored 'Bandeau des mises à jour des logiciels' $_ }
         try { Update-AppsInstalledFromInv } catch { Write-Ignored 'Catalogue Applications (badges Installé)' $_ }
     }
-    if ($SoftUI.Win -and ($Sync.WgRunning -or $SoftUI.WasRunning -or $Sync.Running -or [bool]$Sync.Running -ne [bool]$SoftUI.WasBusy)) {
+    # fenêtre Logiciels : état relu pendant une recherche et au début / à la fin d'une tâche (avant : chaque seconde pendant
+    # toute tâche, DISM de 30 min compris ; la mise à jour des logiciels a son propre rafraîchissement, 90-minuteur.ps1)
+    if ($SoftUI.Win -and ($Sync.WgRunning -or $SoftUI.WasRunning -or [bool]$Sync.Running -ne [bool]$SoftUI.WasBusy)) {
         $SoftUI.WasRunning = [bool]$Sync.WgRunning; $SoftUI.WasBusy = [bool]$Sync.Running; Update-SoftStatus
     }
+    # résumé (carte de Maintenance, bouton de l'onglet Applications, bandeau) : recalculé si l'inventaire, la recherche ou
+    # les exclusions ont changé, sinon seulement quand Maintenance ou Applications est affiché, fenêtre visible (âge de la
+    # dernière recherche). Avant : chaque seconde, fenêtre réduite ou masquée comprise.
+    if (-not (Test-SoftCardDue (Get-SoftCardSig $r ([bool]$Sync.WgRunning) $SoftExcl) (Test-SoftCardShown))) { return }
     $up = @(Get-SoftUpdate | Where-Object { -not $SoftExcl[(Get-SoftKey $_)] })
     $txt = $(if ($Sync.WgRunning) { 'Recherche en cours...' } elseif (-not $r) { 'Aucun inventaire : ouvrir pour lancer la recherche.' } elseif ($r.Error) { 'Dernière recherche impossible : ' + $r.Error } else {
         $age = try { Format-Age ([DateTime](Get-SoftSearchStamp $r)) } catch { '' }
@@ -405,9 +426,9 @@ $SoftXaml = @'
       <Border DockPanel.Dock="Left" Height="30" Padding="2,0" Margin="0,0,12,0" CornerRadius="6" Background="{DynamicResource BgBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" VerticalAlignment="Center"
               ToolTip="Taille du texte de la liste (80 à 150 %) : Ctrl + molette ou Ctrl + / Ctrl -, clic sur le pourcentage ou Ctrl + 0 pour revenir à 100 %">
         <StackPanel Orientation="Horizontal">
-          <Button x:Name="ZoomOut" Style="{DynamicResource IconBtn}" Width="28" Height="26" FontSize="12" Content="&#xE71F;"/>
+          <Button x:Name="ZoomOut" Style="{DynamicResource IconBtn}" Width="28" Height="26" FontSize="12" Content="&#xE71F;" ToolTip="Réduire le texte"/>
           <TextBlock x:Name="ZoomTxt" Foreground="{DynamicResource MutedBrush}" FontSize="12" Width="44" TextAlignment="Center" VerticalAlignment="Center" Cursor="Hand" Text="100 %"/>
-          <Button x:Name="ZoomIn" Style="{DynamicResource IconBtn}" Width="28" Height="26" FontSize="12" Content="&#xE8A3;"/>
+          <Button x:Name="ZoomIn" Style="{DynamicResource IconBtn}" Width="28" Height="26" FontSize="12" Content="&#xE8A3;" ToolTip="Agrandir le texte"/>
         </StackPanel>
       </Border>
       <TextBlock x:Name="Status" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>

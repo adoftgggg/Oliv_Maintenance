@@ -1,8 +1,12 @@
 # Message de fermeture selon ce qui tourne réellement : tâche en cours, processus externe, tâches restantes, installation constructeur
 # « La tâche suivante sera annulée. » / « Les N tâches suivantes seront annulées. » / rien
+# + actions de la file d'attente, vidée à l'interruption (Complete-Run)
 function Get-RestNote {
     $rest = @($Sync.Selected).Count - [math]::Max(1, [int]$Sync.TaskIdx)
-    if ($rest -le 0) { '' } elseif ($rest -eq 1) { "`n`nLa tâche suivante sera annulée." } else { "`n`nLes $rest tâches suivantes seront annulées." }
+    $t = $(if ($rest -le 0) { '' } elseif ($rest -eq 1) { "`n`nLa tâche suivante sera annulée." } else { "`n`nLes $rest tâches suivantes seront annulées." })
+    $q = Get-QueueNote
+    if ($q) { $t += $(if ($t) { "`n" } else { "`n`n" }) + $q }
+    $t
 }
 # Réinitialisation de l'outil : refus si un traitement tourne ; sinon confirmation, fermeture (tâches de fond arrêtées),
 # suppression de tout le dossier de l'outil (paramètres, journaux, rapports, instantanés, sauvegardes, résultats) sauf le suivi
@@ -10,6 +14,13 @@ function Get-RestNote {
 # conservés aussi : ce qui sert à ANNULER un changement fait au poste (sinon impossible à défaire après réinitialisation) -
 # copie d'origine du fichier hosts, liste des services désactivés par l'outil, redémarrage programmé
 $ResetKeep = @($PendingFile, $VersionFile, $HostsBackup, $SvcStateFile, $RebootFile)
+# fichier gardé à la réinitialisation : $ResetKeep et la version précédente de chacun (.bak de l'écriture atomique), et les
+# versions sauvegardées du fichier hosts (_etat\hosts-sauvegardes : seule copie d'un contenu personnalisé après « Restaurer
+# l'original » ; avant, effacées sans que la confirmation le dise)
+function Test-ResetKeep([string]$Path) {
+    foreach ($k in $ResetKeep) { if ($k -and ($Path -ieq $k -or $Path -ieq ($k + '.bak'))) { return $true } }
+    $Path.StartsWith($HostsBakDir.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)
+}
 # Traitements en cours, nommés (réinitialisation, fermeture)
 function Get-RunningTask {
     if (-not $Sync.Running) { return $null }
@@ -41,7 +52,7 @@ function Invoke-AppReset {
     $msg = "Réinitialiser l'application ?`n`n" +
            "Les paramètres de l'application (thème, onglet de démarrage, zone de notification) reviennent à leur état d'origine et tout son historique est supprimé : journaux, rapports, instantanés des réglages, sauvegardes de la stratégie locale et résultats mémorisés.`n" +
            "Dossier vidé : $LogDir`n`n" +
-           "Conservés : onglets et cartes masqués, ordre des cartes, recherches au lancement et alertes (Paramètres > Onglets et cartes, Mises à jour).`n" +
+           "Conservés : onglets et cartes masqués, ordre des cartes, recherches au lancement et alertes (Paramètres > Onglets et cartes, Mises à jour), versions sauvegardées du fichier hosts et types de démarrage mémorisés des services désactivés.`n" +
            "Les réglages Windows déjà appliqués ne sont pas annulés.`n`nL'application va redémarrer."
     if ((Show-Dialog $msg 'Warn' @(@{ T = 'Annuler'; V = $false; D = $true; C = $true }, @{ T = 'Réinitialiser'; V = $true; S = 'WarnBtn' })) -ne $true) {
         return
@@ -54,7 +65,7 @@ function Complete-AppReset {
     try { $k = Open-RegKey 'HKCU\Software\Oliv_Maintenance' $true; if ($k) { try { $k.DeleteSubKeyTree('Maintenance', $false) } finally { $k.Close() } } } catch { Write-Ignored 'Réglages de la zone de notification' $_ }
     # parcours de bas en haut : fichiers puis dossiers vidés ; le suivi des redémarrages en attente est conservé
     foreach ($x in @(Get-ChildItem -LiteralPath $LogDir -Recurse -Force -File -ErrorAction SilentlyContinue)) {
-        if ($x.FullName -in $ResetKeep) { continue }
+        if (Test-ResetKeep $x.FullName) { continue }
         try { Remove-Item -LiteralPath $x.FullName -Force -ErrorAction Stop } catch {}
     }
     foreach ($d in @(Get-ChildItem -LiteralPath $LogDir -Recurse -Force -Directory -ErrorAction SilentlyContinue | Sort-Object { $_.FullName.Length } -Descending)) {
@@ -108,6 +119,14 @@ function Get-CloseWarning {
         if ($head) { $more += "Une suppression est aussi en cours dans l'analyseur d'espace disque." }
         else { $head = "Une suppression est en cours dans l'analyseur d'espace disque, $q"; $more += 'Elle sera interrompue.' }
     }
+    # file d'attente (en attente de la tâche en cours ou d'un redémarrage programmé annulé) : perdue à la fermeture
+    $qn = Get-QueueNote
+    if ($qn) {
+        if (-not $head) { $head = "Des actions attendent dans la file d'attente, $q" }
+        $more += $qn
+    }
+    # redémarrage reporté à la fin de la file : plus proposé après la fermeture
+    if ($Sync.RebootDeferred -and $head) { $more += 'Le redémarrage nécessaire ne sera pas proposé : redémarrer le poste plus tard.' }
     # recherches et analyses : sans conséquence, mais nommées si un avertissement est déjà affiché
     if ($head) {
         if ($Sync.OemRunning) { $more += 'La recherche des mises à jour constructeur sera interrompue.' }
@@ -131,6 +150,8 @@ $Window.Add_Closing({
     }
     $warn = Get-CloseWarning
     if ($warn -and -not (Confirm-Action $warn)) { $e.Cancel = $true; return }
+    # actions en file jamais lancées : tracées (Journal et fichier) avant la fermeture
+    try { Clear-RunQueue 'fermeture de l''application' } catch { Write-Ignored 'File d''attente' $_ }
     if ($Sync.Running) {
         $Sync.Cancel = $true
         try { [void]$Sync.PS.BeginStop($null, $null) } catch {}

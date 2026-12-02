@@ -9,6 +9,11 @@ function Invoke-Task_ChkBoot {
     [void](Invoke-Native "$env:windir\System32\fsutil.exe" @('dirty', 'query', $SysDrive))
     Write-TaskLog 'CHKDSK /F (autochk) s''exécutera au prochain redémarrage.' 'OK'
 }
+# événements NTFS de corruption : 55, et 98 de niveau critique, erreur ou avertissement seulement (98 de niveau
+# Information « volume sain, aucune action nécessaire » écrit à chaque montage : avant, compté comme corruption)
+function Get-NtfsEventXPath([long]$Ms) {
+    "*[System[Provider[@Name='Ntfs' or @Name='Microsoft-Windows-Ntfs'] and (EventID=55 or EventID=98) and (Level=1 or Level=2 or Level=3) and TimeCreated[timediff(@SystemTime) <= $Ms]]]"
+}
 function Invoke-Task_ChkState {
     $dirty = $null
     $h = [_OlivM.VolDirty]::CreateFile("\\.\$SysDrive", 0, 3, [IntPtr]::Zero, 3, 0, [IntPtr]::Zero)
@@ -21,7 +26,7 @@ function Invoke-Task_ChkState {
     else { Write-TaskLog "Bit dirty de $SysDrive : non positionné." 'OK' }
     $since = (Get-Date).AddDays(-30)
     $ms = [long]([DateTime]::Now - $since).TotalMilliseconds
-    $ntfs = @(Get-WinEvent -LogName System -FilterXPath "*[System[Provider[@Name='Ntfs' or @Name='Microsoft-Windows-Ntfs'] and (EventID=55 or EventID=98) and TimeCreated[timediff(@SystemTime) <= $ms]]]" -ErrorAction SilentlyContinue)
+    $ntfs = @(Get-WinEvent -LogName System -FilterXPath (Get-NtfsEventXPath $ms) -ErrorAction SilentlyContinue)
     if ($ntfs.Count) {
         Write-TaskLog ('Événements NTFS 55 / 98 (corruption, CHKDSK hors ligne requis) sur 30 jours : {0}, dernier le {1:dd/MM/yyyy HH:mm}.' -f $ntfs.Count, $ntfs[0].TimeCreated) 'WARN'
         Write-TaskLog ('  ' + ("$($ntfs[0].Message)" -split "`r?`n")[0])
@@ -79,6 +84,14 @@ function Invoke-Task_WuReset {
     if ($freed -gt 0) { Write-TaskLog ('Anciennes sauvegardes de Windows Update supprimées : {0} libérés.' -f (Format-Size $freed)) }
     Write-TaskLog 'Composants Windows Update réinitialisés. L''historique affiché dans Paramètres repart de zéro ; lancer une recherche de mises à jour.' 'OK'
 }
+# échec d'installation qui justifie un nouveau téléchargement : codes liés aux fichiers de la mise à jour seulement
+# (0x80246007 non téléchargée, 0x8024200D nouveau téléchargement nécessaire, 0x80070002 fichier introuvable). Avant :
+# aussi 0x80240022 (code global « tout a échoué »), 0x8024200B (échec de l'installeur), 0x80242006 (métadonnées) et
+# 0x80246008 (BITS injoignable), sans rapport avec les fichiers : plusieurs centaines de Mo téléchargés pour rien
+function Test-WuRefetchCode([int64]$Code) {
+    if ($Code -lt 0) { $Code += 4294967296 }
+    ('{0:X8}' -f $Code) -in '80246007', '8024200D', '80070002'
+}
 function Invoke-Task_WuInstall {
     Write-TaskLog 'Mises à jour disponibles dans Windows Update (hors facultatives et préversions)...'
     $p = Get-PendingUpdate $false
@@ -112,11 +125,13 @@ function Invoke-Task_WuInstall {
             }
             if (-not $u.EulaAccepted) { $u.AcceptEula() }
             $c = New-Object -ComObject Microsoft.Update.UpdateColl; [void]$c.Add($u)
-            # téléchargement (forcé : fichiers repris de zéro même si Windows les croit présents)
+            # téléchargement (forcé : IsForced reprend aussi une mise à jour que Windows croit déjà téléchargée ; il ne vide pas le
+            # cache : Windows peut ne rien télécharger, d'où la taille mesurée dans $dlInfo.Tot, -1 = inconnue)
+            $dlInfo = @{ Tot = [double]-1 }
             $dlRun = {
                 param([bool]$Force)
                 $d = $s.CreateUpdateDownloader(); $d.Updates = $c; if ($Force) { $d.IsForced = $true }
-                $job = $null
+                $job = $null; $dlInfo.Tot = [double]-1
                 try { $job = $d.BeginDownload($null, $null, $null) } catch {}
                 if ($job) {
                     # taille réelle pour ce poste = TotalBytesToDownload calculé par Windows (fichiers express / différentiels)
@@ -134,15 +149,21 @@ function Invoke-Task_WuInstall {
                         }
                         Start-Sleep -Milliseconds 500
                     }
+                    # téléchargement terminé avant la première mesure : dernière lecture de la progression
+                    if ($tot -le 0) { try { $tot = [double]$job.GetProgress().TotalBytesToDownload } catch {} }
                     $dr = $d.EndDownload($job)
+                    $dlInfo.Tot = $tot
                     if ($tot -gt 0) { Write-TaskLog ('   Taille réelle téléchargée sur ce poste : {0:N1} Mo' -f ($tot / 1MB)) }
                 } else { $dr = $d.Download() }
                 $dr
             }
+            # arrêt demandé pendant le téléchargement (ResultCode 5 = abandonné) : interruption, pas un échec
+            $dlStop = { param($R) $Sync.Cancel -or $R.ResultCode -eq 5 }
             # code réel de la mise à jour (GetUpdateResult) : le code global 0x80240022 dit seulement « tout a échoué »
             $codeOf = { param($R) $h = [int64]$R.HResult; try { $h2 = [int64]$R.GetUpdateResult(0).HResult; if ($h2) { $h = $h2 } } catch {}; if ($h -lt 0) { $h += 4294967296 }; $h }
             if (-not $u.IsDownloaded) {
                 $dr = & $dlRun $false
+                if (& $dlStop $dr) { Write-TaskLog '   Téléchargement interrompu : mises à jour suivantes non installées.' 'WARN'; break }
                 if ($dr.ResultCode -notin 2, 3) {
                     Write-TaskLog ('   Téléchargement en échec (code {0}, 0x{1:X8}).' -f $dr.ResultCode, (& $codeOf $dr)) 'ERROR'
                     $ko++
@@ -154,13 +175,16 @@ function Invoke-Task_WuInstall {
             $ins = $s.CreateUpdateInstaller(); $ins.Updates = $c
             $ir = $ins.Install()
             $hc = & $codeOf $ir
-            # échec avec des fichiers annoncés présents mais absents ou incomplets (0x80246007 non téléchargée, 0x80240022 tout
-            # en échec, 0x8024200B / 0x80242006 fichiers invalides) : nouveau téléchargement forcé puis 2e et dernier essai.
-            # Avant : « Déjà téléchargée » puis échec à chaque essai, la mise à jour restait proposée sans explication
-            if ($ir.ResultCode -notin 2, 3 -and -not $Sync.Cancel -and ('{0:X8}' -f $hc) -in '80246007', '80240022', '8024200B', '80242006', '80246008') {
-                Write-TaskLog ('   Installation en échec (0x{0:X8}) : fichiers locaux absents ou abîmés, nouveau téléchargement complet...' -f $hc) 'WARN'
+            # échec dû aux fichiers de la mise à jour seulement (Test-WuRefetchCode) : nouveau téléchargement forcé puis 2e et
+            # dernier essai. Windows n'a rien retéléchargé (fichiers qu'il croit présents) : pas de 2e essai identique, renvoi
+            # vers la réinitialisation des composants (qui vide le cache des téléchargements)
+            if ($ir.ResultCode -notin 2, 3 -and -not $Sync.Cancel -and (Test-WuRefetchCode $hc)) {
+                Write-TaskLog ('   Installation en échec (0x{0:X8}) : fichiers locaux absents ou abîmés, nouveau téléchargement forcé...' -f $hc) 'WARN'
                 $dr = & $dlRun $true
-                if ($dr.ResultCode -in 2, 3) {
+                if (& $dlStop $dr) { Write-TaskLog '   Téléchargement interrompu : mises à jour suivantes non installées.' 'WARN'; break }
+                if ($dr.ResultCode -in 2, 3 -and $dlInfo.Tot -eq 0) {
+                    Write-TaskLog '   Fichiers non retéléchargés par Windows Update (déjà présents pour lui) : pas de 2e essai.' 'WARN'
+                } elseif ($dr.ResultCode -in 2, 3) {
                     $Sync.Status = 'Mise à jour {0}/{1}  {2}  -  installation (2e essai)' -f $i, $n, $(if ($kb) { $kb } else { '' })
                     $ins = $s.CreateUpdateInstaller(); $ins.Updates = $c
                     $ir = $ins.Install(); $hc = & $codeOf $ir
@@ -216,10 +240,19 @@ function Invoke-Task_TimeSync {
         try { Start-Service -Name W32Time -ErrorAction Stop; Write-TaskLog 'Service de temps Windows démarré.' } catch { Write-TaskLog "Service de temps Windows : $($_.Exception.Message)" 'ERROR'; return }
     }
     $domain = [bool](Get-CimInstance Win32_ComputerSystem).PartOfDomain
-    $src = "$(& $w32 /query /source 2>&1 | Select-Object -First 1)".Trim()
-    Write-TaskLog ('Source de temps : {0}' -f $(if ($src) { $src } else { 'aucune' }))
+    # code de retour lu : un message d'erreur de w32tm (service qui démarre à peine) n'est pas un nom de source. Source
+    # toujours illisible après un 2e essai : configuration laissée telle quelle (une source réglée n'est jamais remplacée)
+    $srcErr = $false
+    foreach ($try in 1, 2) {
+        $src = "$(& $w32 /query /source 2>&1 | Select-Object -First 1)".Trim()
+        $srcErr = $LASTEXITCODE -ne 0
+        if (-not $srcErr) { break }
+        $src = ''
+        if ($try -eq 1) { Start-Sleep -Seconds 2 }
+    }
+    Write-TaskLog ('Source de temps : {0}' -f $(if ($srcErr) { 'illisible (w32tm), configuration inchangée' } elseif ($src) { $src } else { 'aucune' }))
     if ($domain) { Write-TaskLog 'Poste du domaine : synchronisation sur la hiérarchie du domaine, source inchangée.' }
-    elseif (-not $src -or $src -match '(?i)CMOS|Free-running') {
+    elseif (-not $srcErr -and (-not $src -or $src -match '(?i)CMOS|Free-running')) {
         Write-TaskLog 'Aucune source réseau : time.windows.com configuré (serveur de temps par défaut de Windows).'
         [void](Invoke-Native $w32 @('/config', '/manualpeerlist:"time.windows.com,0x9"', '/syncfromflags:manual', '/update'))
         $src = 'time.windows.com'

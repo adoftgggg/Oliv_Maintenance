@@ -38,8 +38,13 @@ function Show-Page([string]$Name) {
 }
 function Show-PageContent([string]$Name) {
     if ($Name -in 'Perf', 'Secu', 'Perso' -and -not $Lazy.Done) {
-        $Window.Cursor = [Windows.Input.Cursors]::Wait
-        try { New-DeferredPage } finally { $Window.Cursor = $null }
+        # lecture anticipée des réglages lents encore en cours : page affichée avec « Lecture des réglages... », complétée
+        # à l'arrivée (fenêtre libre) ; sinon construction immédiate
+        if ($Lazy.Steps -and (Test-LazyPreWait (Get-LazyElapsed))) { Show-LazyWait $Name }
+        else {
+            $Window.Cursor = [Windows.Input.Cursors]::Wait
+            try { New-DeferredPage } finally { $Window.Cursor = $null }
+        }
     }
     if ($Name -eq 'Settings' -and -not $SetUI.Built) { New-SettingsPage }
     if ($Name -eq 'Svc' -and -not $SvcUI.Fresh -and -not $SvcUI.Reading) { Start-SvcRead }

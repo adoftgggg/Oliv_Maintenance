@@ -178,7 +178,8 @@ function Show-SoftMenu($Row) {
     }
     if ($up.Count) {
         $h = $(if ($one -and $up[0].Unknown) { 'Réinstaller la dernière version' } elseif ($one) { 'Mettre à jour ce logiciel' } else { "Mettre à jour les $($up.Count) logiciels sélectionnés" })
-        & $add $h { param($s, $e) Invoke-SoftUpgrade $s.Tag } $up (-not $busy)
+        # mise à jour : mise en file pendant une autre tâche (Request-Run), comme le bouton Installer ; seule la recherche bloque
+        & $add $h { param($s, $e) Invoke-SoftUpgrade $s.Tag } $up (-not $Sync.WgRunning)
     }
     if ($exIn.Count) {
         & $add $(if ($exIn.Count -eq 1) { 'Exclure des mises à jour' } else { "Exclure les $($exIn.Count) logiciels des mises à jour" }) { param($s, $e) Set-SoftExcluded $s.Tag $true } $exIn
@@ -266,7 +267,7 @@ function Format-SoftAppLine($A) {
 function Clear-SoftHistory {
     if ($Sync.WgRunning -or $Sync.Running) { return }
     $n = @(Get-SoftHistory).Count; if (-not $n) { return }
-    $msg = "Vider l'historique des mises à jour ?`n`n{0} {1} supprimée(s) définitivement : dates, versions, résultats et détails des erreurs." -f $n, (Get-Plural $n 'entrée' 'entrées')
+    $msg = "Vider l'historique des mises à jour ?`n`n{0} {1} définitivement : dates, versions, résultats et détails des erreurs." -f $n, (Get-Plural $n 'entrée supprimée' 'entrées supprimées')
     if ((Show-Dialog $msg 'Warn' @(@{ T = 'Vider'; V = $true; S = 'WarnBtn' }, @{ T = 'Annuler'; V = $false; S = 'PrimaryBtn'; D = $true; C = $true })) -ne $true) {
         return
     }
@@ -414,6 +415,8 @@ function Stop-SoftUpgrade {
     $cur = $Sync.SoftRun.Items["$($Sync.SoftRun.Cur)"]; $nm = $(if ($cur) { Get-SoftShortName $cur.Name } else { 'le logiciel en cours' })
     $rest = @($Sync.SoftRun.Items.Values | Where-Object { $_.State -eq 'wait' }).Count
     $msg = "Interrompre les mises à jour ?`n`n{0} : mise à jour en cours. {1}" -f $nm, $(if ($rest) { "$rest $(Get-Plural $rest 'autre logiciel reste' 'autres logiciels restent') à mettre à jour." } else { 'C''est le dernier logiciel de la liste.' })
+    # file d'attente vidée par l'interruption (Complete-Run), dans les deux cas
+    if ($RunQueue.Count) { $msg += "`n`n" + (Get-QueueNote) }
     $r = Show-Dialog $msg 'Warn' @(
         @{ T = "Interrompre après $nm"; V = 'after' },
         @{ T = 'Interrompre maintenant'; V = 'now'; S = 'WarnBtn' },
@@ -459,10 +462,10 @@ function Update-SoftStatus {
     # pendant une autre tâche : mise en file d'attente (seule la recherche en cours bloque)
     $SoftUI.Run.IsEnabled = $tg.Count -gt 0 -and -not $Sync.WgRunning
     if (-not $SoftUI.Run.IsEnabled) {
-        $SoftUI.Run.ToolTip = $(if ($Sync.Running) { 'Une exécution est déjà en cours' } elseif ($Sync.WgRunning) { 'Recherche des mises à jour en cours' } else { 'Aucune mise à jour à installer' })
+        $SoftUI.Run.ToolTip = $(if ($Sync.WgRunning) { 'Recherche des mises à jour en cours' } else { 'Aucune mise à jour à installer' })
     }
     # Mes applications : actions sur chaque ligne (et clic droit pour la sélection multiple), pas de bouton en bas
-    foreach ($e in @($SoftUI.RowCache.Values)) { if ($e -and $e.Acts) { foreach ($b in $e.Acts.Children) { $b.IsEnabled = -not ($Sync.Running -or ($Sync.WgRunning -and -not $Sync.WgListOnly)) } } }
+    foreach ($e in @($SoftUI.RowCache.Values)) { if ($e -and $e.Acts) { Set-SoftActEnabled $e } }
     if ($SoftUI.Filter -eq 'All') { $SoftUI.Run.Visibility = 'Collapsed' }
     $st = $(if ($Sync.WgRunning) { $(if ($Sync.WgCancel) { 'Arrêt de la recherche...' } else { 'Recherche en cours  ·  {0:mm\:ss}  ·  {1}' -f ([DateTime]::Now - $Sync.WgStart), $Sync.WgStatus }) }
         elseif ($upg) { Get-SoftRunSummary $true }
@@ -481,22 +484,39 @@ function Update-SoftStatus {
 # Dans Mes applications, signalée et désinstallée pour tous les utilisateurs, provisionnement compris (ancienne vue
 # « Préinstallées » de l'onglet Applications, fusionnée ici)
 $AppxNames = @{}; foreach ($a in $AppxCatalog) { $AppxNames["$($a.N)"] = $a }
-function Get-SoftAppx($App) {
-    foreach ($v in "$($App.Pfn)", "$($App.Id)", "$($App.LocalId)") { $n = ($v -split '_')[0]; if ($n -and $AppxNames.ContainsKey($n)) { return $AppxNames[$n] } }
+# Nom de famille du paquet (Pfn, tiré de l'identifiant MSIX) : identité exacte. Identifiant winget seul (ex.
+# Microsoft.PowerAutomateDesktop, aussi porté par la version MSI Win32) : retenu seulement si le paquet Appx de ce nom est
+# installé ($Installed = noms relevés par l'inventaire) ; liste inconnue (ancien inventaire enregistré) : comme avant
+function Get-SoftAppx($App, $Installed = $Sync.WgResult.Appx) {
+    $n = ("$($App.Pfn)" -split '_')[0]; if ($n -and $AppxNames.ContainsKey($n)) { return $AppxNames[$n] }
+    foreach ($v in "$($App.Id)", "$($App.LocalId)") {
+        $n = ($v -split '_')[0]
+        if ($n -and $AppxNames.ContainsKey($n) -and ($null -eq $Installed -or @($Installed) -contains $n)) { return $AppxNames[$n] }
+    }
     $null
 }
 function Get-SoftSrcText($App) {
     if ($SoftUI.Filter -eq 'All') { return $(if ($App.Orphan) { 'reste d''installation' } else { '' }) }
     "$($App.SrcLabel)" + $(if ($App.Orphan) { '  ·  reste d''installation' } else { '' })
 }
+# action indisponible ? Recherche complète des mises à jour en cours : toujours ; autre tâche : seulement pour les actions
+# lancées directement (désinstallation winget, Modifier / réparer). Les actions qui passent par la file (Request-Run :
+# mise à jour, désinstallation d'une application préinstallée) restent possibles, comme le bouton Installer (avant :
+# grisées pendant toute tâche alors que la file les accepte). Une actualisation de la liste en arrière-plan ne bloque rien.
+function Test-SoftActBusy([bool]$Queued) {
+    $search = [bool]($Sync.WgRunning -and -not $Sync.WgListOnly)
+    if ($Queued) { $search } else { $search -or [bool]$Sync.Running }
+}
+function Set-SoftActEnabled($E) {
+    $ax = [bool](Get-SoftAppx $E.Row.DataContext)
+    foreach ($b in $E.Acts.Children) { $b.IsEnabled = -not (Test-SoftActBusy ($ax -and $b -eq $E.BRm)) }
+}
 # colonne 3 selon la vue : Mes applications = 250 px (boutons Modifier / réparer et Désinstaller), sinon 170 px (source / état)
 function Set-SoftRowMode($E) {
     $mine = $SoftUI.Filter -eq 'All'
     $E.Grid.ColumnDefinitions[3].Width = [Windows.GridLength]::new($(if ($mine) { 250 } else { 170 }))
     $E.Acts.Visibility = $(if ($mine -and -not $E.Row.DataContext.Orphan) { 'Visible' } else { 'Collapsed' })
-    # actions de ligne indisponibles seulement pendant une tâche (une actualisation de la liste en arrière-plan ne bloque rien)
-    $busy = $Sync.Running -or ($Sync.WgRunning -and -not $Sync.WgListOnly)
-    foreach ($b in $E.Acts.Children) { $b.IsEnabled = -not $busy }
+    Set-SoftActEnabled $E
     $E.BRm.ToolTip = $(if (-not (Get-SoftLocalId $E.Row.DataContext)) { 'Inconnu de winget : ouvre le désinstalleur du logiciel (Paramètres > Applications)' } else { $null })
 }
 # Modifier / réparer : commande de modification de l'éditeur (clé de désinstallation : ModifyPath), sinon réparation
@@ -506,10 +526,12 @@ function Get-SoftArpKey($App) {
     $id = "$(Get-SoftLocalId $App)"
     $cand = [Collections.Generic.List[object]]::new()
     if ($id -match '^ARP\\(Machine|User)\\(X64|X86)\\(.+)$') {
-        $root = $(if ($Matches[1] -eq 'User') { 'HKCU\Software' } elseif ($Matches[2] -eq 'X86' -and [Environment]::Is64BitOperatingSystem) { 'HKLM\SOFTWARE\WOW6432Node' } else { 'HKLM\SOFTWARE' })
+        # ARP\User : ruche du compte qui exécute l'application, celle que winget (processus élevé) a inventoriée (comme
+        # Remove-SoftOrphan) ; avant : ruche de l'utilisateur ciblé, autre compte quand l'administrateur est différent
+        $root = $(if ($Matches[1] -eq 'User') { "HKU\$AccSelf\Software" } elseif ($Matches[2] -eq 'X86' -and [Environment]::Is64BitOperatingSystem) { 'HKLM\SOFTWARE\WOW6432Node' } else { 'HKLM\SOFTWARE' })
         $cand.Add(@{ R = $root + '\Microsoft\Windows\CurrentVersion\Uninstall'; N = $Matches[3] })
     }
-    foreach ($c in $cand) { $k = Open-RegKey ($c.R + '\' + $c.N); if ($k) { return @{ Key = $k; Name = $c.N; User = $c.R.StartsWith('HKCU') } } }
+    foreach ($c in $cand) { $k = Open-RegKey ($c.R + '\' + $c.N); if ($k) { return @{ Key = $k; Name = $c.N; User = ($c.R -like 'HKCU\*' -or $c.R -like 'HKU\*') } } }
     foreach ($root in 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall', 'HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall') {
         $k = Open-RegKey $root; if (-not $k) { continue }
         try {

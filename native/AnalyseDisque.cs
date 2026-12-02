@@ -59,6 +59,8 @@ public static class DirScan {
         if (path.StartsWith(@"\\", StringComparison.Ordinal)) return @"\\?\UNC\" + path.Substring(2);
         return @"\\?\" + path;
     }
+    // balise de point d'analyse d'un lien (IsReparseTagNameSurrogate)
+    public static bool IsLinkTag(uint tag) { return (tag & 0x20000000) != 0; }
     static void Walk(DirNode node, int depth) {
         try { WalkCore(node, depth); } finally { if (depth == 1) Interlocked.Increment(ref TopDone); }
     }
@@ -69,7 +71,9 @@ public static class DirScan {
         Current = basePath;
         FindData d;
         IntPtr h = FindFirstFileExW(LongPath(basePath) + "*", 1, out d, 0, IntPtr.Zero, 2);
-        if (h == new IntPtr(-1)) { node.Denied = true; Interlocked.Increment(ref Denied); return; }
+        // racine de volume ou partage vide (aucune entrée « . » / « .. ») : ERROR_FILE_NOT_FOUND (2) ou ERROR_NO_MORE_FILES (18),
+        // dossier vide et non « accès refusé »
+        if (h == new IntPtr(-1)) { int e = Marshal.GetLastWin32Error(); if (e == 2 || e == 18) return; node.Denied = true; Interlocked.Increment(ref Denied); return; }
         List<DirNode> files = new List<DirNode>();
         long fb = 0, fc = 0, cl = 0;
         try {
@@ -77,7 +81,11 @@ public static class DirScan {
                 string name = d.Name;
                 if (name == "." || name == "..") continue;
                 if ((d.Attr & 0x10) != 0) {
-                    if ((d.Attr & 0x400) != 0) continue;
+                    // point d'analyse : seuls les liens (balise « de substitution de nom », bit 29 de dwReserved0 : jonctions
+                    // IO_REPARSE_TAG_MOUNT_POINT, liens symboliques IO_REPARSE_TAG_SYMLINK) sont sautés (sinon comptés deux fois ou en
+                    // boucle). Avant : tout dossier avec l'attribut, dont les dossiers OneDrive (IO_REPARSE_TAG_CLOUD_*), absents de
+                    // l'analyse. Les dossiers cloud sont seulement énumérés : aucun fichier ouvert, rien de téléchargé
+                    if ((d.Attr & 0x400) != 0 && IsLinkTag(d.R0)) continue;
                     DirNode c = new DirNode(); c.Name = name; c.Parent = node; c.IsDir = true;
                     node.Children.Add(c);
                 } else {

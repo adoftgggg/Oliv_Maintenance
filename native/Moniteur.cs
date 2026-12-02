@@ -121,7 +121,23 @@ public static class ProcMon {
         foreach (ProcRow r in rows) { double v; if (net.TryGetValue(r.Pid, out v)) r.Net = v; }
         return rows.ToArray();
     }
-    public static void Reset() { prev.Clear(); prevStamp = 0; prevSys = null; paths.Clear(); NetMon.Reset(); }
+    // descriptions vidées aussi (cache par chemin, sans limite pendant que la fenêtre est ouverte)
+    public static void Reset() { prev.Clear(); prevStamp = 0; prevSys = null; paths.Clear(); descs.Clear(); NetMon.Reset(); }
+    // ordre d'affichage du moniteur (indices) : valeur numérique (sens au choix) puis nom croissant, ou nom seul (num null),
+    // ou valeur seule (name null) ; noms comparés comme Sort-Object (culture courante, sans la casse), ordre d'origine
+    // gardé à égalité. Remplace les Sort-Object à bloc de script exécutés à chaque relevé sur le fil d'interface.
+    public static int[] Order(double[] num, string[] name, bool desc) {
+        int n = num != null ? num.Length : (name != null ? name.Length : 0);
+        int[] idx = new int[n]; for (int i = 0; i < n; i++) idx[i] = i;
+        StringComparer sc = StringComparer.CurrentCultureIgnoreCase;
+        Array.Sort(idx, delegate(int a, int b) {
+            int c = 0;
+            if (num != null) { c = num[a].CompareTo(num[b]); if (desc) c = -c; }
+            if (c == 0 && name != null) { c = sc.Compare(name[a] ?? "", name[b] ?? ""); if (num == null && desc) c = -c; }
+            return c != 0 ? c : a.CompareTo(b);
+        });
+        return idx;
+    }
 }
 public static class NetMon {
     [DllImport("iphlpapi.dll")] static extern int GetExtendedTcpTable(IntPtr table, ref int size, bool sort, int af, int tableClass, int reserved);
@@ -133,13 +149,28 @@ public static class NetMon {
     // connexion -> octets cumulés (entrants + sortants) au relevé précédent
     static Dictionary<string, ulong> prev = new Dictionary<string, ulong>();
     static long prevStamp;
-    public static void Reset() { prev.Clear(); prevStamp = 0; }
+    // connexions dont la collecte a été activée par le moniteur, encore ouvertes au dernier relevé
+    static HashSet<string> enabled = new HashSet<string>();
+    // arrêt du moniteur (ouverture, fermeture de la fenêtre) : collecte désactivée sur les connexions encore ouvertes (avant :
+    // laissée active par le noyau jusqu'à leur fermeture, léger coût par paquet)
+    public static void Reset() {
+        foreach (string key in enabled) {
+            try {
+                int sep = key.IndexOf(':'); int af = int.Parse(key.Substring(0, sep)); byte[] row = Convert.FromBase64String(key.Substring(sep + 1));
+                byte[] rw = new byte[] { 0 };
+                if (af == 2) SetPerTcpConnectionEStats(row, ESTATS_DATA, rw, 0, 1, 0); else SetPerTcp6ConnectionEStats(row, ESTATS_DATA, rw, 0, 1, 0);
+            } catch { }
+        }
+        enabled.Clear(); prev.Clear(); prevStamp = 0;
+    }
     public static Dictionary<int, double> RateByPid() {
         Dictionary<int, double> res = new Dictionary<int, double>();
         long now = DateTime.UtcNow.Ticks; double secs = prevStamp > 0 ? (now - prevStamp) / 1e7 : 0; prevStamp = now;
         Dictionary<string, ulong> cur = new Dictionary<string, ulong>();
         try { Read(2, cur, res, secs); Read(23, cur, res, secs); } catch { }
         prev = cur;
+        // connexions fermées depuis : plus rien à désactiver
+        enabled.RemoveWhere(delegate(string k) { return !cur.ContainsKey(k); });
         return res;
     }
     static void Read(int af, Dictionary<string, ulong> cur, Dictionary<int, double> res, double secs) {
@@ -176,6 +207,7 @@ public static class NetMon {
                     // collecte activée à la première rencontre de la connexion (TCP_ESTATS_DATA_RW_v0.EnableCollection)
                     byte[] rw = new byte[] { 1 };
                     if (af == 2) SetPerTcpConnectionEStats(row, ESTATS_DATA, rw, 0, 1, 0); else SetPerTcp6ConnectionEStats(row, ESTATS_DATA, rw, 0, 1, 0);
+                    enabled.Add(key);
                     if (rc != 0) { cur[key] = ulong.MaxValue; continue; }
                 }
                 // TCP_ESTATS_DATA_ROD_v0 : DataBytesOut (0), DataSegsOut (8), DataBytesIn (16)

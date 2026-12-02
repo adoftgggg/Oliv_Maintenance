@@ -74,7 +74,8 @@ function New-SettingsPage {
     $opts = [ordered]@{}; foreach ($k in $ThemeModes.Keys) { $opts[$k] = $ThemeModes[$k].Label }
     $SetUI.Theme = Add-SettingsChoice $c.Body 'Thème' 'Système : suit le mode clair / sombre de Windows.' $opts $Sync.ThemeMode {
         param($s, $e) Set-ThemeMode "$($s.DataContext)" $true; Write-UiLog "Thème : $($ThemeModes["$($s.DataContext)"].Label)." 'APP' }
-    $zo = [ordered]@{ '0.9' = '90 %'; '1.0' = '100 %'; '1.1' = '110 %'; '1.2' = '120 %'; '1.3' = '130 %' }
+    # mêmes valeurs que Ctrl + molette (80 à 150 %) : un choix toujours surligné (avant : 90 à 130 %, rien de surligné à 80, 140 ou 150 %)
+    $zo = [ordered]@{ '0.8' = '80 %'; '0.9' = '90 %'; '1.0' = '100 %'; '1.1' = '110 %'; '1.2' = '120 %'; '1.3' = '130 %'; '1.4' = '140 %'; '1.5' = '150 %' }
     $cur = $UiZoom.ToString('0.0', [Globalization.CultureInfo]::InvariantCulture)
     $SetUI.Zoom = Add-SettingsChoice $c.Body 'Taille de l''interface' 'Aussi au clavier et à la souris : Ctrl + molette, Ctrl + / Ctrl -, Ctrl 0 pour revenir à 100 %.' $zo $cur {
         param($s, $e) Set-UiZoom ([double]::Parse("$($s.DataContext)", [Globalization.CultureInfo]::InvariantCulture)) $false }
@@ -209,7 +210,7 @@ function New-SettingsPage {
 
     # Réinitialisation de l'application : paramètres d'origine, historique supprimé, relance
     $c = New-Card 'Réinitialisation' '' ([string][char]0xE777)
-    $t = New-Text 'Remet les paramètres de l''application à leur état d''origine (thème, onglet de démarrage, zone de notification) et supprime tous ses journaux, rapports, instantanés et résultats mémorisés. Les réglages Windows déjà appliqués ne sont pas annulés.' 'Muted'
+    $t = New-Text 'Remet les paramètres de l''application à leur état d''origine (thème, onglet de démarrage, zone de notification) et supprime tous ses journaux, rapports, instantanés et résultats mémorisés. Les versions sauvegardées du fichier hosts sont conservées. Les réglages Windows déjà appliqués ne sont pas annulés.' 'Muted'
     $t.Margin = New-Thickness 46 0 18 0
     [void]$c.Body.Children.Add($t)
     $bar = [Windows.Controls.StackPanel]::new(); $bar.Orientation = 'Horizontal'; $bar.HorizontalAlignment = 'Right'; $bar.Margin = New-Thickness 0 8 18 14
@@ -360,7 +361,8 @@ function Set-SettingsLayout($P, $Cols) {
 }
 # texte d'un élément d'interface (libellés, boutons) sans accents ni casse, pour la recherche dans les Paramètres
 function Get-PlainText([string]$S) { $d = $S.Normalize([Text.NormalizationForm]::FormD); (-join @($d.ToCharArray() | Where-Object { [Globalization.CharUnicodeInfo]::GetUnicodeCategory($_) -ne 'NonSpacingMark' })).ToLowerInvariant() }
-function Get-UiText($El) {
+# nom propre aux Paramètres : Get-UiText (85-recherche.ps1, avec accumulateur) le remplaçait, aucune carte ne correspondait
+function Get-SettingsText($El) {
     $sb = [Text.StringBuilder]::new()
     $walk = { param($x)
         if ($x -is [Windows.Controls.TextBlock]) { [void]$sb.Append($x.Text).Append(' ') }
@@ -383,10 +385,10 @@ function Set-SettingsFilter([string]$Q) {
         foreach ($c in $SetUI.SecList[$k]) {
             $ch = @(Get-UiByUid $c 'setchoice')
             if (-not $q) { foreach ($x in $ch) { $x.Visibility = 'Visible' }; $c.Visibility = 'Visible'; $secVis = $true; continue }
-            $hit = @($ch | Where-Object { (Get-UiText $_).Contains($q) })
+            $hit = @($ch | Where-Object { (Get-SettingsText $_).Contains($q) })
             # choix correspondants seuls ; correspondance ailleurs dans la carte (titre, texte, boutons) : carte entière
             if ($hit.Count) { foreach ($x in $ch) { $x.Visibility = $(if ($hit -contains $x) { 'Visible' } else { 'Collapsed' }) }; $c.Visibility = 'Visible'; $secVis = $true }
-            elseif ((Get-UiText $c).Contains($q)) { foreach ($x in $ch) { $x.Visibility = 'Visible' }; $c.Visibility = 'Visible'; $secVis = $true }
+            elseif ((Get-SettingsText $c).Contains($q)) { foreach ($x in $ch) { $x.Visibility = 'Visible' }; $c.Visibility = 'Visible'; $secVis = $true }
             else { $c.Visibility = 'Collapsed' }
         }
         $SetUI.SecFirst[$k].Visibility = $(if ($secVis) { 'Visible' } else { 'Collapsed' })
@@ -587,7 +589,8 @@ function Restore-TweakSnapshot($Snap) {
     $when = '{0:dd/MM/yyyy HH:mm}' -f (Get-SnapshotTime $Snap)
     if (-not $diff.Count) { Show-SnapshotDetail $Snap; return }
     $lines = @($diff | ForEach-Object { $_.Line })
-    if (-not (Confirm-List ("Restaurer les réglages à l'état du {0} ? {1} {2} :" -f $when, $diff.Count, (Get-Plural $diff.Count 'réglage modifié' 'réglages modifiés')) $lines $null 'Restaurer')) {
+    $show = @($lines) + @(Get-TweakDataLossLine $diff | ForEach-Object { 'Attention : ' + $_ })
+    if (-not (Confirm-List ("Restaurer les réglages à l'état du {0} ? {1} {2} :" -f $when, $diff.Count, (Get-Plural $diff.Count 'réglage modifié' 'réglages modifiés')) $show $null 'Restaurer')) {
         return
     }
     Save-TweakSnapshot "Avant restauration de l'état du $when" $lines
@@ -598,12 +601,15 @@ function Restore-TweakSnapshot($Snap) {
 
 
 # ---- Configuration du poste (fichier .json) : réglages (identifiant > valeur), applications du catalogue installées,
-# onglets et cartes masqués, paramètres de l'application (Interface). Importation : réglages préparés (même circuit que les choix manuels : bandeau Appliquer),
-# applications manquantes sélectionnées dans le catalogue, affichage appliqué tout de suite.
+# onglets et cartes masqués, paramètres de l'application (Interface). Importation : réglages appliqués tout de suite
+# (Invoke-TweakChange, sans passer par le bandeau Appliquer), instantané des réglages actuels pris avant ; applications
+# manquantes sélectionnées dans le catalogue puis installées ; affichage appliqué tout de suite.
 function Export-PcConfig {
     New-DeferredPage
     $tw = [ordered]@{}; foreach ($r in @($TweakRows)) { if ($r.Tweak -and $r.Enabled -and $null -ne $r.Current) { $tw["$($r.Tweak.Id)"] = $r.Current } }
     $inst = @(); if (-not $AppsUI.Built) { try { New-AppsPage } catch { Write-Ignored 'Catalogue Applications' $_ } }
+    # inventaire pas encore connu (PC juste lancé) : lancé, exportation refusée (avant : « 0 applications » sans avertir)
+    if (-not (Test-AppsInventoryReady)) { Show-Info 'Inventaire des applications installées en cours : recommencer l''exportation dans un instant.'; return }
     # applications installées : badges du catalogue, sinon dernier inventaire des logiciels (repris de l'ancienne sauvegarde)
     if ($AppsUI.Installed) { $inst = @($AppsUI.Tiles.Keys | Where-Object { $AppsUI.Installed.Contains("$_") }) }
     elseif ($Sync.WgResult) { $ids = @($Sync.WgResult.Apps | ForEach-Object { "$($_.Id)" }); $inst = @($AppsUI.Tiles.Keys | Where-Object { $ids -contains "$_" }) }
@@ -646,7 +652,8 @@ function Set-AppPref($P) {
     try { if ($P.Zoom) { Set-UiZoom ([double]$P.Zoom) $false } } catch { Write-Ignored 'Importation : taille' $_ }
     try { if ("$($P.Animations)" -in 'On', 'Sys', 'Off') { $Anim.Mode = "$($P.Animations)"; [IO.File]::WriteAllText($AnimFile, $Anim.Mode) } } catch { Write-Ignored 'Importation : animations' $_ }
     try { if ($P.Onglet -and $StartPages.Contains("$($P.Onglet)")) { [IO.File]::WriteAllText($StartFile, "$($P.Onglet)") } } catch { Write-Ignored 'Importation : onglet' $_ }
-    try { if ($null -ne $P.Positions) { $WinPos.Enabled = [bool]$P.Positions; Save-WindowPositionStore } } catch { Write-Ignored 'Importation : positions' $_ }
+    # mémorisation désactivée : positions oubliées, comme le choix fait à la main (avant : gardées et reprises à la réactivation)
+    try { if ($null -ne $P.Positions) { $WinPos.Enabled = [bool]$P.Positions; if (-not $WinPos.Enabled) { $WinPos.W = @{} }; Save-WindowPositionStore } } catch { Write-Ignored 'Importation : positions' $_ }
     try { if ($null -ne $P.ReduireZone) { $Tray.Min = [bool]$P.ReduireZone }; if ($null -ne $P.FermerReduit) { $Tray.Close = [bool]$P.FermerReduit; $Tray.CloseSet = $true }; if ($null -ne $P.DemarrageReduit) { $Tray.StartMin = [bool]$P.DemarrageReduit }; Save-TraySetting } catch { Write-Ignored 'Importation : zone de notification' $_ }
     try { if ($null -ne $P.Alertes) { $k = Open-RegKey $CardRegKey $true $true; try { $k.SetValue('AlertesPoste', [int][bool]$P.Alertes, [Microsoft.Win32.RegistryValueKind]::DWord) } finally { $k.Close() } } } catch { Write-Ignored 'Importation : alertes' $_ }
     try { if ($null -ne $P.MajAuLancement) { [void](Set-UpdAuto ([bool]$P.MajAuLancement)) }; if ($null -ne $P.MajLogiciels) { [void](Set-SoftAuto ([bool]$P.MajLogiciels)) } } catch { Write-Ignored 'Importation : recherches au lancement' $_ }
@@ -654,7 +661,7 @@ function Set-AppPref($P) {
     try {
         if ($P.OrdreCartes) {
             $k = Open-RegKey $CardRegKey $true $true
-            try { foreach ($pp in $P.OrdreCartes.PSObject.Properties) { if ($CardPages.Contains($pp.Name)) { $k.SetValue("CartesOrdre_$($pp.Name)", [string[]]@($pp.Value), [Microsoft.Win32.RegistryValueKind]::MultiString) } } } finally { $k.Close() }
+            try { foreach ($pp in $P.OrdreCartes.PSObject.Properties) { if ($CardPages.Contains($pp.Name)) { $k.SetValue("CartesOrdre_$($pp.Name)", [string[]]@(@($pp.Value) | Where-Object { Test-CardOrderLine "$_" }), [Microsoft.Win32.RegistryValueKind]::MultiString) } } } finally { $k.Close() }
             foreach ($pg in $CardPages.Keys) { $CardMove.Applied.Remove($pg); try { Restore-CardOrder $pg } catch { Write-Ignored 'Importation : ordre des cartes' $_ } }
         }
     } catch { Write-Ignored 'Importation : ordre des cartes' $_ }
@@ -666,6 +673,18 @@ function Set-AppPref($P) {
                   AlertOn = $(if ($now.Alertes) { 'On' } else { 'Off' }); UpdAuto = $(if ($now.MajAuLancement) { 'On' } else { 'Off' }); SoftAuto = $(if ($now.MajLogiciels) { 'On' } else { 'Off' }) }
         foreach ($k in $map.Keys) { foreach ($b in @($SetUI[$k])) { if ($b) { $b.Tag = $(if ("$($b.DataContext)" -eq $map[$k]) { 'on' } else { '' }) } } }
     }
+}
+# inventaire des applications installées connu (badges du catalogue, sinon dernier inventaire des logiciels) ; sinon lancé
+# et faux : l'appelant demande de recommencer
+function Test-AppsInventoryReady {
+    if ($AppsUI.Installed) { return $true }
+    if ($Sync.WgResult -and @($Sync.WgResult.Apps).Count) { Update-AppsInstalledFromInv; if ($AppsUI.Installed) { return $true } }
+    try { Start-AppsInventory } catch { Write-Ignored 'Inventaire des applications' $_ }
+    $false
+}
+# applications d'une configuration à installer : connues du catalogue et absentes de l'inventaire, sans doublon
+function Get-ConfigAppTodo($Apps, $Tiles, $Installed) {
+    @(@($Apps) | Where-Object { $_ -and $Tiles.ContainsKey("$_") -and -not ($Installed -and $Installed.Contains("$_")) } | ForEach-Object { "$_" } | Select-Object -Unique)
 }
 # Importation unique (Paramètres > Exporter / Importer et Système > Restaurer une configuration) : lit le format actuel
 # (Application, Reglages, Applications, OngletsMasques, CartesMasquees) et l'ancien format de la sauvegarde de l'onglet Système
@@ -682,13 +701,18 @@ function Import-PcConfig {
     $vals = $(if ($new) { $o.Reglages } else { $o.Values }); if (-not $vals) { $vals = [pscustomobject]@{} }
     $diff = Get-SnapshotDiff ([pscustomobject]@{ Values = $vals })
     if (-not $AppsUI.Built) { try { New-AppsPage } catch { Write-Ignored 'Catalogue Applications' $_ } }
-    $todo = @(@($(if ($new) { $o.Applications } else { $o.Apps })) | Where-Object { $_ -and $AppsUI.Tiles.ContainsKey("$_") -and -not ($AppsUI.Installed -and $AppsUI.Installed.Contains("$_")) } | ForEach-Object { "$_" } | Select-Object -Unique)
+    $apps = @(@($(if ($new) { $o.Applications } else { $o.Apps })) | Where-Object { $_ })
+    # applications à installer : inventaire du PC nécessaire (avant : sans inventaire, toutes reprises « à installer », même
+    # celles déjà présentes, puis relancées par winget). Inventaire inconnu : lancé, importation refusée pour l'instant
+    if ($apps.Count -and -not (Test-AppsInventoryReady)) { Show-Info 'Inventaire des applications installées en cours : recommencer l''importation dans un instant.'; return }
+    $todo = @(Get-ConfigAppTodo $apps $AppsUI.Tiles $AppsUI.Installed)
     $tabs = @(@($o.OngletsMasques) | Where-Object { $_ -and -not $HiddenTabs.Contains("$_") } | ForEach-Object { "$_" })
     $cards = @(@($o.CartesMasquees) | Where-Object { $_ -and -not $HiddenCards.Contains("$_") } | ForEach-Object { "$_" })
     $pref = @(Get-AppPrefDiff $o.Interface)
     if (-not $diff.Count -and -not $todo.Count -and -not $tabs.Count -and -not $cards.Count -and -not $pref.Count) { Show-Info 'Ce PC a déjà cette configuration : réglages identiques, applications présentes.' 'Ok'; return }
     $lines = @($diff | ForEach-Object { $_.Line }) + @($todo | ForEach-Object { 'Installer : ' + $AppsUI.Tiles["$_"].A[0] }) +
-             @($tabs | ForEach-Object { 'Onglet masqué : ' + $(if ($TabLabels -and $TabLabels[$_]) { $TabLabels[$_] } else { $_ }) }) + $(if ($cards.Count) { @("Cartes masquées : $($cards.Count)") } else { @() }) + @($pref | ForEach-Object { 'Application : ' + $_ })
+             @($tabs | ForEach-Object { 'Onglet masqué : ' + $(if ($TabLabels -and $TabLabels[$_]) { $TabLabels[$_] } else { $_ }) }) + $(if ($cards.Count) { @("Cartes masquées : $($cards.Count)") } else { @() }) + @($pref | ForEach-Object { 'Application : ' + $_ }) +
+             @(Get-TweakDataLossLine $diff | ForEach-Object { 'Attention : ' + $_ })
     $head = 'Importer la configuration de {0} ? {1} {2}, {3} {4} à installer :' -f $o.Poste, $diff.Count, (Get-Plural $diff.Count 'réglage modifié' 'réglages modifiés'), $todo.Count, (Get-Plural $todo.Count 'application' 'applications')
     if (-not (Confirm-List $head $lines 'Un instantané des réglages actuels est enregistré avant (Paramètres > Restauration des réglages). Les applications s''installent ensuite, une après l''autre.' 'Importer')) { return }
     if ($diff.Count) {

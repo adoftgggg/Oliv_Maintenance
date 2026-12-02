@@ -81,6 +81,16 @@ $StartLnk = Join-Path $UserProfilePath 'AppData\Roaming\Microsoft\Windows\Start 
 # lanceur se termine aussitôt) : copié d'abord dans le dossier protégé, sa copie n'est retenue que si son empreinte est
 # celle que le lanceur a calculée sur sa propre image au démarrage ($env:_OLIVM_EXE_SHA256). Fichier remplacé entre-temps
 # par un autre programme : copie refusée, exe stable inchangé.
+# exe stable remplacé seulement par une version égale ou plus récente (versions de fichier des deux exe). Avant : un ancien
+# exe resté dans Téléchargements, relancé après une mise à jour faite depuis l'exe stable, le rétrogradait (raccourcis,
+# tâche d'ouverture de session et épingle sur l'ancienne version). Version de l'exe stable illisible : remplacé ; version
+# de l'exe lancé illisible : jamais par-dessus un exe stable de version connue
+function Test-StableReplace([string]$Cur, [string]$Stable) {
+    $s = $null; $c = $null
+    if (-not [version]::TryParse($Stable, [ref]$s)) { return $true }
+    if (-not [version]::TryParse($Cur, [ref]$c)) { return $false }
+    $c -ge $s
+}
 function Sync-StableExe {
     $cur = "$env:_OLIVM_EXE"; $want = "$env:_OLIVM_EXE_SHA256"
     if (-not $cur -or -not (Test-Path -LiteralPath $cur)) { return (Test-Path -LiteralPath $StableExe) }
@@ -92,6 +102,10 @@ function Sync-StableExe {
         try {
             Copy-Item -LiteralPath $cur -Destination $tmp -Force -ErrorAction Stop
             if ((Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash -ne $want) { throw 'exe modifié depuis son lancement (empreinte différente) : copie refusée' }
+            if (Test-Path -LiteralPath $StableExe) {
+                $vc = "$([Diagnostics.FileVersionInfo]::GetVersionInfo($tmp).FileVersion)"; $vs = "$([Diagnostics.FileVersionInfo]::GetVersionInfo($StableExe).FileVersion)"
+                if (-not (Test-StableReplace $vc $vs)) { Write-FileLog ('Exe stable gardé : version {0} plus récente que celle de l''exe lancé ({1}, {2}).' -f $vs, $vc, $cur) 'APP'; return $true }
+            }
             Move-Item -LiteralPath $tmp -Destination $StableExe -Force -ErrorAction Stop
         } finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue } }
         $true
@@ -100,12 +114,32 @@ function Sync-StableExe {
 function Get-AutoStartTask {
     try { $svc = New-Object -ComObject Schedule.Service; $svc.Connect(); $f = $svc.GetFolder('\Oliv_Maintenance'); $f.GetTask($AutoTaskName) } catch { $null }
 }
-function Set-AutoStart([bool]$On) {
+# Compte membre du groupe Administrateurs (S-1-5-32-544) : $true, $false, ou $null si on ne peut pas savoir (groupe membre,
+# domaine par exemple : appartenance indirecte possible). Membres = @{ Sid ; Group }
+function Test-AdminMember([string]$Sid, $Members) {
+    $ms = @($Members | Where-Object { $_ })
+    if (@($ms | Where-Object { "$($_.Sid)" -eq $Sid }).Count) { return $true }
+    if (@($ms | Where-Object { $_.Group }).Count) { return $null }
+    $false
+}
+# membres du groupe Administrateurs local (ADSI WinNT : classe non traduite) ; lecture impossible : $null
+function Get-AdminGroupMember {
+    try {
+        $n = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544').Translate([Security.Principal.NTAccount]).Value.Split('\')[-1]
+        $g = [ADSI]("WinNT://./$n,group")
+        @(foreach ($m in @($g.Invoke('Members'))) { $o = [ADSI]$m; @{ Sid = [Security.Principal.SecurityIdentifier]::new([byte[]]$o.objectSid.Value, 0).Value; Group = "$($o.SchemaClassName)" -eq 'Group' } })
+    } catch { Write-Ignored 'Membres du groupe Administrateurs' $_; $null }
+}function Set-AutoStart([bool]$On) {
     $svc = New-Object -ComObject Schedule.Service; $svc.Connect()
     $f = $null; try { $f = $svc.GetFolder('\Oliv_Maintenance') } catch { if ($On) { $f = $svc.GetFolder('\').CreateFolder('Oliv_Maintenance') } }
     if (-not $On) { if ($f) { try { $f.DeleteTask($AutoTaskName, 0) } catch { $null = $_ } }; return }
     if (-not (Sync-StableExe)) { throw 'exe de l''application introuvable (lancement par le fichier .cmd : utiliser l''exe)' }
     $acct = $(if ($HkuSidOk) { $UserName } else { [Security.Principal.WindowsIdentity]::GetCurrent().Name })
+    # compte standard : la tâche (droits les plus élevés = jeton standard) ne peut pas ouvrir l'exe, qui exige l'élévation ;
+    # le Planificateur échouait sans rien afficher et l'option restait « Activée ». Refus explicite (appartenance inconnue : comme avant)
+    $aSid = $(if ($HkuSidOk) { $UserSid } else { [Security.Principal.WindowsIdentity]::GetCurrent().User.Value })
+    $mem = Get-AdminGroupMember
+    if ($null -ne $mem -and $false -eq (Test-AdminMember $aSid $mem)) { throw "le compte $acct est un compte standard : Windows ne peut pas ouvrir l'application à l'ouverture de session sans demander l'autorisation d'un administrateur. Utiliser le raccourci du Bureau ou du menu Démarrer." }
     $td = $svc.NewTask(0)
     $td.RegistrationInfo.Description = 'Ouvre Oliv_Maintenance à l''ouverture de session (réglage Paramètres > Démarrage et raccourcis).'
     $td.Settings.ExecutionTimeLimit = 'PT0S'; $td.Settings.DisallowStartIfOnBatteries = $false; $td.Settings.StopIfGoingOnBatteries = $false; $td.Settings.MultipleInstances = 2

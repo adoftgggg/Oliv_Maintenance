@@ -89,6 +89,7 @@ function Show-UsbDialog {
     $dlg = [Windows.Markup.XamlReader]::Load([System.Xml.XmlNodeReader]::new($x))
     $dlg.Resources.MergedDictionaries.Add($Window.Resources); $dlg.Owner = $Window
     if ($AppIcon) { $dlg.Icon = $AppIcon }
+    Set-DialogLook $dlg 560 0
     foreach ($n in 'Form', 'Run', 'Ver', 'SrcDl', 'SrcIso', 'IsoTxt', 'IsoBrowse', 'Usb', 'UsbRefresh', 'User', 'Pass', 'Bypass', 'Err', 'Phase', 'Bar', 'Detail', 'Ok', 'Cancel') { $UsbUI[$n] = $dlg.FindName($n) }
     $UsbUI.Win = $dlg; $UsbUI.Iso = $null
     $UsbUI.Bypass.Style = $Window.FindResource('TaskCheck')
@@ -132,7 +133,7 @@ function Start-UsbCreation {
     $Sync.UsbCancel = $false
     $Sync.UsbParams = @{ Win = $(if ($win11) { '11' } else { '10' }); Iso = $(if ($UsbUI.SrcIso.IsChecked) { $UsbUI.Iso } else { $null }); Disk = [int]$sel.Tag; DiskId = $did
         Xml = (New-UnattendXml $u $UsbUI.Pass.Password ($win11 -and [bool]$UsbUI.Bypass.IsChecked)); Dl = (Join-Path $UserProfilePath 'Downloads'); Tools = $GameDir }
-    $Sync.Usb = [hashtable]::Synchronized(@{ Phase = 'Préparation'; Pct = -1; Detail = ''; Done = $false; Ok = $false; Msg = '' })
+    $Sync.Usb = [hashtable]::Synchronized(@{ Phase = 'Préparation'; Pct = -1; Detail = ''; Done = $false; Ok = $false; Msg = ''; Tech = '' })
     $UsbUI.Form.Visibility = 'Collapsed'; $UsbUI.Run.Visibility = 'Visible'; $UsbUI.Ok.Visibility = 'Collapsed'; $UsbUI.Cancel.Content = 'Interrompre'
     Write-UiLog ('Clé USB Windows {0} : création lancée sur « {1} ».' -f $Sync.UsbParams.Win, $sel.Content) 'APP'
     Start-BgJob 'Usb' $UsbScript
@@ -148,6 +149,7 @@ $BgJobDone['Usb'] = {
     $s = $Sync.Usb
     if ($UsbUI.Timer) { $UsbUI.Timer.Stop() }
     $ok = $s -and $s.Ok
+    if (-not $ok -and $s -and $s.Tech) { Write-FileLog "Clé USB Windows : détail de l'échec : $($s.Tech)" 'ERROR' }
     Write-UiLog $(if ($ok) { "Clé USB Windows prête : $($s.Msg)" } else { "Clé USB Windows : échec - $(if ($s) { $s.Msg } else { 'tâche interrompue' })" }) $(if ($ok) { 'OK' } else { 'ERROR' })
     Add-SessionEvent 'Maintenance' 'Clé USB d''installation de Windows' $(if ($ok) { 'créée' } else { 'échec' }) $(if ($ok) { 'ok' } else { 'error' })
     if ($UsbUI.Win) {
@@ -161,6 +163,24 @@ $p = $Sync.UsbParams; $st = $Sync.Usb
 function Set-UsbState([string]$Phase, [double]$Pct, [string]$Detail) { $st.Phase = $Phase; $st.Pct = $Pct; $st.Detail = $Detail }
 function Test-UsbCancel { if ($Sync.UsbCancel) { throw 'interrompu à la demande.' } }
 $img = $null
+# langues d'interface de l'image (sources\lang.ini, section [Available UI Languages])
+function Get-IsoUiLanguage([string]$Root) {
+    $li = Join-Path $Root 'sources\lang.ini'; if (-not (Test-Path -LiteralPath $li)) { return @() }
+    $sec = $false
+    @(foreach ($l in [IO.File]::ReadAllLines($li)) {
+        if ($l -match '^\s*\[') { $sec = $l -match '(?i)Available UI Languages'; continue }
+        if ($sec -and $l -match '^\s*([A-Za-z]{2,3}-[A-Za-z0-9-]+)\s*=') { $Matches[1] }
+    })
+}
+# langue d'interface du fichier de réponses absente de l'image (ISO anglaise sur un PC français) : remplacée par celle de
+# l'image (avant : langue du PC imposée, installation arrêtée sur une erreur de langue). Image sans lang.ini lisible : inchangé
+function Set-UnattendUiLanguage([string]$Xml, [string[]]$IsoLangs) {
+    $l = @($IsoLangs | Where-Object { $_ }); if (-not $l.Count) { return $Xml }
+    $cur = [regex]::Match($Xml, '<UILanguage>([^<]*)</UILanguage>').Groups[1].Value
+    if ($cur -and @($l | Where-Object { $_ -ieq $cur }).Count) { return $Xml }
+    $Xml -replace '<UILanguage>[^<]*</UILanguage>', ('<UILanguage>{0}</UILanguage>' -f $l[0])
+}
+function Test-UsbIsoAttached([string]$Path) { try { [bool](Get-DiskImage -ImagePath $Path -ErrorAction Stop).Attached } catch { $false } }
 try {
     $iso = $p.Iso
     if (-not $iso) {
@@ -177,11 +197,15 @@ try {
         $out = & "$env:windir\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File $fido -Win $p.Win -Rel Latest -Ed Pro -Arch x64 -GetUrl 2>&1 | Out-String
         $url = @([regex]::Matches($out, 'https://\S+\.iso\S*') | ForEach-Object { $_.Value })[0]
         if ($url -and ([uri]$url).Host -notmatch '(?i)(^|\.)microsoft\.com$') { throw "lien hors des serveurs Microsoft refusé : $(([uri]$url).Host)" }
-        if (-not $url) { throw ('Microsoft n''a pas donné de lien (blocage possible : VPN, réseau d''entreprise, trop de demandes). Réponse : ' + ($out.Trim() -replace '\s+', ' ')) }
+        # réponse brute de Fido : fichier journal seulement (avant : collée dans le message du Journal et de la fenêtre)
+        if (-not $url) { $st.Tech = 'réponse de Fido : ' + ($out.Trim() -replace '\s+', ' '); throw 'Microsoft n''a pas donné de lien (blocage possible : VPN, réseau d''entreprise, trop de demandes).' }
         Test-UsbCancel
         # 2. téléchargement de l'ISO dans Téléchargements (réutilisable), avancement réel
         $name = ([uri]$url).Segments[-1]; if ($name -notlike '*.iso') { $name = "Windows$($p.Win).iso" }
         $iso = Join-Path $p.Dl $name
+        # ISO du même nom ouverte (montée) dans l'Explorateur : impossible à remplacer ; dit avant le téléchargement (avant : échec
+        # après plusieurs Go, fichier .part laissé dans Téléchargements)
+        if ((Test-Path -LiteralPath $iso) -and (Test-UsbIsoAttached $iso)) { throw ("{0} est ouverte dans l'Explorateur (image montée) : l'éjecter (clic droit sur le lecteur > Éjecter), puis relancer." -f $name) }
         $req = [Net.HttpWebRequest]::Create($url); $req.Timeout = 30000; $req.ReadWriteTimeout = 60000
         $resp = $req.GetResponse(); $tot = [double]$resp.ContentLength
         $in = $resp.GetResponseStream(); $fs = [IO.File]::Create($iso + '.part'); $buf = [byte[]]::new(1MB); $done = [double]0; $t0 = [DateTime]::Now; $tl = $t0
@@ -202,8 +226,14 @@ try {
             if (-not $dlOk) { Remove-Item -LiteralPath ($iso + '.part') -Force -ErrorAction SilentlyContinue }
         }
         if (-not $dlOk) { throw 'téléchargement incomplet.' }
-        if (Test-Path -LiteralPath $iso) { Remove-Item -LiteralPath $iso -Force }
-        Rename-Item -LiteralPath ($iso + '.part') -NewName $name
+        try {
+            if (Test-Path -LiteralPath $iso) { Remove-Item -LiteralPath $iso -Force -ErrorAction Stop }
+            Rename-Item -LiteralPath ($iso + '.part') -NewName $name -ErrorAction Stop
+        } catch {
+            # ancienne ISO verrouillée (ouverte par un autre programme) : téléchargement retiré, pas de .part de plusieurs Go laissé
+            Remove-Item -LiteralPath ($iso + '.part') -Force -ErrorAction SilentlyContinue
+            throw ("{0} déjà présente et ouverte par un autre programme (image montée ?) : la fermer ou l'éjecter, puis relancer ({1})." -f $name, $_.Exception.Message)
+        }
     }
     Test-UsbCancel
     # 3. clé : effacée, MBR, partition FAT32 active (32 Go au plus : limite du formatage FAT32 de Windows)
@@ -237,7 +267,10 @@ try {
     Test-UsbCancel
     # 4. copie des fichiers de l'ISO (install.wim > 4 Go découpé par DISM)
     Set-UsbState 'Copie des fichiers de Windows' 0 'Montage de l''image ISO'
-    $img = Mount-DiskImage -ImagePath $iso -PassThru -ErrorAction Stop
+    # image déjà montée par l'utilisateur (« ISO déjà téléchargée » ouverte dans l'Explorateur) : sa lettre est reprise et
+    # elle reste montée à la fin ; sinon montée ici puis démontée
+    if (Test-UsbIsoAttached $iso) { Set-UsbState 'Copie des fichiers de Windows' 0 'Image ISO déjà montée : lecteur existant utilisé' }
+    else { $img = Mount-DiskImage -ImagePath $iso -PassThru -ErrorAction Stop }
     # lettre attribuée parfois avec un léger retard après le montage : relue 10 s au plus (avant : « :\ », copie en échec
     # après l'effacement de la clé)
     $letter = ''
@@ -289,15 +322,34 @@ try {
     }
     # 5. démarrage BIOS (secteur de démarrage de l'ISO) et fichier de réponses
     Set-UsbState 'Finalisation' 99 'Secteur de démarrage et fichier de réponses'
-    $bs = Join-Path $src 'boot\bootsect.exe'
-    if (Test-Path -LiteralPath $bs) { & $bs /nt60 $dst.TrimEnd('\') /mbr 2>&1 | Out-Null }
-    [IO.File]::WriteAllText((Join-Path $dst 'autounattend.xml'), $p.Xml, [Text.UTF8Encoding]::new($false))
+    # bootsect.exe de l'ISO (ISO modifiable sans élévation avant son montage) : jamais exécuté tel quel ; copié seul dans un
+    # sous-dossier du dossier protégé de l'application, signature Microsoft contrôlée sur la copie, puis exécuté depuis la
+    # copie. Dossier non protégé ou signature refusée : secteur BIOS non écrit, signalé (la clé démarre en UEFI)
+    $bs = Join-Path $src 'boot\bootsect.exe'; $bsNote = ''
+    if (Test-Path -LiteralPath $bs) {
+        if (-not $Sync.AppDirSafe) { $bsNote = 'dossier de l''application non sécurisé' }
+        else {
+            $bsd = Join-Path $p.Tools ('bootsect-' + [guid]::NewGuid().ToString('N')); [void][IO.Directory]::CreateDirectory($bsd)
+            $bsc = Join-Path $bsd 'bootsect.exe'
+            try {
+                [IO.File]::Copy($bs, $bsc, $true)
+                $sig = Get-AuthenticodeSignature -LiteralPath $bsc
+                if ("$($sig.Status)" -eq 'Valid' -and "$($sig.SignerCertificate.Subject)" -match 'O=Microsoft Corporation') { & $bsc /nt60 $dst.TrimEnd('\') /mbr 2>&1 | Out-Null }
+                else { $bsNote = "bootsect.exe de l'image sans signature Microsoft valide ($($sig.Status))" }
+            } finally { Remove-Item -LiteralPath $bsd -Recurse -Force -ErrorAction SilentlyContinue }
+        }
+    }
+    $isoLangs = @(); try { $isoLangs = @(Get-IsoUiLanguage $src) } catch { $isoLangs = @() }
+    [IO.File]::WriteAllText((Join-Path $dst 'autounattend.xml'), (Set-UnattendUiLanguage $p.Xml $isoLangs), [Text.UTF8Encoding]::new($false))
     $st.Msg = 'Windows {0} sur {1} ({2}).' -f $p.Win, $dst.TrimEnd('\'), [IO.Path]::GetFileName($iso)
+    if ($bsNote) { $st.Msg += "`nDémarrage en mode BIOS (ancien) non préparé : $bsNote. La clé démarre en mode UEFI." }
     $st.Ok = $true
 } catch {
     $m = "$($_.Exception.Message)".Trim(); if (-not $m -and $_.ErrorDetails) { $m = "$($_.ErrorDetails.Message)".Trim() }
     if (-not $m) { $m = '{0} ({1})' -f $_.Exception.GetType().Name, $_.FullyQualifiedErrorId }
-    $st.Msg = '{0} - étape : {1}{2}' -f $m, $st.Phase, $(if ($_.InvocationInfo) { ' (ligne {0} : {1})' -f $_.InvocationInfo.ScriptLineNumber, "$($_.InvocationInfo.Line)".Trim() } else { '' })
+    # message et étape pour l'utilisateur ; ligne et code en cause au fichier journal seulement (Tech, BgJobDone['Usb'])
+    $st.Msg = '{0} - étape : {1}' -f $m, $st.Phase
+    if ($_.InvocationInfo) { $st.Tech = (@($st.Tech, ('ligne {0} : {1}' -f $_.InvocationInfo.ScriptLineNumber, "$($_.InvocationInfo.Line)".Trim())) | Where-Object { $_ }) -join ' ; ' }
 }
 finally {
     if ($img) { try { Dismount-DiskImage -ImagePath $img.ImagePath -ErrorAction Stop | Out-Null } catch {} }
@@ -384,20 +436,47 @@ function New-NetPortSection($Body) {
     $hd = [Windows.Controls.DockPanel]::new(); $hd.Margin = New-Thickness 46 10 18 2
     $bt = New-Button 'Ports et connexions'; $bt.Height = 30; $bt.MinWidth = 140; $bt.HorizontalAlignment = 'Left'
     $bt.ToolTip = 'Ports ouverts sur le réseau (programmes joignables depuis d''autres postes) et connexions actives'
-    $bt.Add_Click({ Show-NetConnection })
+    $bt.Add_Click({ param($s, $e) Start-NetConnRead $s })
     [void]$hd.Children.Add($bt); [void]$Body.Children.Add($hd)
 }
-# noms des processus relus une fois par affichage (Update-ProcName) : avant, un Get-Process par port et par connexion,
-# fenêtre figée une à quelques secondes avec beaucoup de connexions
+# noms des processus relus une fois par affichage (lecture en arrière-plan) : avant, un Get-Process par port et par
+# connexion, fenêtre figée une à quelques secondes avec beaucoup de connexions
 $ProcNames = @{}
-function Update-ProcName { $ProcNames.Clear(); foreach ($p in [Diagnostics.Process]::GetProcesses()) { try { $ProcNames[$p.Id] = $p.ProcessName } finally { $p.Dispose() } } }
 function Get-ProcName([int]$ProcId) {
     if ($ProcId -eq 4) { return 'System' }
     $(if ($ProcNames.ContainsKey($ProcId)) { $ProcNames[$ProcId] } else { "processus $ProcId" })
 }
+# connexions TCP (une seule requête Get-NetTCPConnection, écoutes et connexions établies triées ensuite) et noms des
+# processus lus en arrière-plan : module NetTCPIP et requête CIM, une à plusieurs secondes au premier appel. Bouton grisé
+# « Lecture... » pendant la lecture, fenêtre ouverte à l'arrivée. Avant : deux requêtes sur le fil d'interface.
+$NetConnScript = @'
+$r = @{ Listen = [Collections.Generic.List[object]]::new(); Est = [Collections.Generic.List[object]]::new(); Names = @{}; Error = $null }
+try {
+    foreach ($c in @(Get-NetTCPConnection -ErrorAction Stop)) {
+        $st = "$($c.State)"
+        if ($st -eq 'Listen') { $r.Listen.Add([pscustomobject]@{ LocalAddress = "$($c.LocalAddress)"; LocalPort = [int]$c.LocalPort; OwningProcess = [int]$c.OwningProcess }) }
+        elseif ($st -eq 'Established') { $r.Est.Add([pscustomobject]@{ RemoteAddress = "$($c.RemoteAddress)"; RemotePort = [int]$c.RemotePort; OwningProcess = [int]$c.OwningProcess }) }
+    }
+    foreach ($p in [Diagnostics.Process]::GetProcesses()) { try { $r.Names[$p.Id] = $p.ProcessName } finally { $p.Dispose() } }
+} catch { $r.Error = $_.Exception.Message }
+$Sync.NetConn = $r
+'@
+function Start-NetConnRead($Btn) {
+    if ($BgJobs.ContainsKey('NetConn')) { return }
+    $Sync.NetConn = $null
+    $Btn.IsEnabled = $false; $Btn.Tag = $Btn.Content; $Btn.Content = 'Lecture...'
+    $NetConnUI.Btn = $Btn
+    $BgJobDone['NetConn'] = {
+        $b = $NetConnUI.Btn; $NetConnUI.Btn = $null
+        if ($b) { $b.IsEnabled = $true; if ($b.Tag) { $b.Content = $b.Tag } }
+        Invoke-OutOfTick { param($a) Show-NetConnection $a.R } @{ R = $Sync.NetConn }
+    }
+    Start-BgJob 'NetConn' $NetConnScript
+}
+$NetConnUI = @{ Btn = $null }
 # ports en écoute (hors boucle locale) : lignes « Port 445 : System · partage de fichiers (SMB) », non standard signalés
-function Get-NetPortLine {
-    $ls = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object { $_.LocalAddress -notin '127.0.0.1', '::1' -and $_.LocalAddress -notlike '127.*' })
+function Get-NetPortLine($Listen) {
+    $ls = @($Listen | Where-Object { $_ -and $_.LocalAddress -notin '127.0.0.1', '::1' -and $_.LocalAddress -notlike '127.*' })
     $byPort = $ls | Group-Object LocalPort | Sort-Object { [int]$_.Name }
     $sys = @($byPort | Where-Object { [int]$_.Name -ge 49664 -and [int]$_.Name -le 49680 -and (Get-ProcName $_.Group[0].OwningProcess) -in 'lsass', 'wininit', 'services', 'svchost', 'spoolsv' })
     $out = @(foreach ($g in $byPort) {
@@ -409,12 +488,11 @@ function Get-NetPortLine {
     if (-not $out.Count) { $out = @('aucun') }
     $out
 }
-function Show-NetConnection {
-    try {
-        Update-ProcName
-        $ports = @(Get-NetPortLine)
-        $cn = @(Get-NetTCPConnection -State Established -ErrorAction Stop | Where-Object { $_.RemoteAddress -notin '127.0.0.1', '::1' })
-    } catch { Show-Info "Lecture impossible : $($_.Exception.Message)" 'Error'; return }
+function Show-NetConnection($R) {
+    if (-not $R -or $R.Error) { Show-Info ('Lecture impossible : {0}' -f $(if ($R) { $R.Error } else { 'lecture interrompue' })) 'Error'; return }
+    $ProcNames.Clear(); foreach ($k in @($R.Names.Keys)) { $ProcNames[[int]$k] = "$($R.Names[$k])" }
+    $ports = @(Get-NetPortLine $R.Listen)
+    $cn = @($R.Est | Where-Object { $_ -and $_.RemoteAddress -notin '127.0.0.1', '::1' })
     $lines = @($cn | ForEach-Object { '{0}  >  {1} : {2}' -f (Get-ProcName $_.OwningProcess), $_.RemoteAddress, $_.RemotePort } | Sort-Object)
     $all = @('PORTS OUVERTS SUR LE RÉSEAU') + $ports + @('', ('CONNEXIONS ACTIVES ({0})  ·  programme  >  adresse distante : port' -f $lines.Count)) + $(if ($lines.Count) { $lines } else { @('aucune') })
     [void](Show-Dialog 'Ports ouverts et connexions actives' 'Info' $null $all)

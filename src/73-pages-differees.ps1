@@ -8,7 +8,7 @@ function New-StartupCard {
     $script:suFolder  = New-Button 'Ouvrir le dossier Démarrage'
     [void]$suBar.Children.Add($suFolder)
     $sortBox = [Windows.Controls.StackPanel]::new(); $sortBox.Orientation = 'Horizontal'; [Windows.Controls.DockPanel]::SetDock($sortBox, 'Right')
-    [void](Add-CardIcon $su 0xE72C 'Actualiser' { Update-StartupList; Update-PendingBar; Write-FileLog 'Applications au démarrage relues (modifications non appliquées conservées).' 'APP' })
+    [void](Add-CardIcon $su 0xE72C 'Actualiser' { Update-StartupList; Update-PendingBar; Write-FileLog 'Applications au démarrage relues (modifications non appliquées conservées).' 'APP'; Show-Toast 'Applications au démarrage relues' })
     $sl = New-Text 'Trier :' 'Muted'; $sl.FontSize = 13; $sl.VerticalAlignment = 'Center'; $sl.Margin = New-Thickness 12 0 8 0
     [void]$sortBox.Children.Add($sl)
     $script:suSortName  = New-Button 'Nom'
@@ -71,15 +71,18 @@ function Initialize-LazyStep {
     $Lazy.Steps = $q
     $Lazy.Clock = [Diagnostics.Stopwatch]::StartNew()
 }
+# cartes de réglages : lectures lentes faites en arrière-plan (Start-TweakPrefetch) encore en cours, attendues 30 s au plus
+# depuis le début de la construction différée (au-delà : lecture directe à la construction de la ligne)
+function Test-LazyPreWait([double]$Elapsed) {
+    [bool]($Sync.TwPreSrc -and -not $Sync.TwPreDone -and $Elapsed -lt 30)
+}
+function Get-LazyElapsed { $(if ($Lazy.Clock) { $Lazy.Clock.Elapsed.TotalSeconds } else { [double]0 }) }
+# Plus aucune attente sur le fil d'interface (avant : Start-Sleep de 50 ms en boucle, jusqu'à 30 s de fenêtre figée) :
+# l'attente de la lecture anticipée est faite par le minuteur d'Invoke-LazyNext ; une construction synchrone
+# (New-DeferredPage) lit directement les valeurs pas encore arrivées.
 function Invoke-LazyStep {
     if (-not $Lazy.Steps -or $Lazy.Steps.Count -eq 0) { return $false }
     $s = $Lazy.Steps.Dequeue()
-    # cartes de réglages : attente des lectures lentes faites en arrière-plan (Start-TweakPrefetch), 30 s au plus
-    if ($s.K -eq 'T' -and $Sync.TwPreSrc -and -not $Sync.TwPreDone -and -not $Lazy.PreWait) { $Lazy.PreWait = [DateTime]::Now }
-    if ($s.K -eq 'T' -and $Sync.TwPreSrc -and -not $Sync.TwPreDone -and ([DateTime]::Now - $Lazy.PreWait).TotalSeconds -lt 30) {
-        $q2 = [Collections.Queue]::new(); $q2.Enqueue($s); while ($Lazy.Steps.Count) { $q2.Enqueue($Lazy.Steps.Dequeue()) }; $Lazy.Steps = $q2
-        Start-Sleep -Milliseconds 50; return $true
-    }
     switch ($s.K) {
         'T' {
             if ($s.Page -eq 'Perf') { Add-TweakCard 'Perf' $Ui.PerfLeft $Ui.PerfRight @('Windows Update') $s.Group }
@@ -97,6 +100,10 @@ function Invoke-LazyStep {
         'End' {
             $Lazy.Done = $true
             Update-ApplyButton; Update-PendingBar
+            # page de réglages ouverte pendant l'attente : « Lecture des réglages... » retiré, cartes affichées ; index de
+            # recherche refait (construit sans ces pages pendant l'attente)
+            Hide-LazyWait
+            if ($SearchUI) { $SearchUI.Dirty = $true }
             # libération de la mémoire du démarrage, une fois les premières collectes terminées
             $mt = [Windows.Threading.DispatcherTimer]::new(); $mt.Interval = [TimeSpan]::FromSeconds(15)
             $mt.Add_Tick({ param($s, $e)
@@ -111,7 +118,9 @@ function Invoke-LazyStep {
 function Invoke-LazyNext {
     # réglages : attente de la détection matérielle d'arrière-plan (8 s au plus, fil d'interface libre) plutôt que de la
     # refaire au premier plan (requêtes WMI et Appx bloquantes)
-    if (-not (Test-NeedPreReady) -and $Lazy.Steps -and $Lazy.Steps.Count -and $Lazy.Steps.Peek().K -eq 'T' -and $Lazy.Clock.Elapsed.TotalSeconds -lt 8) {
+    # même minuteur pour la lecture anticipée des réglages lents (Defender, pare-feu, partage SMB : 30 s au plus)
+    $nextT = $Lazy.Steps -and $Lazy.Steps.Count -and $Lazy.Steps.Peek().K -eq 'T'
+    if ($nextT -and ((-not (Test-NeedPreReady) -and $Lazy.Clock.Elapsed.TotalSeconds -lt 8) -or (Test-LazyPreWait (Get-LazyElapsed)))) {
         if (-not $Lazy.Wait) {
             $Lazy.Wait = [Windows.Threading.DispatcherTimer]::new()
             $Lazy.Wait.Interval = [TimeSpan]::FromMilliseconds(150)
@@ -121,10 +130,37 @@ function Invoke-LazyNext {
     }
     if (Invoke-LazyStep) { [void]$Window.Dispatcher.BeginInvoke([Action]{ Invoke-LazyNext }, [Windows.Threading.DispatcherPriority]::Background) }
 }
+# construction synchrone (recherche, configuration, cartes, menu des recommandations) : sans attente, valeurs pas encore
+# lues en arrière-plan lues directement
 function New-DeferredPage {
     if ($Lazy.Done) { return }
     if (-not $Lazy.Steps) { Initialize-LazyStep }
     while (Invoke-LazyStep) { }
+}
+# onglet Système, Sécurité ou Personnalisation ouvert pendant la lecture anticipée des réglages : page affichée tout de
+# suite avec « Lecture des réglages... » à la place des cartes, complétée par la construction différée (Invoke-LazyNext),
+# fenêtre libre pendant l'attente. Repère sans style ni Tag : ignoré par les cartes et la recherche.
+function Show-LazyWait([string]$Name) {
+    if (-not $Lazy.WaitUI) { $Lazy.WaitUI = @{} }
+    if ($Lazy.WaitUI[$Name]) { return }
+    $pg = $Ui["Page$Name"]; $sv = $null
+    foreach ($c in $pg.Children) { if ($c -is [Windows.Controls.ScrollViewer]) { $sv = $c } }
+    if (-not $sv) { return }
+    $bd = [Windows.Controls.Border]::new(); $bd.CornerRadius = [Windows.CornerRadius]::new(8); $bd.Padding = New-Thickness 16 10 16 10; $bd.BorderThickness = New-Thickness 1 1 1 1
+    $bd.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'PanelBrush'); $bd.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'LineBrush')
+    $bd.HorizontalAlignment = 'Center'; $bd.VerticalAlignment = 'Center'; $bd.IsHitTestVisible = $false
+    $bd.Child = New-Text 'Lecture des réglages...' 'Muted'
+    [Windows.Controls.Grid]::SetRow($bd, [Windows.Controls.Grid]::GetRow($sv))
+    $sv.Visibility = 'Hidden'
+    [void]$pg.Children.Add($bd)
+    $Lazy.WaitUI[$Name] = @{ Mark = $bd; View = $sv }
+}
+function Hide-LazyWait {
+    if (-not $Lazy.WaitUI -or -not $Lazy.WaitUI.Count) { return }
+    foreach ($w in @($Lazy.WaitUI.Values)) { $w.View.Visibility = 'Visible'; [void]$w.Mark.Parent.Children.Remove($w.Mark) }
+    $Lazy.WaitUI = @{}
+    # cartes construites pendant l'attente : masquage et ordre enregistrés appliqués à la page affichée
+    try { Update-CardVisibility "$($Sync.ShownPage)" } catch { Write-Ignored 'Cartes masquées' $_ }
 }
 
 function Get-AppxRow { if (-not $AppxList) { return @() }; @($AppxList.Children) + @($AppxList.Children | Where-Object { $_ -is [Windows.Controls.StackPanel] } | ForEach-Object { $_.Children }) | Where-Object { $_ -is [Windows.Controls.Border] -and $_.Tag.Check } }

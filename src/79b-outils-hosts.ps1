@@ -42,6 +42,13 @@ function Split-HostsContent([string]$Text) {
     @{ Own = (($own -join "`r`n").TrimEnd()); Block = @($blk) }
 }
 function Write-HostsFile([string]$Own, [string[]]$Block) {
+    # écriture déjà en attente (fichier occupé, fenêtre active pendant les nouveaux essais) : refusée. Avant, une restauration
+    # lancée pendant l'attente réussissait, puis l'écriture en attente reprenait avec son texte calculé avant et l'écrasait
+    if ($ToolsUI.HostsWriting) { throw 'une écriture du fichier hosts est déjà en attente (fichier occupé) : réessayer une fois celle-ci terminée.' }
+    $ToolsUI.HostsWriting = $true
+    try { Write-HostsFileCore $Own $Block } finally { $ToolsUI.HostsWriting = $false }
+}
+function Write-HostsFileCore([string]$Own, [string[]]$Block) {
     # contenu actuel gardé à chaque modification (20 dernières versions), restaurable depuis les Paramètres
     try {
         if (Test-Path -LiteralPath $HostsFile) {
@@ -51,25 +58,32 @@ function Write-HostsFile([string]$Own, [string[]]$Block) {
         }
     } catch { Write-Ignored 'Sauvegarde datée du fichier hosts' $_ }
     Update-HostsBackupButton
-    if (-not (Test-Path -LiteralPath $HostsBackup)) { try { [void][IO.Directory]::CreateDirectory((Split-Path $HostsBackup)); Copy-Item -LiteralPath $HostsFile -Destination $HostsBackup -Force } catch { Write-Ignored 'Sauvegarde du fichier hosts' $_ } }
-    $fi = [IO.FileInfo]::new($HostsFile); if ($fi.Exists -and $fi.IsReadOnly) { $fi.IsReadOnly = $false }
+    # lecture seule (protection posée par l'utilisateur ou un outil contre les programmes qui modifient hosts) : retirée le
+    # temps de l'écriture puis remise, même en cas d'échec (avant : retirée définitivement, sans avertissement)
+    $fi = [IO.FileInfo]::new($HostsFile); $ro = $fi.Exists -and $fi.IsReadOnly
+    if ($ro) { $fi.IsReadOnly = $false }
     $txt = $Own.TrimEnd() + "`r`n" + $(if ($Block -and $Block.Count) { "`r`n" + ($Block -join "`r`n").TrimEnd() + "`r`n" } else { '' })
     # fichier momentanément ouvert par le service Client DNS (relecture après modification) ou l'antivirus : nouvel essai
     # toutes les 250 ms, 15 s au plus, avant de signaler l'échec
     # écriture atomique (fichier temporaire substitué, droits du fichier conservés) : une coupure ne laisse jamais un hosts tronqué.
     # Fichier occupé : nouvel essai toutes les 250 ms sans figer la fenêtre (avant : Start-Sleep sur le fil d'interface,
     # jusqu'à 15 s figée), carte du fichier hosts désactivée pendant l'attente
-    $body = $ToolsUI.HostsBody
+    $body = $ToolsUI.HostsBody; $bak = $SetUI.HostsBakBtn
     try {
         for ($k = 0; ; $k++) {
             try { Write-FileAtomic $HostsFile $txt ([Text.Encoding]::Default) -NoBackup; break }
             catch [IO.IOException] {
                 if ($k -ge 60) { throw 'fichier hosts occupé par un autre programme depuis 15 s (service Client DNS ou antivirus) : réessayer dans un instant.' }
-                if ($k -eq 0) { if ($body) { $body.IsEnabled = $false }; Show-Toast 'Fichier hosts occupé par un autre programme : nouvel essai...' $false }
+                # carte du fichier hosts et bouton de restauration des Paramètres grisés pendant l'attente
+                if ($k -eq 0) { if ($body) { $body.IsEnabled = $false }; if ($bak) { $bak.IsEnabled = $false }; Show-Toast 'Fichier hosts occupé par un autre programme : nouvel essai...' $false }
                 Wait-UiDelay 250
             }
         }
-    } finally { if ($body) { $body.IsEnabled = $true } }
+    } finally {
+        if ($body) { $body.IsEnabled = $true }
+        if ($bak) { Update-HostsBackupButton }
+        if ($ro) { try { [IO.FileInfo]::new($HostsFile).IsReadOnly = $true } catch { Write-Ignored 'Lecture seule du fichier hosts' $_ } }
+    }
     # vidage du cache DNS sans attendre (Clear-DnsClientCache bloquait l'interface pendant la relecture du fichier par le service)
     try { Start-Process -FilePath (Join-Path $env:windir 'System32\ipconfig.exe') -ArgumentList '/flushdns' -WindowStyle Hidden } catch { Write-Ignored 'Vidage du cache DNS' $_ }
 }
@@ -84,10 +98,15 @@ function Get-HostsEntry([string]$Own) {
 }
 function Get-HostsPair([string]$Own) { @(foreach ($e in (Get-HostsEntry $Own)) { foreach ($n in $e.Names) { '{0} {1}' -f $e.Ip, $n.ToLower() } }) }
 function Get-HostsMeaning([string]$Ip) { $(if ($Ip -in '0.0.0.0', '127.0.0.1', '::', '::1', '0:0:0:0:0:0:0:0') { "bloqué ($Ip)" } else { "redirigé vers $Ip" }) }
-# récapitulatif avant écriture : noms ajoutés, retirés, redirigés ailleurs ; $true si confirmé
+# récapitulatif avant écriture : noms ajoutés, retirés, redirigés ailleurs ; $true si confirmé. Nom présent sur plusieurs
+# lignes : la première compte, comme pour le résolveur de Windows (avant : la dernière, « modifié » annoncé à tort)
+function Get-HostsMap([string]$Own) {
+    $m = @{}; foreach ($x in (Get-HostsPair $Own)) { $p = $x -split ' ', 2; if (-not $m.ContainsKey($p[1])) { $m[$p[1]] = $p[0] } }
+    $m
+}
 function Confirm-HostsChange([string]$Before, [string]$After, [string]$Head) {
-    $a = @{}; foreach ($x in (Get-HostsPair $Before)) { $p = $x -split ' ', 2; $a[$p[1]] = $p[0] }
-    $b = @{}; foreach ($x in (Get-HostsPair $After)) { $p = $x -split ' ', 2; $b[$p[1]] = $p[0] }
+    $a = Get-HostsMap $Before
+    $b = Get-HostsMap $After
     $lines = @()
     foreach ($n in ($b.Keys | Sort-Object)) {
         if (-not $a.ContainsKey($n)) { $lines += '+ ajouté : {0}  ->  {1}' -f $n, (Get-HostsMeaning $b[$n]) }
@@ -155,8 +174,23 @@ function Add-HostsEntry {
     if ($n -notmatch '^[a-z0-9]([a-z0-9\-\.]*[a-z0-9])?$') { Show-Info 'Nom invalide : lettres, chiffres, tirets et points uniquement.' 'Warn'; return }
     if (-not [Net.IPAddress]::TryParse($ip, [ref]$ipo)) { Show-Info 'Adresse IP invalide.' 'Warn'; return }
     $p = Read-HostsPart; if (-not $p) { return }
-    $new = $p.Own.TrimEnd() + "`r`n" + ("{0}`t{1}{2}" -f $ip, $n, $(if ($cm) { "`t# $cm" } else { '' }))
-    if (Confirm-HostsChange $p.Own $new 'Ajouter cette entrée ?') { Save-HostsOwn $new $p.Block "ajout de $n" }
+    # nom déjà présent : son entrée est remplacée (avant : nouvelle ligne ajoutée à la fin, l'ancienne, première lue par Windows,
+    # restait en vigueur)
+    $base = Remove-HostsName $p.Own $n
+    $new = $base.TrimEnd() + "`r`n" + ("{0}`t{1}{2}" -f $ip, $n, $(if ($cm) { "`t# $cm" } else { '' }))
+    $q = $(if ($base -cne $p.Own) { "$n figure déjà dans le fichier hosts : remplacer son entrée ?" } else { 'Ajouter cette entrée ?' })
+    if (Confirm-HostsChange $p.Own $new $q) { Save-HostsOwn $new $p.Block "ajout de $n" }
+}
+# nom retiré de toutes les entrées personnelles (ligne retirée si c'était son seul nom, commentaire gardé sinon)
+function Remove-HostsName([string]$Own, [string]$Name) {
+    $ls = [Collections.Generic.List[string]]::new([string[]]($Own -split "`r?`n"))
+    foreach ($e in @(Get-HostsEntry $Own | Sort-Object Line -Descending)) {
+        $keep = @($e.Names | Where-Object { $_ -ine $Name })
+        if ($keep.Count -eq $e.Names.Count) { continue }
+        if ($keep.Count) { $ls[$e.Line] = '{0}{1}{2}{3}' -f $e.Ip, "`t", ($keep -join ' '), $(if ($e.Comment) { "`t# $($e.Comment)" } else { '' }) }
+        else { $ls.RemoveAt($e.Line) }
+    }
+    $ls -join "`r`n"
 }
 function Remove-HostsEntry($E) {
     $p = Read-HostsPart; if (-not $p) { return }
@@ -200,7 +234,6 @@ function Restore-HostsFile {
     if (-not (Confirm-Action "Remettre le fichier hosts d'origine de Microsoft ?`n`nToutes les entrées sont retirées (sites bloqués, noms locaux, ancien blocage). Le contenu actuel est sauvegardé et restaurable depuis Paramètres > Sauvegarde et réinitialisation.")) { return }
     try {
         Write-HostsFile $HostsMicrosoft @()
-        try { Start-Process -FilePath (Join-Path $env:windir 'System32\ipconfig.exe') -ArgumentList '/flushdns' -WindowStyle Hidden } catch { Write-Ignored 'Vidage du cache DNS' $_ }
         Write-UiLog 'Fichier hosts d''origine de Microsoft restauré (contenu précédent sauvegardé).' 'OK'; Add-SessionEvent 'Réglages' 'Fichier hosts' 'original de Microsoft restauré' 'ok'
         Show-Toast 'Fichier hosts d''origine restauré'
     } catch { Write-UiLog "Restauration du fichier hosts : $($_.Exception.Message)" 'ERROR'; Show-Info "Restauration impossible.`n`n$($_.Exception.Message)" 'Error' }
@@ -227,7 +260,6 @@ function Restore-HostsBackup([string]$File) {
     if (-not (Confirm-Action ("Remettre le fichier hosts dans sa version du {0:dd/MM/yyyy à HH:mm:ss} ?`n`nLe contenu actuel est sauvegardé avant." -f $fi.LastWriteTime))) { return }
     try {
         Write-HostsFile ([IO.File]::ReadAllText($File, [Text.Encoding]::Default)) @()
-        try { Start-Process -FilePath (Join-Path $env:windir 'System32\ipconfig.exe') -ArgumentList '/flushdns' -WindowStyle Hidden } catch { Write-Ignored 'Vidage du cache DNS' $_ }
         Write-UiLog ('Fichier hosts restauré (version du {0:dd/MM/yyyy HH:mm:ss}).' -f $fi.LastWriteTime) 'OK'; Add-SessionEvent 'Réglages' 'Fichier hosts' 'version sauvegardée restaurée' 'ok'
         Show-Toast 'Fichier hosts restauré'
     } catch { Write-UiLog "Restauration du fichier hosts : $($_.Exception.Message)" 'ERROR'; Show-Info "Restauration impossible.`n`n$($_.Exception.Message)" 'Error' }

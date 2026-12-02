@@ -8,6 +8,8 @@ $Sync.WarnOnce = $WarnOnce
 $Sync.FileLog = $TweakLog
 # chemins des modules limités aux dossiers réservés aux administrateurs (00-entree.ps1), repris par chaque tâche de fond
 $Sync.ModulePath = $env:PSModulePath
+# dossier C:\ProgramData\Oliv_Maintenance protégé (00-entree.ps1) : condition de toute copie d'outil exécuté en administrateur
+$Sync.AppDirSafe = [bool]$AppDirSafe
 $IgnoreLib = @'
 if ($Sync.ModulePath) { $env:PSModulePath = $Sync.ModulePath }
 function Write-Ignored([string]$What, $Err) {
@@ -55,7 +57,9 @@ $BgJobDone = @{
     Oem     = { $Sync.OemRunning = $false }
     OemInst = { $Sync.OemInstalling = $false; $Sync.OemInstFinished = $true }
     OemTool = { $Sync.OemInstalling = $false; $Sync.OemToolFinished = $true }
-    Soft    = { $Sync.WgRunning = $false }
+    # lecture de Mes applications demandée pendant une lecture déjà en cours (fin d'une désinstallation d'application
+    # préinstallée) : relancée à sa fin, sinon le résultat lu avant la suppression faisait réapparaître la ligne
+    Soft    = { $Sync.WgRunning = $false; if ($SoftUI.RelistAfter) { $SoftUI.RelistAfter = $false; try { Start-SoftSearch -ListOnly } catch { Write-Ignored 'Actualisation de Mes applications' $_ } } }
     Appx    = { $Sync.AppxRunning = $false }
     Info    = { $Sync.InfoBaseDone = $true }
 }
@@ -71,10 +75,17 @@ function Remove-BgJob([string]$Key, [bool]$Stop = $false) {
         $BgOrphans.Add($j)
         return
     }
-    Close-PsJob $j
+    Close-PsJob $j $Key
 }
-function Close-PsJob($J) {
-    try { [void]$J.PS.EndInvoke($J.Handle) } catch {}
+# erreur bloquante du script (état Failed) et 5 premières erreurs non bloquantes écrites au fichier journal (jamais dans le
+# Journal de l'application) ; avant : perdues, une tâche de fond en échec ne laissait aucune trace
+function Close-PsJob($J, [string]$Key = '') {
+    try { [void]$J.PS.EndInvoke($J.Handle) } catch { $null = $_ }
+    try {
+        $is = $J.PS.InvocationStateInfo
+        if ("$($is.State)" -eq 'Failed' -and $is.Reason) { Write-FileLog ('Tâche de fond {0} : {1}' -f $Key, $is.Reason.Message) 'WARN' }
+        foreach ($e in @($J.PS.Streams.Error | Select-Object -First 5)) { Write-Ignored "Tâche de fond $Key" $e }
+    } catch { $null = $_ }
     try { $J.PS.Runspace.Dispose() } catch {}
     try { $J.PS.Dispose() } catch {}
 }

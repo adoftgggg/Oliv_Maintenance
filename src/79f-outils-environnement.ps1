@@ -130,6 +130,9 @@ function Show-EnvWindow {
     Update-EnvList
     $w.Show()
 }
+# filtre de la liste : texte cherché tel quel (Test-TextHas). Avant : -like, « [ » levait une erreur (motif générique
+# non valide) et « ? » / « * » servaient de jokers
+function Test-EnvMatch($V, [string]$Q) { (Test-TextHas "$($V.Name)" $Q) -or (Test-TextHas "$($V.Value)" $Q) }
 function Update-EnvList {
     if (-not $EnvUI.Win) { return }
     $sys = $EnvUI.Scope -eq 'S'; $path = $(if ($sys) { $EnvSys } else { $EnvUsr })
@@ -146,7 +149,7 @@ function Update-EnvList {
     $q = "$($EnvUI.Find.Text)".Trim()
     $EnvUI.List.Children.Clear()
     foreach ($v in $(if ($sys) { $s } else { $u })) {
-        if ($q -and $v.Name -notlike "*$q*" -and $v.Value -notlike "*$q*") { continue }
+        if ($q -and -not (Test-EnvMatch $v $q)) { continue }
         $b = [Windows.Controls.Border]::new(); $b.Style = $Window.FindResource('SvcRow'); $b.Padding = New-Thickness 10 6 6 6; $b.Cursor = [Windows.Input.Cursors]::Hand
         $g = [Windows.Controls.Grid]::new(); foreach ($wd in 260, 0, 76) { [void]$g.ColumnDefinitions.Add((New-SvcCol $wd)) }
         $n = New-Text $v.Name; $n.FontWeight = [Windows.FontWeights]::SemiBold; $n.TextTrimming = 'CharacterEllipsis'; $n.VerticalAlignment = 'Top'; $n.Margin = New-Thickness 0 0 10 0
@@ -180,6 +183,31 @@ function Update-EnvList {
         [void]$EnvUI.List.Children.Add($b)
     }
 }
+# détail d'une modification pour le Journal (et le fichier journal de ProgramData, lisible par tous les comptes du poste) :
+# listes de dossiers (PATH...) : éléments ajoutés / retirés ; autres variables : aucune valeur (jetons, clés d'API, mots de
+# passe possibles), le détail reste dans le récapitulatif affiché avant l'enregistrement. Avant : valeurs écrites en clair.
+function Get-EnvLogDetail([bool]$Multi, [bool]$IsNew, [string[]]$Lines) {
+    if ($Multi) { return ($Lines -join ' ; ') }
+    $(if ($IsNew) { 'nouvelle variable (valeur non reprise au journal)' } else { 'valeur modifiée (non reprise au journal)' })
+}
+# variable changée depuis l'affichage (installeur, autre outil) ? Var : valeur affichée ($null pour une nouvelle variable),
+# Current : valeur relue dans le registre ($null si absente)
+function Test-EnvStale($Var, $Current) {
+    if (-not $Var) { return [bool]$Current }
+    (-not $Current) -or ("$($Current.Value)" -cne "$($Var.Value)")
+}
+# valeur relue juste avant l'écriture : changée entre-temps, rien n'est écrit, liste actualisée et message (avant : la
+# nouvelle valeur était calculée depuis celle de l'affichage, un dossier ajouté au PATH par un installeur disparaissait)
+function Confirm-EnvFresh([string]$Path, $Var, [string]$Name) {
+    $cur = @(Get-EnvVar $Path | Where-Object { $_.Name -eq $Name })[0]
+    if (-not (Test-EnvStale $Var $cur)) { return $true }
+    Write-UiLog "Variable d'environnement $Name : modifiée par un autre programme depuis l'affichage, rien n'a été enregistré." 'WARN'
+    Show-Info "La variable $Name a été modifiée par un autre programme (installation de logiciel...) depuis l'affichage de la liste : rien n'a été enregistré.`n`nLa liste vient d'être actualisée : recommencer à partir de la valeur à jour." 'Warn'
+    Update-EnvView
+    $false
+}
+# éléments d'une liste (PATH...) : séparés par « ; », espaces autour retirés, éléments vides ignorés
+function Get-EnvListItem([string]$Value) { , [string[]]@($Value -split ';' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
 # édition : listes présentées un élément par ligne ; récapitulatif des changements avant enregistrement
 function Edit-EnvVar([string]$Path, $Var) {
     $isNew = -not $Var; $multi = (-not $isNew) -and (Test-EnvList $Var)
@@ -191,7 +219,9 @@ function Edit-EnvVar([string]$Path, $Var) {
     if (-not $r) { return }
     $name = "$($r[0])".Trim(); if (-not $name -or $name -match '[=\s]') { Show-Info 'Nom invalide : ni espace ni signe =.' 'Warn'; return }
     $value = $(if ($multi) { (@("$($r[1])" -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ }) -join ';') } else { "$($r[1])" })
-    if (-not $isNew -and $value -ceq $Var.Value) { Show-Toast "Aucun changement : $name inchangée"; return }
+    # liste inchangée à la normalisation près (« ; » final, espaces autour des éléments, laissés par un installeur) : rien à
+    # enregistrer (avant : récapitulatif « ordre des éléments modifié », faux, et valeur réécrite)
+    if (-not $isNew -and ($value -ceq $Var.Value -or ($multi -and ((Get-EnvListItem $Var.Value) -join ';') -ceq ((Get-EnvListItem $value) -join ';')))) { Show-Toast "Aucun changement : $name inchangée"; return }
     # nom existant saisi comme nouvelle variable : refusé (le remplacement contournait la présentation en liste, le
     # récapitulatif avant / après et le contrôle du PATH système presque vide)
     if ($isNew -and @(Get-EnvVar $Path | Where-Object { $_.Name -eq $name }).Count) { Show-Info "La variable $name existe déjà ($where) : la modifier depuis sa ligne de la liste." 'Warn'; return }
@@ -199,13 +229,14 @@ function Edit-EnvVar([string]$Path, $Var) {
     # récapitulatif : éléments ajoutés / retirés (listes) ou ancienne / nouvelle valeur
     $lines = @()
     if ($multi) {
-        $a = @($Var.Value -split ';' | Where-Object { $_ }); $b2 = @($value -split ';' | Where-Object { $_ })
+        $a = Get-EnvListItem $Var.Value; $b2 = Get-EnvListItem $value
         foreach ($x in $b2) { if ($x -notin $a) { $lines += '+ ajouté : ' + $x + $(if (-not (Test-EnvDir $x)) { '   (dossier introuvable)' } else { '' }) } }
         foreach ($x in $a) { if ($x -notin $b2) { $lines += '- retiré : ' + $x } }
         if (-not $lines.Count) { $lines += 'ordre des éléments modifié' }
     } elseif ($isNew) { $lines += "+ $name = $value" }
     else { $lines += "- avant : $($Var.Value)"; $lines += "+ après : $value" }
     if ((Show-Dialog "Enregistrer $name ($where) ?`n`nModifications :" 'Question' @(@{ T = 'Annuler'; V = $false; C = $true }, @{ T = 'Enregistrer'; V = $true; S = 'PrimaryBtn' }) $lines) -ne $true) { return }
+    if (-not (Confirm-EnvFresh $Path $Var $name)) { return }
     try {
         $k = Open-RegKey $Path $true $true
         try {
@@ -213,7 +244,7 @@ function Edit-EnvVar([string]$Path, $Var) {
             $k.SetValue($name, $value, $kind)
         } finally { $k.Close() }
         [void][_OlivM.Shell]::NotifySettingChange('Environment')
-        Write-UiLog ('Variable d''environnement {0} ({1}) enregistrée : {2}' -f $name, $where, ($lines -join ' ; ')) 'OK'; Add-SessionEvent 'Réglages' 'Variable d''environnement' "$name ($where)" 'ok'
+        Write-UiLog ('Variable d''environnement {0} ({1}) enregistrée : {2}' -f $name, $where, (Get-EnvLogDetail $multi $isNew $lines)) 'OK'; Add-SessionEvent 'Réglages' 'Variable d''environnement' "$name ($where)" 'ok'
     } catch { Show-Info "Enregistrement impossible.`n`n$($_.Exception.Message)" 'Error' }
     Update-EnvView
 }
@@ -224,10 +255,11 @@ function Remove-EnvMissingDir([string]$Path, $Var) {
     $lines = @($miss | ForEach-Object { '- retiré : ' + $_ })
     if ((Show-Dialog "Retirer de $($Var.Name) ($where) les dossiers qui n'existent plus ?`n`nCes dossiers ont été supprimés (souvent par la désinstallation d'un logiciel) mais sont restés dans la variable :" 'Question' @(@{ T = 'Annuler'; V = $false; C = $true }, @{ T = 'Retirer'; V = $true; S = 'PrimaryBtn' }) $lines) -ne $true) { return }
     $value = (@($all | Where-Object { $_ -notin $miss }) -join ';')
+    if (-not (Confirm-EnvFresh $Path $Var $Var.Name)) { return }
     try {
         $k = Open-RegKey $Path $true; try { $k.SetValue($Var.Name, $value, $(if ($Var.Kind -eq 'ExpandString' -or $value -match '%[^%]+%') { [Microsoft.Win32.RegistryValueKind]::ExpandString } else { [Microsoft.Win32.RegistryValueKind]::String })) } finally { $k.Close() }
         [void][_OlivM.Shell]::NotifySettingChange('Environment')
-        Write-UiLog ('{0} ({1}) : {2} dossier(s) introuvable(s) retiré(s) : {3}' -f $Var.Name, $where, $miss.Count, ($miss -join ' ; ')) 'OK'
+        Write-UiLog ('{0} ({1}) : {2} {3} : {4}' -f $Var.Name, $where, $miss.Count, (Get-Plural $miss.Count 'dossier introuvable retiré' 'dossiers introuvables retirés'), ($miss -join ' ; ')) 'OK'
     } catch { Show-Info "Modification impossible.`n`n$($_.Exception.Message)" 'Error' }
     Update-EnvView
 }
@@ -235,10 +267,11 @@ function Remove-EnvVar([string]$Path, $Var) {
     if ($Var.Name -in $EnvProtected) { return }
     $where = $(if ($Path -eq $EnvSys) { 'système, tous les comptes' } else { "utilisateur $UserName" })
     if (-not (Confirm-Action "Supprimer la variable $($Var.Name) ($where) ?`n`nValeur : $($Var.Value)")) { return }
+    if (-not (Confirm-EnvFresh $Path $Var $Var.Name)) { return }
     try {
         $k = Open-RegKey $Path $true; try { $k.DeleteValue($Var.Name, $false) } finally { $k.Close() }
         [void][_OlivM.Shell]::NotifySettingChange('Environment')
-        Write-UiLog "Variable d'environnement $($Var.Name) ($where) supprimée (valeur : $($Var.Value))." 'OK'
+        Write-UiLog "Variable d'environnement $($Var.Name) ($where) supprimée." 'OK'
     } catch { Show-Info "Suppression impossible.`n`n$($_.Exception.Message)" 'Error' }
     Update-EnvView
 }

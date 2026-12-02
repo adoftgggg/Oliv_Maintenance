@@ -31,7 +31,6 @@ namespace _OlivM
 
         static readonly SecurityIdentifier Admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
         static readonly SecurityIdentifier SystemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
-        static readonly SecurityIdentifier Users = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
         // écriture : données, ajout, attributs étendus, suppression d'enfants, attributs, suppression, droits, propriétaire, GENERIC_ALL, GENERIC_WRITE
         const long WriteMask = 0x500D0156;
 
@@ -128,25 +127,11 @@ namespace _OlivM
         {
             string n = Path.GetFileName(file);
             if (!n.StartsWith("Oliv_Maintenance.", StringComparison.OrdinalIgnoreCase) || !n.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase)) return false;
+            // « Oliv_Maintenance.tmp » (point partagé) : longueur négative pour Substring, lancement impossible avant
+            if (n.Length <= 21) return false;
             int pid;
             if (!int.TryParse(n.Substring(17, n.Length - 21), out pid) || pid == Process.GetCurrentProcess().Id) return false;
             try { using (Process p = Process.GetProcessById(pid)) { return !p.HasExited; } } catch { return false; }
-        }
-
-        // sorties non redirigées (console masquée du programme) : avant, stdout lu jusqu'au bout avant stderr ; plus de 4 Ko
-        // d'erreurs (takeown /R, icacls /T sur beaucoup de fichiers) bloquaient le programme et le lanceur indéfiniment.
-        // Entrée fermée : aucune question (takeown) ne peut attendre une réponse.
-        static void Run(string exe, string args)
-        {
-            ProcessStartInfo psi = new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), exe), args);
-            psi.UseShellExecute = false;
-            psi.CreateNoWindow = true;
-            psi.RedirectStandardInput = true;
-            using (Process p = Process.Start(psi))
-            {
-                p.StandardInput.Close();
-                p.WaitForExit();
-            }
         }
 
         // lien (jonction, lien symbolique) : attributs du lien lui-même (GetAttributes ne suit pas la cible)
@@ -163,14 +148,12 @@ namespace _OlivM
             if ((File.GetAttributes(path) & FileAttributes.Directory) != 0) Directory.Delete(path, false); else File.Delete(path);
         }
 
-        // liens du dossier supprimés sans suivre leur cible : à toute profondeur (Deep) ou au premier niveau seulement
-        static void RemoveLinks(string dir, bool deep)
+        // liens du premier niveau du dossier supprimés sans suivre leur cible
+        static void RemoveLinks(string dir)
         {
             foreach (string e in Directory.GetFileSystemEntries(dir))
             {
-                FileAttributes a = File.GetAttributes(e);
-                if ((a & FileAttributes.ReparsePoint) != 0) DeleteLink(e);
-                else if (deep && (a & FileAttributes.Directory) != 0) RemoveLinks(e, true);
+                if ((File.GetAttributes(e) & FileAttributes.ReparsePoint) != 0) DeleteLink(e);
             }
         }
 
@@ -190,24 +173,21 @@ namespace _OlivM
 
         // Jonction ou lien posé à la place du dossier par un utilisateur standard (création libre dans ProgramData) : suivi,
         // il faisait appliquer takeown / icacls à sa cible (C:\Windows...) puis écrire le script dans un dossier contrôlé par
-        // cet utilisateur. Lien supprimé et vrai dossier recréé ; droits non conformes : liens supprimés à toute profondeur
-        // avant takeown / icacls ; droits conformes : premier niveau contrôlé (liens antérieurs à la mise en conformité).
+        // cet utilisateur. Lien supprimé et vrai dossier recréé ; droits conformes : premier niveau contrôlé (liens antérieurs
+        // à la mise en conformité) ; droits non conformes : AppDir.Fix (native\Droits.cs, compilé avec ce lanceur, même code
+        // que l'application) : propriétaire et droits posés par handle, dossier par dossier, AVANT d'en énumérer le contenu.
+        // Avant : énumération de la racine avant takeown (dossier qui refusait tout aux Administrateurs = lancement impossible
+        // à chaque fois) et takeown /R / icacls /T sur une arborescence où l'utilisateur pouvait recréer des liens.
+        // Contenu (paramètres, historique) conservé : seuls les liens et fichiers à plusieurs noms sont retirés.
         static bool Protect(string root)
         {
             if (IsLink(root)) DeleteLink(root);
             Directory.CreateDirectory(root);
-            if (IsSafe(root)) { RemoveLinks(root, false); return true; }
-            RemoveLinks(root, true);
-            Run("takeown.exe", "/F \"" + root + "\" /A /R");
-            DirectorySecurity sec = new DirectorySecurity();
-            sec.SetOwner(Admins);
-            sec.SetAccessRuleProtection(true, false);
-            InheritanceFlags inh = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
-            sec.AddAccessRule(new FileSystemAccessRule(Admins, FileSystemRights.FullControl, inh, PropagationFlags.None, AccessControlType.Allow));
-            sec.AddAccessRule(new FileSystemAccessRule(SystemSid, FileSystemRights.FullControl, inh, PropagationFlags.None, AccessControlType.Allow));
-            sec.AddAccessRule(new FileSystemAccessRule(Users, FileSystemRights.ReadAndExecute, inh, PropagationFlags.None, AccessControlType.Allow));
-            Directory.SetAccessControl(root, sec);
-            if (Directory.GetFileSystemEntries(root).Length > 0) Run("icacls.exe", "\"" + Path.Combine(root, "*") + "\" /reset /T /C /Q");
+            if (IsSafe(root))
+            {
+                try { RemoveLinks(root); return true; } catch { return false; }
+            }
+            try { AppDir.Fix(root); } catch { return false; }
             string cache = Path.Combine(root, @"Maintenance\_etat\cache");
             if (Directory.Exists(cache)) { try { Directory.Delete(cache, true); } catch { } }
             return IsSafe(root) && !IsLink(root);

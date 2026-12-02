@@ -87,16 +87,44 @@ try {
 '@
 
 $SvcActScript = @'
+# démarrage et arrêt avec un délai maximal de 60 s (ServiceController.WaitForStatus). Avant : Start-Service / Stop-Service
+# attendaient sans limite un service bloqué (« Arrêt... ») et l'onglet restait grisé jusqu'à la fermeture de l'application
+Add-Type -AssemblyName System.ServiceProcess
+function Wait-SvcStatus($Sc, [string]$Status, [string]$What) {
+    try { $Sc.WaitForStatus($Status, [TimeSpan]::FromSeconds(60)) }
+    catch [System.ServiceProcess.TimeoutException] { throw ('service « {0} » toujours en cours {1} après 60 s : il ne répond pas (réessayer plus tard ou redémarrer le PC).' -f $Sc.DisplayName, $What) }
+}
+function Stop-SvcWait([string]$Name) {
+    $sc = [System.ServiceProcess.ServiceController]::new($Name)
+    try {
+        # services dépendants actifs arrêtés d'abord (comme Stop-Service -Force)
+        foreach ($d in @($sc.DependentServices)) { if ("$($d.Status)" -ne 'Stopped') { Stop-SvcWait $d.ServiceName } }
+        $sc.Refresh()
+        if ("$($sc.Status)" -ne 'Stopped') {
+            if ("$($sc.Status)" -ne 'StopPending') { $sc.Stop() }
+            Wait-SvcStatus $sc 'Stopped' 'd''arrêt'
+        }
+    } finally { $sc.Dispose() }
+}
+function Start-SvcWait([string]$Name) {
+    $sc = [System.ServiceProcess.ServiceController]::new($Name)
+    try {
+        if ("$($sc.Status)" -ne 'Running') {
+            if ("$($sc.Status)" -ne 'StartPending') { $sc.Start() }
+            Wait-SvcStatus $sc 'Running' 'de démarrage'
+        }
+    } finally { $sc.Dispose() }
+}
 $a = $Sync.SvcActReq; $r = @{ Name = $a.Name; Op = $a.Op; Ok = $false; Msg = '' }
 try {
     $sc = Join-Path $env:windir 'System32\sc.exe'
     switch ($a.Op) {
-        'start' { Start-Service -Name $a.Name -ErrorAction Stop }
-        'stop' { Stop-Service -Name $a.Name -Force -ErrorAction Stop }
+        'start' { Start-SvcWait $a.Name }
+        'stop' { Stop-SvcWait $a.Name }
         'disable' {
             $o = & $sc config $a.Name start= disabled 2>&1
             if ($LASTEXITCODE -ne 0) { throw $(if ($LASTEXITCODE -eq 5) { 'accès refusé (service protégé par Windows)' } else { "sc.exe code $LASTEXITCODE : $((@($o) -join ' ').Trim())" }) }
-            if ((Get-Service -Name $a.Name -ErrorAction Stop).Status -ne 'Stopped') { Stop-Service -Name $a.Name -Force -ErrorAction Stop }
+            if ((Get-Service -Name $a.Name -ErrorAction Stop).Status -ne 'Stopped') { Stop-SvcWait $a.Name }
         }
         'enable' {
             $o = & $sc config $a.Name start= $a.Start 2>&1
@@ -287,15 +315,23 @@ function Update-SvcFilter {
 }
 
 # démarrage du type mémorisé à la désactivation (sc.exe : auto, delayed-auto, demand)
-function Get-SvcSavedStart([string]$Name) {
-    try { if (Test-Path -LiteralPath $SvcStateFile) { $j = Get-Content -LiteralPath $SvcStateFile -Raw -Encoding UTF8 | ConvertFrom-Json; $v = "$($j.$Name)"; if ($v -in 'auto', 'delayed-auto', 'demand') { return $v } } } catch { Write-Ignored 'Services désactivés' $_ }
-    'demand'
+# fichier lu avec repli sur sa version précédente (.bak) et écrit de façon atomique ; aucun des deux lisible : jamais réécrit
+# (avant : réécrit avec le seul service du moment, les types de démarrage mémorisés des autres services étaient perdus)
+function Read-SvcSavedState {
+    $st = Read-JsonState $SvcStateFile 'Services désactivés'
+    $h = [ordered]@{}; if ($st.Data) { foreach ($p in $st.Data.PSObject.Properties) { $h[$p.Name] = "$($p.Value)" } }
+    @{ Ok = $st.Ok; Start = $h }
 }
+function Get-SvcSavedStart([string]$Name) {
+    $v = "$((Read-SvcSavedState).Start[$Name])"
+    $(if ($v -in 'auto', 'delayed-auto', 'demand') { $v } else { 'demand' })
+}
+# $true si enregistré ; $false si le fichier est illisible (laissé tel quel) ou l'écriture impossible
 function Save-SvcSavedStart([string]$Name, [string]$Start) {
-    $h = [ordered]@{}
-    try { if (Test-Path -LiteralPath $SvcStateFile) { $j = Get-Content -LiteralPath $SvcStateFile -Raw -Encoding UTF8 | ConvertFrom-Json; foreach ($p in $j.PSObject.Properties) { $h[$p.Name] = "$($p.Value)" } } } catch { Write-Ignored 'Services désactivés' $_ }
+    $st = Read-SvcSavedState; if (-not $st.Ok) { return $false }
+    $h = $st.Start
     if ($Start) { $h[$Name] = $Start } else { $h.Remove($Name) }
-    try { [void][IO.Directory]::CreateDirectory((Split-Path $SvcStateFile)); [IO.File]::WriteAllText($SvcStateFile, ($h | ConvertTo-Json), [Text.UTF8Encoding]::new($false)) } catch { Write-Ignored 'Services désactivés' $_ }
+    try { [void][IO.Directory]::CreateDirectory((Split-Path $SvcStateFile)); Write-FileAtomic $SvcStateFile (ConvertTo-Json -InputObject ([pscustomobject]$h)); $true } catch { Write-Ignored 'Services désactivés' $_; $false }
 }
 function Invoke-SvcAction([string]$Name, [string]$Op) {
     $r = $SvcUI.Rows[$Name]; if (-not $r -or $SvcUI.Busy -or $SvcUI.Reading) { return }
@@ -313,7 +349,9 @@ function Invoke-SvcAction([string]$Name, [string]$Op) {
             # dépendants en cours : arrêtés aussi par Stop-Service -Force, nommés comme pour « Arrêter »
             $dep = @(); try { $dep = @((Get-Service -Name $Name -ErrorAction Stop).DependentServices | Where-Object { $_.Status -eq 'Running' } | ForEach-Object { $_.DisplayName }) } catch { Write-Ignored 'Services dépendants' $_ }
             if (-not (Confirm-Action (("Désactiver le service $who ?`n`nIl est arrêté et ne démarre plus, même au démarrage de Windows. Réactivable ici (type de démarrage actuel mémorisé : {0})." -f $SvcStartText[$S.Start]) + $(if ($dep.Count) { "`n`nServices dépendants arrêtés aussi : " + ($dep -join ', ') + '.' } else { '' }) + $warn))) { return }
-            Save-SvcSavedStart $Name $(switch ($S.Start) { 'Auto' { 'auto' } 'Delayed' { 'delayed-auto' } default { 'demand' } })
+            if (-not (Save-SvcSavedStart $Name $(switch ($S.Start) { 'Auto' { 'auto' } 'Delayed' { 'delayed-auto' } default { 'demand' } }))) {
+                Write-UiLog ('Service « {0} » : type de démarrage actuel ({1}) non mémorisé, fichier {2} illisible ou impossible à écrire (laissé tel quel) ; « Réactiver » le remettra en Manuel.' -f $S.Disp, $SvcStartText[$S.Start], $SvcStateFile) 'WARN'
+            }
         }
         'enable' { $start = Get-SvcSavedStart $Name }
     }
@@ -343,7 +381,7 @@ $BgJobDone['SvcAct'] = {
         if ($row -and $r.State) { $row.Row.DataContext.State = $r.State; $row.Row.DataContext.Start = $r.Start; $row.Row.DataContext.Stop = $r.Stop }
         $v = $(switch ($b.Op) { 'start' { 'démarré' } 'stop' { 'arrêté' } 'disable' { 'désactivé' } default { 'réactivé' } })
         if ($r.Ok) {
-            if ($b.Op -eq 'enable') { Save-SvcSavedStart $b.Name '' }
+            if ($b.Op -eq 'enable') { [void](Save-SvcSavedStart $b.Name '') }
             Write-UiLog ('Service « {0} » ({1}) {2}.' -f $b.Disp, $b.Name, $v) 'OK'
             Add-SessionEvent 'Réglages' ('Service ' + $b.Disp) $v 'ok'
         } else {

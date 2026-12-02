@@ -33,7 +33,7 @@ $Tweaks = @(
         Label='Démarrage rapide'
         Desc='Accélère le démarrage en mettant le noyau en veille prolongée à l''arrêt. Désactivé : arrêt complet à chaque extinction, plus fiable pour les mises à jour et les pilotes.'
         Tip='HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power\HiberbootEnabled (+ powercfg /hibernate on si nécessaire).'
-        Get={ ((Get-RegValue 'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power' 'HiberbootEnabled') -eq 1) -and ((Get-RegValue 'HKLM\SYSTEM\CurrentControlSet\Control\Power' 'HibernateEnabled') -ne 0) }
+        Get={ ((Get-RegValue 'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power' 'HiberbootEnabled') -eq 1) -and (Test-HibernateOn (Get-RegValue 'HKLM\SYSTEM\CurrentControlSet\Control\Power' 'HibernateEnabled') (Get-RegValue 'HKLM\SYSTEM\CurrentControlSet\Control\Power' 'HibernateEnabledDefault')) }
         Set={ param($on)
               if ($on) {
                   & "$env:windir\System32\powercfg.exe" /hibernate on | Out-Null
@@ -44,12 +44,17 @@ $Tweaks = @(
         Label='Mise en veille prolongée'
         Desc='Fichier hiberfil.sys (taille proche de la RAM). Désactiver le supprime et coupe aussi le démarrage rapide.'
         Tip='powercfg /hibernate on|off'
-        Get={ (Get-RegValue 'HKLM\SYSTEM\CurrentControlSet\Control\Power' 'HibernateEnabled') -eq 1 }
+        # même lecture que le démarrage rapide (Test-HibernateOn) : avant, HibernateEnabled absent = active pour l'un,
+        # inactive pour l'autre
+        Get={ Test-HibernateOn (Get-RegValue 'HKLM\SYSTEM\CurrentControlSet\Control\Power' 'HibernateEnabled') (Get-RegValue 'HKLM\SYSTEM\CurrentControlSet\Control\Power' 'HibernateEnabledDefault') }
         Set={ param($on) & "$env:windir\System32\powercfg.exe" /hibernate $(if ($on) { 'on' } else { 'off' }) | Out-Null } }
     [pscustomobject]@{ Id='BackgroundApps'; Page='Perf'; Group='Performances et alimentation'; MinBuild=0; Effect='L'
         Label='Applications en arrière-plan'
         Desc='Autorise les applications du Microsoft Store à tourner fenêtre fermée. Sans effet sur les logiciels classiques (Win32).'
         Tip='HKLM\SOFTWARE\Policies\Microsoft\Windows\AppPrivacy\LetAppsRunInBackground = 2 + HKCU BackgroundAccessApplications\GlobalUserDisabled = 1.'
+        # stratégie : 0 / absente = choix de l'utilisateur, 1 = autorisation forcée, 2 = refus forcé (Policy CSP Privacy) ;
+        # avant, 1 (posé par un autre outil) était lu « désactivé »
+        Get={ [int](Get-RegValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows\AppPrivacy' 'LetAppsRunInBackground') -ne 2 }
         Reg=@(
             @{ P='HKLM\SOFTWARE\Policies\Microsoft\Windows\AppPrivacy'; N='LetAppsRunInBackground'; T='DWord'; On=$null; Off=2; D=0 }
             @{ P='HKCU\Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications'; N='GlobalUserDisabled'; T='DWord'; On=0; Off=1; D=0 }) }
@@ -214,14 +219,17 @@ $Tweaks = @(
         Tip='HKLM\SYSTEM\CurrentControlSet\Control\FileSystem\LongPathsEnabled (applications longPathAware uniquement).'
         Reg=@( @{ P='HKLM\SYSTEM\CurrentControlSet\Control\FileSystem'; N='LongPathsEnabled'; T='DWord'; On=1; Off=0; D=0 }) }
 
-    [pscustomobject]@{ Id='SettingsAgent'; Need='CopilotPlus'; Page='Perso'; Group='Intelligence artificielle'; MinBuild=26100; Effect='P'
+    # stratégie honorée en Entreprise et Éducation seulement (Policy CSP WindowsAI : Pro exclu) : réglage masqué ailleurs.
+    # Avant : affiché partout et présenté comme pris en compte sur toutes les éditions. Leftover : ligne affichée quand même
+    # (sans pastille, ni recommandation) si la valeur a été écrite par une version précédente, pour pouvoir la retirer
+    [pscustomobject]@{ Id='SettingsAgent'; Need='CopilotPlus|Entreprise'; Leftover=$true; Page='Perso'; Group='Intelligence artificielle'; MinBuild=26100; Effect='P'
         Label='Expérience de recherche agentique'
-        Desc='Agent IA de la recherche des Paramètres (langage naturel), PC Copilot+. Désactivé : recherche indexée et sémantique uniquement, à la réouverture des Paramètres (valeur de registre prise en compte sur toutes les éditions).'
-        Tip='HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsAI\DisableSettingsAgent = 1 (Policy CSP WindowsAI).'
+        Desc='Agent IA de la recherche des Paramètres (langage naturel), PC Copilot+. Désactivé : recherche indexée et sémantique uniquement, à la réouverture des Paramètres. Stratégie prise en compte par Windows en éditions Entreprise et Éducation seulement.'
+        Tip='HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsAI\DisableSettingsAgent = 1 (Policy CSP WindowsAI : Entreprise, Éducation, IoT Entreprise ; ignorée en Famille et Professionnel).'
         Reg=@( @{ P='HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsAI'; N='DisableSettingsAgent'; T='DWord'; On=$null; Off=1; D=0 }) }
     [pscustomobject]@{ Id='Recall'; Need='CopilotPlus'; Page='Perso'; Group='Intelligence artificielle'; MinBuild=26100; Effect='R'
         Label='Recall'
-        Desc='PC Copilot+ uniquement. Désactivé : composant Recall indisponible et enregistrement des captures coupé pour tous les utilisateurs.'
+        Desc='PC Copilot+ uniquement. Désactivé : composant Recall indisponible et enregistrement des captures coupé pour tous les utilisateurs. Attention : les captures déjà enregistrées par Recall sont supprimées définitivement par Windows.'
         Tip='HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsAI : AllowRecallEnablement = 0, DisableAIDataAnalysis = 1 (24H2 KB5055627+).'
         Reg=@( @{ P='HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsAI'; N='AllowRecallEnablement'; T='DWord'; On=$null; Off=0; D=1 }
                @{ P='HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsAI'; N='DisableAIDataAnalysis'; T='DWord'; On=$null; Off=1; D=0 }) }
@@ -232,14 +240,15 @@ $Tweaks = @(
         Reg=@( @{ P='HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsAI'; N='DisableClickToDo'; T='DWord'; On=$null; Off=1; D=0 }
                @{ P='HKCU\Software\Policies\Microsoft\Windows\WindowsAI'; N='DisableClickToDo'; T='DWord'; On=$null; Off=1; D=0 }
                @{ P='HKCU\Software\Microsoft\Windows\Shell\ClickToDo'; N='DisableClickToDo'; T='DWord'; On=0; Off=1; D=0 }) }
-    [pscustomobject]@{ Id='NotepadAI'; Need='Notepad'; Page='Perso'; Group='Intelligence artificielle'; MinBuild=22621; Effect='I'
+    # Bloc-notes et Paint : stratégie lue au lancement du logiciel, effet « À la relance du logiciel » (avant : « Immédiatement »)
+    [pscustomobject]@{ Id='NotepadAI'; Need='Notepad'; Page='Perso'; Group='Intelligence artificielle'; MinBuild=22621; Effect='A'
         Label='Outils d''écriture du Bloc-notes'
         Desc='Réécrire, Résumer, Écrire (Copilot). Désactivé : toutes les fonctions IA du Bloc-notes masquées, effectif à la réouverture du Bloc-notes (11.2503.16.0+).'
         Tip='HKLM\SOFTWARE\Policies\WindowsNotepad\DisableAIFeatures = 1 (stratégie DisableAIFeaturesInNotepad).'
         Reg=@( @{ P='HKLM\SOFTWARE\Policies\WindowsNotepad'; N='DisableAIFeatures'; T='DWord'; On=$null; Off=1; D=0 }) }
-    [pscustomobject]@{ Id='PaintAI'; Need='Paint'; Page='Perso'; Group='Intelligence artificielle'; MinBuild=22621; Effect='I'
+    [pscustomobject]@{ Id='PaintAI'; Need='Paint'; Page='Perso'; Group='Intelligence artificielle'; MinBuild=22621; Effect='A'
         Label='Fonctions IA de Paint'
-        Desc='Image Creator, Cocreator et remplissage génératif. Désactivé : les 3 fonctions masquées dans Paint (Windows 11 22H2 / 24H2 à jour).'
+        Desc='Image Creator, Cocreator et remplissage génératif. Désactivé : les 3 fonctions masquées dans Paint (Windows 11 22H2 / 24H2 à jour), à la réouverture de Paint.'
         Tip='HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint : DisableImageCreator, DisableCocreator, DisableGenerativeFill = 1 (stratégie WindowsAI documentée par Microsoft).'
         Get={ $p = 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint'; -not (@('DisableImageCreator', 'DisableCocreator', 'DisableGenerativeFill') | Where-Object { [int](Get-RegValue $p $_) -eq 1 }).Count }
         Set={ param($on) $p = 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint'; foreach ($n in 'DisableImageCreator', 'DisableCocreator', 'DisableGenerativeFill') { Set-RegValue $p $n $(if ($on) { $null } else { 1 }) } }
@@ -250,12 +259,15 @@ $Tweaks = @(
         Tip='HKLM\SOFTWARE\Policies\Microsoft\Edge : HubsSidebarEnabled = 0 (barre latérale) et Microsoft365CopilotChatIconEnabled = 0 (bouton Copilot de la barre d''outils : selon Microsoft, seule stratégie qui le contrôle). Pris en compte au prochain lancement d''Edge.'
         Reg=@( @{ P='HKLM\SOFTWARE\Policies\Microsoft\Edge'; N='HubsSidebarEnabled'; T='DWord'; On=$null; Off=0; D=1 }
                @{ P='HKLM\SOFTWARE\Policies\Microsoft\Edge'; N='Microsoft365CopilotChatIconEnabled'; T='DWord'; On=$null; Off=0; D=1 }) }
+    # TurnOffWindowsCopilot : stratégie déclarée obsolète par Microsoft, du compte seulement (HKCU, lue en premier), sans effet
+    # sur l'application Copilot actuelle. Avant : « Copilot coupé pour tous les comptes », pastille verte, valeur HKLM lue.
+    # Valeur HKLM toujours écrite et retirée (anciennes versions : rétablissement complet)
     [pscustomobject]@{ Id='WindowsCopilot'; Page='Perso'; Group='Intelligence artificielle'; MinBuild=22621; Effect='E'
-        Label='Copilot dans Windows'
-        Desc='Assistant Copilot de Windows (touche Copilot, Win + C, barre des tâches). Désactivé : Copilot coupé pour tous les comptes. L''application Copilot elle-même se retire depuis Applications préinstallées.'
-        Tip='TurnOffWindowsCopilot = 1 : HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot et HKCU\Software\Policies\Microsoft\Windows\WindowsCopilot ; bouton de la barre des tâches : Explorer\Advanced\ShowCopilotButton = 0.'
-        Reg=@( @{ P='HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot'; N='TurnOffWindowsCopilot'; T='DWord'; On=$null; Off=1; D=0 }
-               @{ P='HKCU\Software\Policies\Microsoft\Windows\WindowsCopilot'; N='TurnOffWindowsCopilot'; T='DWord'; On=$null; Off=1; D=0 }
+        Label='Ancien Copilot de Windows (volet latéral)'
+        Desc='Volet Copilot de Windows 11 23H2 et avant (Win + C, bouton de la barre des tâches). Désactivé : volet et bouton retirés pour ce compte. Stratégie obsolète selon Microsoft, sans effet sur l''application Copilot actuelle (Windows 11 24H2 et suivants, touche Copilot), qui se retire depuis Applications préinstallées.'
+        Tip='TurnOffWindowsCopilot = 1 : HKCU\Software\Policies\Microsoft\Windows\WindowsCopilot (stratégie du compte, obsolète, pas pour la nouvelle application Copilot : Policy CSP WindowsAI) et même valeur sous HKLM ; bouton de la barre des tâches : Explorer\Advanced\ShowCopilotButton = 0.'
+        Reg=@( @{ P='HKCU\Software\Policies\Microsoft\Windows\WindowsCopilot'; N='TurnOffWindowsCopilot'; T='DWord'; On=$null; Off=1; D=0 }
+               @{ P='HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot'; N='TurnOffWindowsCopilot'; T='DWord'; On=$null; Off=1; D=0 }
                @{ P=$ADV; N='ShowCopilotButton'; T='DWord'; On=$null; Off=0; D=1 }) }
     [pscustomobject]@{ Id='ExplorerPreload'; Page='Perso'; Group='Explorateur, souris et presse-papiers'; MinBuild=26220; Effect='E'
         Label='Préchargement de l''Explorateur de fichiers'
@@ -327,6 +339,7 @@ $Tweaks = @(
     [pscustomobject]@{ Id='ErrorReports'; Page='Secu'; Group='Confidentialité'; MinBuild=0; Effect='I'
         Label='Rapports d''erreurs Windows'
         Desc='Envoi des rapports de plantage à Microsoft. Utile au diagnostic : à laisser actif.'
+        # pastille rouge, absent des recommandations (avant : orange et coupé par « vertes et orange », contraire au texte)
         Tip='HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting\Disabled = 1.'
         Reg=@( @{ P='HKLM\SOFTWARE\Microsoft\Windows\Windows Error Reporting'; N='Disabled'; T='DWord'; On=0; Off=1; D=0 }) }
     [pscustomobject]@{ Id='LockCamera'; Need='Camera'; Page='Secu'; Group='Confidentialité'; MinBuild=0; Effect='I'
@@ -459,10 +472,17 @@ $Tweaks = @(
         Desc='Toujours avertir : confirmation aussi quand Windows modifie lui-même ses paramètres. Par défaut : confirmation pour les programmes seulement.'
         Tip='HKLM\...\Policies\System : ConsentPromptBehaviorAdmin 2 (toujours) / 5 (défaut), PromptOnSecureDesktop 1.'
         Options=@( @{ L='Par défaut'; V='Default' }, @{ L='Toujours avertir'; V='Always' }, @{ L='Réduit'; V='Other'; H=$true })
-        GetV={ $p = 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'; $c = Get-RegValue $p 'ConsentPromptBehaviorAdmin'; $sd = Get-RegValue $p 'PromptOnSecureDesktop'
-               if ([int]$c -eq 2 -and $sd -ne 0) { 'Always' } elseif (($null -eq $c -or [int]$c -eq 5) -and $sd -ne 0) { 'Default' } else { 'Other' } }
+        # UAC entièrement coupé (EnableLUA = 0) : « Réduit » ; le réactiver ne prend effet qu'au redémarrage (Microsoft), dit
+        # au Journal, pastille et barre « Redémarrage requis » ($TweakFx, effet de ce seul changement). Avant : EnableLUA non
+        # lu, réactivation annoncée « immédiatement »
+        GetV={ $p = 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'; $c = Get-RegValue $p 'ConsentPromptBehaviorAdmin'; $sd = Get-RegValue $p 'PromptOnSecureDesktop'; $lua = Get-RegValue $p 'EnableLUA'
+               if ($null -ne $lua -and [int]$lua -eq 0) { 'Other' } elseif ([int]$c -eq 2 -and $sd -ne 0) { 'Always' } elseif (($null -eq $c -or [int]$c -eq 5) -and $sd -ne 0) { 'Default' } else { 'Other' } }
         SetV={ param($v) $p = 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
-               if ("$v" -in 'Default', 'Always') { Set-RegValue $p 'ConsentPromptBehaviorAdmin' $(if ("$v" -eq 'Always') { 2 } else { 5 }); Set-RegValue $p 'PromptOnSecureDesktop' 1; Set-RegValue $p 'EnableLUA' 1 } } }
+               if ("$v" -in 'Default', 'Always') {
+                   $lua = Get-RegValue $p 'EnableLUA'
+                   Set-RegValue $p 'ConsentPromptBehaviorAdmin' $(if ("$v" -eq 'Always') { 2 } else { 5 }); Set-RegValue $p 'PromptOnSecureDesktop' 1; Set-RegValue $p 'EnableLUA' 1
+                   if ($null -ne $lua -and [int]$lua -eq 0) { if ($TweakFx) { $TweakFx.Effect = 'R' }; Write-UiLog 'Contrôle de compte d''utilisateur : il était entièrement désactivé, sa réactivation ne prendra effet qu''après le redémarrage du PC.' 'WARN' }
+               } } }
     [pscustomobject]@{ Id='Firewall'; Def=$true; Page='Secu'; Group='Sécurité'; MinBuild=0; Effect='I'
         Label='Pare-feu Windows (tous les profils)'
         Desc='Domaine, privé et public. Recommandé : activé (sauf pare-feu d''un autre antivirus, qui le désactive lui-même).'
@@ -499,9 +519,10 @@ $Tweaks = @(
         Reg=@( @{ P='HKLM\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ScriptBlockLogging'; N='EnableScriptBlockLogging'; T='DWord'; On=1; Off=$null; D=0 }) }
     [pscustomobject]@{ Id='LsaPpl'; Page='Secu'; Group='Sécurité'; MinBuild=0; Effect='R'
         Label='Protection LSA'
-        Desc='Empêche les programmes de lire les secrets d''ouverture de session (outils du type Mimikatz). Recommandé : activé. Peut bloquer d''anciens pilotes de lecteurs de cartes ou de sécurité.'
-        Tip='HKLM\SYSTEM\CurrentControlSet\Control\Lsa\RunAsPPL : 2 activé sans verrou UEFI (Windows 11 22H2+, posé par l''outil), 1 activé avec verrou UEFI (Windows 10), 0 / absent désactivé.'
-        Get={ [int](Get-RegValue 'HKLM\SYSTEM\CurrentControlSet\Control\Lsa' 'RunAsPPL') -in 1, 2 }
+        Desc='Empêche les programmes de lire les secrets d''ouverture de session (outils du type Mimikatz). Peut bloquer d''anciens pilotes de lecteurs de cartes ou de sécurité. Windows 11 22H2 et suivants : recommandé, activée sans verrou UEFI. Windows 10 : activée avec verrou UEFI, la désactiver demande ensuite l''outil Microsoft LSA Protected Process Opt-out, à réserver à un besoin précis.'
+        Tip='HKLM\SYSTEM\CurrentControlSet\Control\Lsa\RunAsPPL : 2 activé sans verrou UEFI (pris en compte à partir de Windows 11 22H2 seulement, posé par l''outil), 1 activé avec verrou UEFI (Windows 10), 0 / absent désactivé.'
+        # 2 n'est pris en compte qu'à partir de Windows 11 22H2 (Microsoft) : lu « désactivé » avant
+        Get={ $v = [int](Get-RegValue 'HKLM\SYSTEM\CurrentControlSet\Control\Lsa' 'RunAsPPL'); $v -eq 1 -or ($v -eq 2 -and $Build -ge 22621) }
         # activé en 2 (sans verrou UEFI, Windows 11 22H2 et suivants) : en 1, la protection est aussi gravée dans une variable
         # UEFI et la désactiver ensuite par le registre ne suffit plus (outil de désactivation Microsoft requis)
         Set={ param($on) $lp = 'HKLM\SYSTEM\CurrentControlSet\Control\Lsa'; $was = Get-RegValue $lp 'RunAsPPL'
@@ -511,8 +532,15 @@ $Tweaks = @(
     [pscustomobject]@{ Id='Rdp'; Need='NotHome'; Def=$false; Page='Secu'; Group='Sécurité'; MinBuild=0; Effect='I'
         Label='Bureau à distance (connexions entrantes)'
         Desc='Permet de prendre la main sur ce PC depuis un autre. Recommandé : désactivé si inutilisé (cible fréquente d''attaques).'
-        Tip='HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server\fDenyTSConnections : 1 désactivé, 0 activé.'
-        Reg=@( @{ P='HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server'; N='fDenyTSConnections'; T='DWord'; On=0; Off=1; D=1 }) }
+        Tip='HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server\fDenyTSConnections : 1 désactivé, 0 activé (stratégie HKLM\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services prioritaire) ; règles du pare-feu « Bureau à distance » (groupe @FirewallAPI.dll,-28752) activées / désactivées avec lui, comme dans Paramètres.'
+        # stratégie présente : c'est elle que Windows applique (écart signalé à la relecture). Avant : pare-feu jamais ouvert,
+        # connexion refusée alors que la ligne affichait « activé »
+        Get={ $v = Get-RegValue 'HKLM\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services' 'fDenyTSConnections'
+              if ($null -eq $v) { $v = Get-RegValue 'HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server' 'fDenyTSConnections' }
+              $null -ne $v -and [int]$v -eq 0 }
+        Reg=@( @{ P='HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server'; N='fDenyTSConnections'; T='DWord'; On=0; Off=1; D=1 })
+        # règles du pare-feu (module CIM, une à plusieurs secondes) réglées en arrière-plan : Start-RdpFirewall (40-reglages.ps1)
+        PostSet={ Start-RdpFirewall ("$(Get-RegValue 'HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server' 'fDenyTSConnections')" -eq '0') } }
     [pscustomobject]@{ Id='SmbSign'; Need='OldSmb'; Def=$false; Page='Secu'; Group='Sécurité'; MinBuild=0; Effect='R'
         Label='Signature SMB obligatoire'
         Desc='Chaque échange de partage de fichiers est signé : empêche l''interception et la modification en route (attaque par relais). Exigée par défaut depuis Windows 11 24H2. Recommandé : activé ; d''anciens NAS ou accès invité peuvent ne plus répondre.'
@@ -561,36 +589,46 @@ $Tweaks = @(
 $TweakRec = @{
     # vert : recommandé
     WebSearch = 'V'; StoreSuggest = 'V'; StartReco = 'V'; SilentApps = 'V'; AccountNotif = 'V'; SyncAds = 'V'; FileExt = 'V'; EndTask = 'V'
-    LongPaths = 'V'; SettingsAgent = 'V'; Recall = 'V'; ClickToDo = 'V'; WindowsCopilot = 'V'; SettingsTips = 'V'; DeviceSearchHistory = 'V'; UnpairedDevices = 'V'
+    LongPaths = 'V'; SettingsAgent = 'V'; ClickToDo = 'V'; SettingsTips = 'V'; DeviceSearchHistory = 'V'; UnpairedDevices = 'V'
     Telemetry = 'V'; AppTelemetry = 'V'; CEIP = 'V'; ActivityHistory = 'V'; Inking = 'V'; InkPerso = 'V'; Tailored = 'V'; AdId = 'V'
     SettingsSuggest = 'V'; SuggestNotif = 'V'; LockTips = 'V'; Tips = 'V'; Welcome = 'V'; Scoobe = 'V'; Smb1 = 'V'; Llmnr = 'V'
     WDigest = 'V'; AutoRun = 'V'; DefPua = 'V'
     # orange : selon l'usage
     FastStartup = 'O'; Hibernate = 'O'; BackgroundApps = 'O'; SearchIndex = 'O'; DeliveryOpt = 'O'; PowerPlan = 'O'; VisualFx = 'O'; Hags = 'O'
     HibernateMenu = 'O'; TrackDocs = 'O'; TaskbarAlign = 'O'; SearchMode = 'O'; TaskView = 'O'; Widgets = 'O'; MousePrecision = 'O'; ClipHistory = 'O'
-    LaunchTo = 'O'; Hidden = 'O'; ClassicMenu = 'O'; NotepadAI = 'O'; PaintAI = 'O'; EdgeSidebar = 'O'; ExplorerPreload = 'O'; Location = 'O'
-    TrackProgs = 'O'; ErrorReports = 'O'; LockCamera = 'O'; OnlineSpeech = 'O'; SettingsHome = 'O'; GameModeWin = 'O'; DnsProvider = 'O'; NetBios = 'O'
+    LaunchTo = 'O'; Hidden = 'O'; ClassicMenu = 'O'; NotepadAI = 'O'; PaintAI = 'O'; EdgeSidebar = 'O'; WindowsCopilot = 'O'; ExplorerPreload = 'O'; Location = 'O'
+    TrackProgs = 'O'; Recall = 'O'; LockCamera = 'O'; OnlineSpeech = 'O'; SettingsHome = 'O'; GameModeWin = 'O'; DnsProvider = 'O'; NetBios = 'O'
     DefNet = 'O'; PsLog = 'O'; Rdp = 'O'; SmbSign = 'O'; AdminShares = 'O'; LsaPpl = 'O'
     # rouge : besoin précis seulement
-    Firewall = 'R'; DefCfa = 'R'; Wsh = 'R'; UacLevel = 'R'; CameraOSD = 'R'; WuPolicy = 'R'; TargetRelease = 'R'
+    Firewall = 'R'; DefCfa = 'R'; Wsh = 'R'; UacLevel = 'R'; CameraOSD = 'R'; WuPolicy = 'R'; TargetRelease = 'R'; ErrorReports = 'R'
 }
 
 # valeur appliquée par « Appliquer les recommandations » (barre du bas) : $true / $false = fonction activée / désactivée,
-# sinon valeur du choix. Réglage de pure préférence (alignement, plan d'alimentation, DNS...) : absent, jamais modifié
+# sinon valeur du choix. Réglage de pure préférence (alignement, plan d'alimentation, DNS, Vue des tâches, menu clic droit,
+# fichiers récents...) : absent, jamais modifié. Rapports d'erreurs (« à laisser actif ») : absent aussi.
+# Réglage qui supprime des données de l'utilisateur ($TweakDataLoss : Recall, dont la désactivation efface les captures
+# déjà enregistrées) : absent aussi, pastille orange, jamais appliqué d'un coup ; avertissement dans la confirmation
+$TweakDataLoss = @{ Recall = 'Désactivation de Recall : les captures déjà enregistrées par Recall sont supprimées définitivement par Windows' }
 $TweakRecValue = @{
     # V
     WebSearch = $false; StoreSuggest = $false; StartReco = $false; SilentApps = $false; AccountNotif = $false; SyncAds = $false; FileExt = $true; EndTask = $true
-    LongPaths = $true; SettingsAgent = $false; Recall = $false; ClickToDo = $false; WindowsCopilot = $false; SettingsTips = $false; DeviceSearchHistory = $false; UnpairedDevices = $false
+    LongPaths = $true; SettingsAgent = $false; ClickToDo = $false; SettingsTips = $false; DeviceSearchHistory = $false; UnpairedDevices = $false
     Telemetry = $false; AppTelemetry = $false; CEIP = $false; ActivityHistory = $false; Inking = $false; InkPerso = $false; Tailored = $false; AdId = $false
     SettingsSuggest = $false; SuggestNotif = $false; LockTips = $false; Tips = $false; Welcome = $false; Scoobe = $false; Smb1 = $false; Llmnr = $false
     WDigest = $false; AutoRun = $false; DefPua = $true
     # O
-    BackgroundApps = $false; DeliveryOpt = $false; FastStartup = $false; TrackDocs = $false; TaskView = $false; Widgets = $false; ClassicMenu = $true; NotepadAI = $false
-    PaintAI = $false; EdgeSidebar = $false; Location = $false; TrackProgs = $false; ErrorReports = $false; LockCamera = $false; OnlineSpeech = $false; SettingsHome = $false
+    BackgroundApps = $false; DeliveryOpt = $false; FastStartup = $false; Widgets = $false; NotepadAI = $false; WindowsCopilot = $false
+    PaintAI = $false; EdgeSidebar = $false; Location = $false; TrackProgs = $false; LockCamera = $false; OnlineSpeech = $false; SettingsHome = $false
     NetBios = $false; DefNet = $true; PsLog = $true; Rdp = $false; SmbSign = $true; AdminShares = $false; LsaPpl = $true
     # R
     DefCfa = $true; Wsh = $false; UacLevel = 'Always'; WuPolicy = 'Secu'
 }
+# selon la version de Windows : protection LSA sous Windows 10 (avant la build 22621) : RunAsPPL = 2 (sans verrou UEFI) n'y est
+# pas pris en compte (Microsoft), l'activer pose le verrou UEFI, retiré seulement par l'outil Microsoft au démarrage : pastille
+# rouge, jamais appliquée d'un coup. Ancien Copilot (TurnOffWindowsCopilot) : sans effet sur l'application Copilot de Windows 11
+# 24H2 et suivants (build 26100), plus appliqué d'un coup
+if ($Build -lt 22621) { $TweakRec['LsaPpl'] = 'R'; [void]$TweakRecValue.Remove('LsaPpl') }
+if ($Build -ge 26100) { [void]$TweakRecValue.Remove('WindowsCopilot') }
 
 $GroupInfo = @{
     'Performances et alimentation'          = @{ Glyph=[string][char]0xE7E8 }

@@ -73,7 +73,7 @@ function Initialize-CleanTree {
         $hdr = $line.Grid; $head = $line.Border
         $arrow = [Windows.Controls.Button]::new()
         $arrow.Style = $Window.FindResource('IconBtn'); $arrow.Width = 26; $arrow.Height = 26; $arrow.FontSize = 10; $arrow.Margin = New-Thickness 0 0 2 0
-        $arrow.Content = [string][char]0xE70D; $arrow.Tag = $grp; $arrow.Add_Click($CleanArrowClick)
+        $arrow.Content = [string][char]0xE70D; $arrow.Tag = $grp; $arrow.ToolTip = 'Déplier ou replier la catégorie'; $arrow.Add_Click($CleanArrowClick)
         # intertitre de catégorie : 14 (titres de carte 16, texte courant 13, texte secondaire 12)
         $lbl = New-Text $grp; $lbl.FontSize = 14; $lbl.FontWeight = [Windows.FontWeights]::SemiBold; $lbl.VerticalAlignment = 'Center'
         $sz = New-Text ''; $sz.FontSize = 14; $sz.FontWeight = [Windows.FontWeights]::SemiBold; $sz.VerticalAlignment = 'Center'

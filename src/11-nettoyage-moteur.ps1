@@ -80,24 +80,25 @@ $CleanItems = @(
             @(Get-CimInstance Win32_ShadowStorage -ErrorAction Stop | Where-Object { "$($_.Volume.DeviceID)" -eq $v }).Count -gt 0
         } catch { $true }
     }; Group='Composants Windows'; Label='Anciens points de restauration (le plus récent est conservé)'
-        Tip='Win32_ShadowCopy (ClientAccessible) du volume système créés avec un point de restauration (Get-ComputerRestorePoint), sauf le plus récent ; autres clichés jamais supprimés. Taille affichée : Win32_ShadowStorage.UsedSpace, espace occupé par tous les points.'
+        Tip='Points de restauration (Get-ComputerRestorePoint) sauf le plus récent, supprimés par la Restauration du système elle-même (SRRemoveRestorePoint, numéro du point) : seul le cliché de chaque point est retiré, autres clichés jamais touchés. Taille affichée : estimation de l''espace libérable (espace de tous les points, Win32_ShadowStorage.UsedSpace, réparti entre les points ; part du plus récent retirée) ; rien quand un seul point existe.'
         Targets={ }
-        Size={ Get-RestoreUsed }
+        Size={ Get-RestoreFreeable }
         Clean={
-            $vol = Get-SysVolumeId
-            # clichés des seuls points de restauration (date de création d'un point de restauration à 5 min près) : les autres
-            # clichés accessibles du volume (logiciel de sauvegarde, versions précédentes) ne sont jamais supprimés.
-            # Liste des points illisible : rien n'est supprimé
-            $pts = @(Get-ComputerRestorePoint -ErrorAction Stop | ForEach-Object { [Management.ManagementDateTimeConverter]::ToDateTime("$($_.CreationTime)") })
-            $sc = @(Select-RestoreShadow @(Get-CimInstance Win32_ShadowCopy -ErrorAction Stop | Where-Object { $_.VolumeName -eq $vol -and $_.ClientAccessible }) $pts | Sort-Object InstallDate)
-            if ($sc.Count -le 1) { Write-TaskLog ('{0} point de restauration : rien à supprimer.' -f $sc.Count) 'OK'; return }
-            $before = Get-RestoreUsed
-            $old = @($sc | Select-Object -First ($sc.Count - 1))
-            foreach ($x in $old) {
-                try { Remove-CimInstance -InputObject $x -ErrorAction Stop } catch { Write-TaskLog ('Cliché {0} : {1}' -f $x.ID, $_.Exception.Message) 'WARN' }
+            # points supprimés par l'API de la Restauration du système, avec leur numéro de séquence : Windows ne retire que
+            # le cliché de ce point (avant : clichés Win32_ShadowCopy retrouvés par leur date, à 5 min près d'un point ; le
+            # cliché d'un logiciel de sauvegarde créé à la même heure pouvait être supprimé). Liste des points illisible ou
+            # incohérente (le plus récent n'a pas le plus grand numéro) : rien n'est supprimé
+            $pts = @(Get-ComputerRestorePoint -ErrorAction Stop | ForEach-Object { [pscustomobject]@{ Seq = $_.SequenceNumber; Time = [Management.ManagementDateTimeConverter]::ToDateTime("$($_.CreationTime)") } })
+            if ($pts.Count -le 1) { Write-TaskLog ('{0} point de restauration : rien à supprimer.' -f $pts.Count) 'OK'; return }
+            $old = @(Select-OldRestorePoint $pts)
+            if (-not $old.Count) { Write-TaskLog 'Points de restauration : dates et numéros des points incohérents, aucun point supprimé par précaution.' 'WARN'; return }
+            $before = Get-RestoreUsed; $n = 0
+            foreach ($q in $old) {
+                $rc = [_OlivM.RestorePt]::Remove([uint32]$q)
+                if ($rc -eq 0) { $n++ } else { Write-TaskLog ('Point de restauration n° {0} non supprimé : {1}' -f $q, ([ComponentModel.Win32Exception]::new($rc)).Message) 'WARN' }
             }
             $after = Get-RestoreUsed
-            Write-TaskLog ('{0} {1}, le plus récent conservé. Libéré : {2}.' -f $old.Count, (Get-Plural $old.Count 'point supprimé' 'points supprimés'), (Format-Size ([math]::Max([double]0, $before - $after)) 'rien')) 'OK'
+            Write-TaskLog ('{0} {1}, le plus récent conservé. Libéré : {2}.' -f $n, (Get-Plural $n 'point supprimé' 'points supprimés'), (Format-Size ([math]::Max([double]0, $before - $after)) 'rien')) 'OK'
         } }
 
     [pscustomobject]@{ Id='WindowsOld'; Present={ Test-Path -LiteralPath "$env:SystemDrive\Windows.old" }; Group='Composants Windows'; Label='Ancienne version de Windows (Windows.old)'
@@ -185,14 +186,32 @@ if (-not $CleanSkipBrowsers) { $CleanItems = @($CleanItems) + @(Get-BrowserItem)
 # VSS, jusqu'à une dizaine de secondes), ligne masquée ensuite par Update-CleanSize
 # ordre fixe des catégories
 $CleanGroupOrder = 'Système', 'Cache des navigateurs', 'Composants Windows'
-# clichés dont la date de création est celle d'un point de restauration (5 min d'écart au plus)
-function Select-RestoreShadow($Shadows, $PointTimes) {
-    foreach ($s in @($Shadows)) {
-        if (-not $s -or -not $s.InstallDate) { continue }
-        foreach ($t in @($PointTimes)) { if ([math]::Abs(([DateTime]$s.InstallDate - [DateTime]$t).TotalMinutes) -le 5) { $s; break } }
-    }
+# numéros des points de restauration à supprimer : tous sauf le plus récent. En cas de doute, aucun : numéro ou date
+# manquant, numéro en double, ou point le plus récent qui n'a pas le plus grand numéro
+function Select-OldRestorePoint($Points) {
+    $p = @($Points | Where-Object { $_ })
+    if ($p.Count -le 1) { return }
+    foreach ($x in $p) { if ("$($x.Seq)" -notmatch '^\d{1,9}$' -or -not ($x.Time -as [DateTime])) { return } }
+    if (@($p | ForEach-Object { [uint32]$_.Seq } | Sort-Object -Unique).Count -ne $p.Count) { return }
+    $s = @($p | Sort-Object { [DateTime]$_.Time }, { [uint32]$_.Seq })
+    $last = [uint32]$s[-1].Seq
+    if (@($p | Where-Object { [uint32]$_.Seq -gt $last }).Count) { return }
+    foreach ($x in ($s | Select-Object -First ($s.Count - 1))) { [uint32]$x.Seq }
 }
 function Get-SysVolumeId { (Get-CimInstance Win32_Volume -Filter ("DriveLetter='{0}'" -f $env:SystemDrive) -ErrorAction Stop).DeviceID }
+# taille « à nettoyer » des anciens points : rien avec un seul point (le plus récent est conservé), sinon part estimée des
+# points supprimés dans l'espace occupé. Avant : tout l'espace des clichés, point conservé compris (3 Go affichés « à
+# nettoyer » pour un seul point, que le nettoyage ne libère pas)
+function Get-RestoreFreeableSize([double]$Used, [int]$Count) {
+    if ($Count -le 1 -or $Used -le 0) { return [double]0 }
+    [math]::Round($Used * ($Count - 1) / $Count)
+}
+function Get-RestoreFreeable {
+    $n = -1; try { $n = @(Get-ComputerRestorePoint -ErrorAction Stop).Count } catch { $n = -1 }
+    $used = Get-RestoreUsed
+    if ($n -lt 0) { return $used }
+    Get-RestoreFreeableSize $used $n
+}
 function Get-RestoreUsed {
     $vol = Get-SysVolumeId
     $st = @(Get-CimInstance Win32_ShadowStorage -ErrorAction SilentlyContinue | Where-Object { "$($_.Volume.DeviceID)" -eq $vol })

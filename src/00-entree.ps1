@@ -43,8 +43,22 @@ if (-not $isAdmin -or $need64 -or $isCore -or $notSta) {
     }
     return
 }
+# script lu dans la page de codes ANSI (lancement direct d'une copie .ps1 sans BOM) : relu en UTF-8 et exécuté seulement si
+# ses octets sont exactement ceux du texte en cours d'exécution (texte analysé au lancement, racine de l'arbre syntaxique).
+# Avant : relu dans son dossier (souvent Téléchargements, modifiable sans élévation) et exécuté sans aucun contrôle, alors
+# que ce processus est déjà administrateur. Octets lus une seule fois, puis décodés : aucun écart entre contrôle et exécution.
 if ('é'.Length -ne 1) {
-    if ($SelfPath) { $global:_OlivMScriptPath = $SelfPath; Invoke-Expression ([IO.File]::ReadAllText($SelfPath, [Text.Encoding]::UTF8)) }
+    if ($SelfPath) {
+        $b = [IO.File]::ReadAllBytes($SelfPath)
+        $a = { }.Ast; while ($a.Parent) { $a = $a.Parent }
+        if ([Text.Encoding]::Default.GetString($b) -cne $a.Extent.Text) {
+            # texte lu en ANSI ici : lettres accentuées écrites par leur code
+            $m = 'Oliv_Maintenance : le fichier a {0}t{0} modifi{0} depuis son lancement, ex{0}cution refus{0}e. Relancer l''application.' -f [char]0xE9
+            try { [void](New-Object -ComObject WScript.Shell).Popup($m, 0, 'Oliv_Maintenance', 16) } catch { $null = $_ }
+            return
+        }
+        $global:_OlivMScriptPath = $SelfPath; Invoke-Expression ([Text.Encoding]::UTF8.GetString($b).TrimStart([char]65279))
+    }
     return
 }
 
@@ -93,9 +107,11 @@ trap {
 # propriétaire : il pouvait modifier le script extrait par le lanceur Oliv_Maintenance.exe avant son exécution (ou, avant
 # la 0.104, déposer une DLL dans _etat\cache). Le code natif est désormais embarqué dans le script (01-natif.ps1).
 # Mise en conformité (une seule fois par poste, contrôle de quelques millisecondes ensuite) : propriétaire Administrateurs
-# partout (takeown /A), héritage coupé à la racine, Administrateurs et SYSTEM en contrôle total, Utilisateurs en lecture,
-# sous-dossiers remis en héritage seul (icacls /reset), ancien cache de DLL supprimé. Même règle dans le lanceur.
-$SidAdmins = 'S-1-5-32-544'; $SidSystem = 'S-1-5-18'; $SidUsers = 'S-1-5-32-545'
+# partout, héritage coupé à la racine, Administrateurs et SYSTEM en contrôle total, Utilisateurs en lecture, contenu remis
+# en héritage seul, ancien cache de DLL supprimé. Code natif commun avec le lanceur (native\Droits.cs, AppDir.Fix) : droits
+# posés par handle, dossier par dossier, avant d'en énumérer le contenu (avant : takeown /R et icacls /T, qui parcouraient
+# par nom une arborescence où l'utilisateur pouvait encore recréer des liens). Appel : 01-natif.ps1, une fois la DLL chargée.
+$SidAdmins = 'S-1-5-32-544'; $SidSystem = 'S-1-5-18'
 # Rules : { Sid ; Allow ; Rights (masque FileSystemRights) }. Sûr = héritage coupé, propriétaire Administrateurs ou SYSTEM,
 # aucun autre compte autorisé en écriture (données, ajout, attributs, suppression, droits, propriétaire, GENERIC_WRITE / ALL).
 function Test-AclSafe([bool]$Protected, [string]$Owner, [object[]]$Rules) {
@@ -138,26 +154,12 @@ function Protect-AppDir([string]$Path) {
     if (Test-PathLink $Path) { Remove-PathLink $Path }
     [void][IO.Directory]::CreateDirectory($Path)
     if ($(try { Get-DirAclState $Path } catch { $false })) { [void](Remove-DirLink $Path); return 'ok' }
-    # droits non conformes : liens supprimés à toute profondeur avant takeown / icacls (qui les suivraient)
-    [void](Remove-DirLink $Path -Deep)
-    $sys32 = [Environment]::GetFolderPath('System')
-    $null | & (Join-Path $sys32 'takeown.exe') /F $Path /A /R 2>&1 | Out-Null
-    $sec = [Security.AccessControl.DirectorySecurity]::new()
-    $sec.SetOwner([Security.Principal.SecurityIdentifier]::new($SidAdmins))
-    $sec.SetAccessRuleProtection($true, $false)
-    foreach ($p in @(@($SidAdmins, 'FullControl'), @($SidSystem, 'FullControl'), @($SidUsers, 'ReadAndExecute'))) {
-        $sec.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new($p[0]), [Security.AccessControl.FileSystemRights]$p[1], [Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit', [Security.AccessControl.PropagationFlags]'None', [Security.AccessControl.AccessControlType]'Allow'))
-    }
-    [IO.Directory]::SetAccessControl($Path, $sec)
-    if (@(Get-ChildItem -LiteralPath $Path -Force -ErrorAction SilentlyContinue).Count) {
-        $null | & (Join-Path $sys32 'icacls.exe') (Join-Path $Path '*') /reset /T /C /Q 2>&1 | Out-Null
-    }
+    # droits non conformes : racine puis contenu, par handle, de haut en bas (liens et fichiers à plusieurs noms retirés)
+    [void][_OlivM.AppDir]::Fix($Path)
     $cache = Join-Path $Path 'Maintenance\_etat\cache'
     if (Test-Path -LiteralPath $cache) { Remove-Item -LiteralPath $cache -Recurse -Force -ErrorAction SilentlyContinue }
     if ((Get-DirAclState $Path) -and -not (Test-PathLink $Path)) { 'fixed' } else { 'unsafe' }
 }
-$AppDirState = try { Protect-AppDir (Join-Path $env:ProgramData 'Oliv_Maintenance') } catch { "unsafe : $($_.Exception.Message)" }
-$AppDirSafe  = $AppDirState -in 'ok', 'fixed'
 
 # ---------- Modules PowerShell chargés seulement depuis des dossiers réservés aux administrateurs
 # Par défaut, Documents\WindowsPowerShell\Modules du compte passe en premier : un module déposé là par un programme sans

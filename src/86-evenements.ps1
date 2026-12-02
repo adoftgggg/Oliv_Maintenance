@@ -87,6 +87,8 @@ $Ui.RunBtn.Add_Click({
     if ($sel -contains 'WindowsOld')  { $risky += '- Suppression de Windows.old (retour à la version précédente impossible)' }
     if ($sel -contains 'Recycle')     { $risky += '- Vidage des corbeilles de tous les utilisateurs' }
     if ($sel -contains 'RestorePoints') { $risky += '- Suppression des anciens points de restauration (le plus récent est conservé)' }
+    # réglage désactivé qui efface des données de l'utilisateur (Recall : captures enregistrées)
+    foreach ($x in @(Get-TweakDataLossLine @($tw | ForEach-Object { @{ R = $_; V = $_.Staged } }))) { $risky += '- ' + $x }
     if ($risky.Count) { $lines += 'Attention, actions sans retour arrière :'; $lines += $risky; $lines += '' }
     $nb = $tw.Count + $st.Count + $sel.Count + $apx.Count
     $q = $(

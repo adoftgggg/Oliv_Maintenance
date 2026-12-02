@@ -86,12 +86,16 @@ $AbortClick = {
         Write-UiLog ('{0} interrompu (PID {1} et processus enfants).' -f $name, $child) 'WARN'
     } else {
         $rest = @($Sync.Selected).Count - [math]::Max(1, [int]$Sync.TaskIdx)
-        # dernière tâche en cours, non interruptible proprement : rien à annuler
+        # dernière tâche en cours, non interruptible proprement : rien à annuler, sauf la file d'attente (proposée)
         if ($rest -le 0) {
+            if ($RunQueue.Count) {
+                if (Confirm-Action ("La tâche en cours ne peut pas être interrompue proprement : elle se termine normalement.`n`nVider la file d'attente ? " + (Get-QueueNote))) { Clear-RunQueue 'à la demande' }
+                return
+            }
             Show-Info 'Aucune tâche en attente : la tâche en cours ne peut pas être interrompue proprement, elle se termine normalement.'
             return
         }
-        if (-not (Confirm-Action ($(if ($rest -eq 1) { 'Interrompre après la tâche en cours ? 1 tâche en attente ne sera pas lancée.' } else { "Interrompre après la tâche en cours ? $rest tâches en attente ne seront pas lancées." }) + "`n`nLa tâche en cours ne peut pas être interrompue proprement : elle se termine avant l'arrêt."))) {
+        if (-not (Confirm-Action ($(if ($rest -eq 1) { 'Interrompre après la tâche en cours ? 1 tâche en attente ne sera pas lancée.' } else { "Interrompre après la tâche en cours ? $rest tâches en attente ne seront pas lancées." }) + "`n`nLa tâche en cours ne peut pas être interrompue proprement : elle se termine avant l'arrêt." + $(if ($RunQueue.Count) { "`n" + (Get-QueueNote) } else { '' })))) {
             return
         }
         $Sync.Cancel = $true

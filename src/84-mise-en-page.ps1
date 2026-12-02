@@ -196,12 +196,12 @@ function Get-TabWidth {
 function Get-TabMode {
     $hw = $Ui.HeaderBar.ActualWidth
     if ($hw -le 0) {
-        $w = $Window.ActualWidth
+        $w = $Window.ActualWidth / $(if ($UiZoom -gt 0) { $UiZoom } else { 1 })
         return $(if ($w -ge 1200) { 'full' } elseif ($w -ge 1000) { 'compact' } elseif ($w -ge 820) { 'short' } else { 'icon' })
     }
     $tw = Get-TabWidth
     $stack = $Ui.ThemeBtn.Parent
-    $right = $Ui.HeaderBar.ColumnDefinitions[2].ActualWidth + $stack.ActualWidth + $stack.Margin.Left + $stack.Margin.Right
+    $right = $stack.ActualWidth + $stack.Margin.Left + $stack.Margin.Right
     if ($Ui.SearchIconBtn.Visibility -eq 'Visible') { $right -= $Ui.SearchIconBtn.ActualWidth }
     $order = 'full', 'compact', 'short', 'icon'
     $cur = [array]::IndexOf([string[]]$order, [string]$Resp.Mode)
@@ -211,8 +211,17 @@ function Get-TabMode {
     }
     'icon'
 }
+# nombre de colonnes selon la largeur utile : largeur de la fenêtre divisée par le zoom de l'interface (avant : largeur
+# brute, à 130 % les pages gardaient 2 ou 3 colonnes serrées et des textes coupés). Info3 : Accueil sur 3 colonnes ;
+# Cols : Maintenance, Système, Personnalisation, Outils sur 2 colonnes ; Secu : colonnes de Sécurité (1 à 3)
+function Get-ResponsiveLayout([double]$Width, [double]$Zoom) {
+    if ($Zoom -le 0) { $Zoom = 1 }
+    $w = $Width / $Zoom
+    @{ W = $w; Info3 = $w -ge 1150; Cols = $(if ($w -ge 1100) { 'two' } else { 'one' }); Secu = $(if ($w -ge 1450) { 3 } elseif ($w -ge 1100) { 2 } else { 1 }) }
+}
 function Update-Responsive {
-    $w = $Window.ActualWidth
+    $lay = Get-ResponsiveLayout $Window.ActualWidth $UiZoom
+    $w = $lay.W
     if (-not $w) { return }
     $mode = Get-TabMode
     if ($mode -ne $Resp.Mode) {
@@ -226,9 +235,9 @@ function Update-Responsive {
         $Ui.OpenLogDir.Content   = $(if ($Resp.Short) { 'Journaux' } else { 'Dossier des journaux' })
         Update-ApplyButton
     }
-    $ic = $w -ge 1150
+    $ic = $lay.Info3
     if ($ic -ne $Resp.InfoThree) { $Resp.InfoThree = $ic; Set-InfoLayout $ic }
-    $cols = if ($w -ge 1100) { 'two' } else { 'one' }
+    $cols = $lay.Cols
     if ($cols -ne $Resp.Cols) {
         $Resp.Cols = $cols
         $one = $cols -eq 'one'
@@ -239,7 +248,7 @@ function Update-Responsive {
     }
     # Sécurité : 3 colonnes sur grand écran (tout visible sans défiler), 2 puis 1 en dessous
     # 3 colonnes sur grand écran (Sécurité | Confidentialité | Publicités), 2 puis 1 en dessous
-    $sm = $(if ($w -ge 1450) { 3 } elseif ($w -ge 1100) { 2 } else { 1 })
+    $sm = $lay.Secu
     if ($sm -ne $Resp.SecuCols) { $Resp.SecuCols = $sm; Set-SecuLayout $sm }
 }
 function Set-InfoLayout([bool]$Three) {

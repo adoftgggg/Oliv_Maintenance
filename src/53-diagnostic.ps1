@@ -178,7 +178,7 @@ $BgJobDone['BitLocker'] = {
     } else {
         $m = $(if ($r) { $r.Msg } else { 'tâche interrompue' })
         Write-UiLog ('BitLocker ({0}) : échec - {1}' -f $vol, $m) 'ERROR'
-        [void](Show-Dialog ("BitLocker ($vol) : échec.`n`n$m") 'Error')
+        Invoke-OutOfTick { param($a) [void](Show-Dialog $a.T 'Error') } @{ T = "BitLocker ($vol) : échec.`n`n$m" }
     }
     Start-DiagCollector
 }
@@ -271,7 +271,7 @@ $BgJobDone['AvScan'] = {
         if ($r.Summary) { Write-UiLog "$nm : résumé de l'analyse - $($r.Summary)" 'APP' }
         if ($n) {
             Write-UiLog ('{0} : analyse {1} terminée ({2:hh\:mm\:ss}), menace(s) détectée(s).' -f $nm, $lbl, $dur) 'WARN'
-            [void](Show-Dialog ("Analyse $lbl ${nm} : menace(s) détectée(s).`n`nTraitement et détail : $where.") 'Warn' $null @($r.Threats))
+            Invoke-OutOfTick { param($a) [void](Show-Dialog $a.T 'Warn' $null $a.L) } @{ T = "Analyse $lbl ${nm} : menace(s) détectée(s).`n`nTraitement et détail : $where."; L = @($r.Threats) }
         } else {
             Write-UiLog ('{0} : analyse {1} terminée ({2:hh\:mm\:ss}), aucune menace détectée{3}.' -f $nm, $lbl, $dur, $(if ($r.Warn) { " - $($r.Warn)" } else { '' })) $(if ($r.Warn) { 'WARN' } else { 'OK' })
             Send-AppNotification "Analyse $lbl terminée" "${nm} : aucune menace détectée." 'Info' $dur
@@ -280,7 +280,7 @@ $BgJobDone['AvScan'] = {
     } else {
         $m = $(if ($r) { $r.Msg } else { 'tâche interrompue' })
         Write-UiLog "${nm} : analyse $lbl en échec - $m" 'ERROR'
-        [void](Show-Dialog "Analyse $lbl ${nm} : échec.`n`n$m" 'Error')
+        Invoke-OutOfTick { param($a) [void](Show-Dialog $a.T 'Error') } @{ T = "Analyse $lbl ${nm} : échec.`n`n$m" }
     }
     Start-DiagCollector
 }

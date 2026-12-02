@@ -1,24 +1,49 @@
 # ---------- Points de restauration : revenir à un point existant (Système, barre « Point de restauration »)
 # Liste des points (Get-ComputerRestorePoint, du plus récent au plus ancien, 15 au plus) dans un menu sous le bouton,
 # confirmation, puis SystemRestore.Restore (WMI root\default) et redémarrage : Windows restaure au démarrage.
-$Ui.RestoreBack.Add_Click({ Show-RestorePointMenu $Ui.RestoreBack })
-function Show-RestorePointMenu($Btn) {
-    $pts = @()
-    try { $pts = @(Get-ComputerRestorePoint -ErrorAction Stop | Sort-Object SequenceNumber -Descending | Select-Object -First 15) }
-    catch { Show-Info ('Points de restauration illisibles : {0}' -f $_.Exception.Message) 'Error'; return }
+$Ui.RestoreBack.Add_Click({ Start-RestorePointRead $Ui.RestoreBack })
+# liste lue en arrière-plan (Get-ComputerRestorePoint : service de restauration et VSS, une à plusieurs secondes) ; bouton
+# grisé « Lecture... » pendant la lecture (un 2e clic n'empile plus de lecture), menu ouvert à l'arrivée. Avant : lecture
+# sur le fil d'interface, fenêtre figée sans retour visuel.
+$RestPtScript = @'
+$r = @{ Items = @(); Error = $null }
+try {
+    $r.Items = @(Get-ComputerRestorePoint -ErrorAction Stop | Sort-Object SequenceNumber -Descending | Select-Object -First 15 | ForEach-Object {
+            @{ Seq = [uint32]$_.SequenceNumber; Date = [Management.ManagementDateTimeConverter]::ToDateTime($_.CreationTime); Desc = "$($_.Description)" } })
+} catch { $r.Error = $_.Exception.Message }
+$Sync.RestPts = $r
+'@
+function Start-RestorePointRead($Btn) {
+    if ($BgJobs.ContainsKey('RestPts')) { return }
+    $Sync.RestPts = $null
+    $Btn.IsEnabled = $false; $Btn.Tag = $Btn.Content; $Btn.Content = 'Lecture...'
+    $BgJobDone['RestPts'] = {
+        $b = $Ui.RestoreBack; $b.IsEnabled = $true; if ($b.Tag) { $b.Content = $b.Tag }
+        # menu et messages ouverts après le passage du minuteur
+        Invoke-OutOfTick { param($a) Show-RestorePointMenu $a.Btn $a.R } @{ Btn = $b; R = $Sync.RestPts }
+    }
+    Start-BgJob 'RestPts' $RestPtScript
+}
+function Show-RestorePointMenu($Btn, $R) {
+    if (-not $R) { Show-Info 'Points de restauration illisibles : lecture interrompue.' 'Error'; return }
+    if ($R.Error) { Show-Info ('Points de restauration illisibles : {0}' -f $R.Error) 'Error'; return }
+    $pts = @($R.Items | Where-Object { $_ })
     if (-not $pts.Count) { Show-Info 'Aucun point de restauration sur ce poste : bouton Créer pour en faire un.'; return }
     $cm = [Windows.Controls.ContextMenu]::new()
     foreach ($p in $pts) {
-        $d = [Management.ManagementDateTimeConverter]::ToDateTime($p.CreationTime)
         # libellé dans un TextBlock : en texte brut, WPF prenait le 1er « _ » de la description pour une touche d'accès et le masquait
-        $mi = [Windows.Controls.MenuItem]::new(); $ht = [Windows.Controls.TextBlock]::new(); $ht.Text = '{0:dd/MM/yyyy HH:mm}  ·  {1}' -f $d, $p.Description; $mi.Header = $ht
-        $mi.Tag = @{ Seq = [uint32]$p.SequenceNumber; Date = $d; Desc = "$($p.Description)" }
+        $mi = [Windows.Controls.MenuItem]::new(); $ht = [Windows.Controls.TextBlock]::new(); $ht.Text = '{0:dd/MM/yyyy HH:mm}  ·  {1}' -f $p.Date, $p.Desc; $mi.Header = $ht
+        $mi.Tag = @{ Seq = [uint32]$p.Seq; Date = $p.Date; Desc = "$($p.Desc)" }
         $mi.Add_Click({ param($s, $e) Restore-ToPoint $s.Tag }); [void]$cm.Items.Add($mi)
     }
     $cm.PlacementTarget = $Btn; $cm.Placement = 'Bottom'; $cm.IsOpen = $true
 }
 function Restore-ToPoint($P) {
     if ($Sync.Running) { Show-Info 'Une tâche est en cours : restaurer une fois terminée.'; return }
+    # retrait d'une langue d'Office (setup.exe, hors des tâches) : le redémarrage le couperait en pleine modification d'Office
+    if ($LangUI.OffBusy -or $BgJobs.ContainsKey('OffLang')) { Show-Info 'Retrait d''une langue d''Office en cours : restaurer une fois terminé.'; return }
+    # redémarrage dans 10 s : jamais pendant une installation constructeur (BIOS, firmware) ni devant la file d'attente
+    if (-not (Test-DirectRunAllowed)) { return }
     $msg = "Restaurer le système au point du {0:dd/MM/yyyy à HH:mm} ?`n`n« {1} »`n`nLes programmes, pilotes, mises à jour et réglages système modifiés depuis sont annulés. Les documents, photos et fichiers personnels ne sont pas touchés.`n`nLe poste redémarre dans 10 secondes pour lancer la restauration : enregistrer le travail en cours avant de confirmer." -f $P.Date, $P.Desc
     if ((Show-Dialog $msg 'Warn' @(@{ T = 'Annuler'; V = $false; D = $true; C = $true }, @{ T = 'Restaurer et redémarrer'; V = $true; S = 'WarnBtn' })) -ne $true) { return }
     try {
@@ -274,9 +299,14 @@ function Remove-UserLanguage([string]$Tag, $Tip) {
         if ($Tip) { [void]$l.InputMethodTips.Remove($Tip); if (-not $l.InputMethodTips.Count) { [void]$list.Remove($l) } }
         else { [void]$list.Remove($l) }
         Set-WinUserLanguageList -LanguageList $list -Force -ErrorAction Stop
-        Write-UiLog "Langues et claviers : $what retiré(e)." 'OK'
-        Add-SessionEvent 'Réglages' 'Langues et claviers' "$what retiré(e)" 'ok'
-    } catch { Write-UiLog "Langues et claviers : $($_.Exception.Message)" 'ERROR' }
+        $done = $(if ($Tip) { 'retiré' } else { 'retirée' })
+        Write-UiLog "Langues et claviers : $what $done." 'OK'
+        Add-SessionEvent 'Réglages' 'Langues et claviers' "$what $done" 'ok'
+    } catch {
+        # échec visible aussi dans la page (avant : Journal seulement, carte redessinée à l'identique)
+        Write-UiLog "Langues et claviers : $($_.Exception.Message)" 'ERROR'
+        Show-Info "Retrait impossible : $($_.Exception.Message)" 'Error'
+    }
     Update-LangCard
 }
 

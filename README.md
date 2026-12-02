@@ -24,7 +24,9 @@ build.ps1            assemblage + contrôles + tests -> dist\Oliv_Maintenance.cm
 VERSION              version courante (x.y.z)
 src\NN-nom.ps1       sources, concaténées dans l'ordre du préfixe NN
 launcher\Lanceur.cs  lanceur exe (C# 5) : script embarqué compressé, manifeste requireAdministrator
-native\*.cs          code natif (C# 5) : compilé en une DLL embarquée dans le script, chargée en mémoire
+native\*.cs          code natif (C# 5) : compilé en une DLL embarquée dans le script, chargée en mémoire ;
+                     native\Droits.cs (droits du dossier de l'application) est aussi compilé avec le lanceur,
+                     native\Fichiers.cs : suppressions et copies par handle dans les dossiers modifiables
 tests\Run-Tests.ps1  tests unitaires (sans dépendance, Pester non requis)
 tools\               certificat interne de signature de code (création, installation sur les postes)
 dist\                livrable généré (non versionné)
@@ -44,15 +46,23 @@ livrable. Toute erreur bloque l'écriture du livrable (rien n'est produit à moi
 
 Contrôles faits à chaque construction :
 
+- version et date de compilation bien inscrites dans le script (motif `$AppVersion = '…'` introuvable : refus) ;
 - syntaxe PowerShell du script principal **et** de chaque script embarqué (here-strings `@'…'@` exécutés dans les runspaces) ;
+- fonction définie deux fois dans un même script (la seconde remplacerait la première sans erreur) : refusée ;
 - XAML bien formé ;
 - caractères interdits : tout caractère BMP au-delà de U+07FF (3 octets en UTF-8) et U+2010–U+201F
   (Invoke-Expression relit le fichier ; ces caractères s'écrivent en `[char]0x…` dans le code) ;
 - sources en UTF-8 **sans BOM** ; livrable en UTF-8 sans BOM, fins de ligne CRLF ;
-- `[math]::Min` / `[math]::Max` avec un entier littéral et une valeur décimale : refusés (PowerShell choisit alors la
-  surcharge Int32 : `[math]::Max(0, 3.7)` vaut 4, `[math]::Min(1, 0.3)` vaut 0, au-delà de 2 Go la conversion échoue).
-  Écrire `[math]::Max([double]0, $x)`.
-- analyse statique **PSScriptAnalyzer** (règles et exclusions justifiées dans `tools\PSScriptAnalyzerSettings.psd1`),
+- `[math]::Min` / `[math]::Max` avec un entier littéral en premier argument et une valeur décimale : refusés (PowerShell
+  choisit alors la surcharge Int32 : `[math]::Max(0, 3.7)` vaut 4, `[math]::Min(1, 0.3)` vaut 0, au-delà de 2 Go la
+  conversion échoue). Écrire `[math]::Max([double]0, $x)`. Un littéral en second argument est sans risque
+  (`[math]::Max(0.3, 0)` vaut 0,3).
+- mentions interdites dans l'édition personnelle : script assemblé, lanceur et **tous** les fichiers texte du projet
+  (quelle que soit leur extension, fichiers cachés compris ; seuls `dist`, `.git` et les consignes locales sont exclus) ;
+- `lancer.ps1` : syntaxe, absence de BOM, caractères interdits et analyse statique, comme les sources ; `tools\*.ps1` :
+  syntaxe et analyse statique (ils gardent leur BOM : lancés par `-File` sous Windows PowerShell 5.1) ;
+- analyse statique **PSScriptAnalyzer** (règles et exclusions justifiées dans `tools\PSScriptAnalyzerSettings.psd1`) des
+  sources, des scripts embarqués, de `lancer.ps1` et de `tools\*.ps1`,
   bloquante si le module est installé : verbes approuvés, noms au singulier, casse des commandes, pas d'alias, chaînes
   constantes entre apostrophes, comparaisons à `$null` du bon côté… Activation (PowerShell, utilisateur standard,
   accès à PowerShell Gallery) : `Install-Module PSScriptAnalyzer -Scope CurrentUser`, puis vérifier avec
@@ -100,7 +110,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\Run-Tests.ps1
 ```
 
 Les fonctions testées sont extraites de `src\` par leur nom (y compris dans les scripts embarqués) et chargées
-seules : aucune fenêtre, aucune modification du poste. Code de sortie 0 = tout passe.
+seules : aucune fenêtre, aucune modification du poste. Code de sortie 0 = tout passe. Les tests du code natif demandent
+la DLL compilée par `build.ps1` (`dist\obj\olivm_natif.dll`) : lancés seuls avant tout build, ils sont signalés en jaune
+(« groupe(s) de tests ignoré(s) ») au lieu d'être sautés en silence.
 Toute fonction de calcul ajoutée (comparaison, format, analyse de texte) doit avoir ses cas dans ce fichier.
 
 ## Organisation des sources
@@ -110,7 +122,7 @@ Le script est exécuté d'un bloc, dans l'ordre des fichiers. Une fonction peut 
 
 | Fichiers | Rôle |
 |---|---|
-| `00`–`04` | entrée polyglotte, élévation, code natif C# mis en cache, journaux, contexte utilisateur, registre / GPO |
+| `00`–`05` | entrée polyglotte, élévation, droits du dossier de l'application, code natif chargé en mémoire, journaux, contexte utilisateur, registre / GPO |
 | `10`–`11` | catalogue des réglages et des tâches, moteur de nettoyage |
 | `20` | script des tâches longues (runspace « worker ») |
 | `30`–`32` | XAML principal, chargement de la fenêtre, briques d'interface (cartes, lignes, boutons, jauges) |

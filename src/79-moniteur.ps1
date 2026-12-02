@@ -54,9 +54,9 @@ $MonXaml = @'
       <Border DockPanel.Dock="Left" Height="30" Padding="2,0" Margin="0,0,12,0" CornerRadius="6" Background="{DynamicResource BgBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" VerticalAlignment="Center"
               ToolTip="Taille du texte de la liste (80 à 150 %) : Ctrl + molette ou Ctrl + / Ctrl -, clic sur le pourcentage ou Ctrl + 0 pour revenir à 100 %">
         <StackPanel Orientation="Horizontal">
-          <Button x:Name="ZoomOut" Style="{DynamicResource IconBtn}" Width="28" Height="26" FontSize="12" Content="&#xE71F;"/>
+          <Button x:Name="ZoomOut" Style="{DynamicResource IconBtn}" Width="28" Height="26" FontSize="12" Content="&#xE71F;" ToolTip="Réduire le texte"/>
           <TextBlock x:Name="ZoomTxt" Foreground="{DynamicResource MutedBrush}" FontSize="12" Width="44" TextAlignment="Center" VerticalAlignment="Center" Cursor="Hand" Text="100 %"/>
-          <Button x:Name="ZoomIn" Style="{DynamicResource IconBtn}" Width="28" Height="26" FontSize="12" Content="&#xE8A3;"/>
+          <Button x:Name="ZoomIn" Style="{DynamicResource IconBtn}" Width="28" Height="26" FontSize="12" Content="&#xE8A3;" ToolTip="Agrandir le texte"/>
         </StackPanel>
       </Border>
     </DockPanel>
@@ -118,9 +118,12 @@ function Show-ResourceMonitor([string]$Tab = 'Cpu') {
     if ($AppIcon) { $w.Icon = $AppIcon }
     foreach ($n in 'FindBox', 'Find', 'FindHint', 'EndTask', 'Head', 'Scroll', 'List', 'Hint', 'Count', 'RateBtn') { $MonUI[$n] = $w.FindName($n) }
     $MonUI.Win = $w; $MonUI.Groups = @{}; $MonUI.Kids = @{}; $MonUI.Sel = $null; $MonUI.NetPrev = $null; $MonUI.Order = ''; $MonUI.Data = $null
+    # filtre appliqué 200 ms après la dernière frappe (avant : liste entière refaite à chaque touche)
+    $MonUI.FindTimer = [Windows.Threading.DispatcherTimer]::new(); $MonUI.FindTimer.Interval = [TimeSpan]::FromMilliseconds(200)
+    $MonUI.FindTimer.Add_Tick({ $MonUI.FindTimer.Stop(); Update-MonList })
     $MonUI.Find.Add_TextChanged({
             $MonUI.FindHint.Visibility = $(if ($MonUI.Find.Text) { 'Hidden' } else { 'Visible' })
-            Update-MonList
+            $MonUI.FindTimer.Stop(); $MonUI.FindTimer.Start()
         })
     $MonUI.FindBox.Add_MouseLeftButtonDown({ [void]$MonUI.Find.Focus() })
     $MonUI.EndTask.Add_Click({ if ($MonUI.Sel) { Stop-MonTarget $MonUI.Sel $false } })
@@ -129,7 +132,7 @@ function Show-ResourceMonitor([string]$Tab = 'Cpu') {
     $tm.Add_Tick({ if ($MonUI.Win -and $MonUI.Win.WindowState -ne 'Minimized') { Invoke-TickStep 'moniteur de ressources' { Update-MonData } } })
     $MonUI.Timer = $tm
     $w.Add_Closed({
-            $MonUI.Timer.Stop(); $MonUI.Win = $null; $MonUI.Groups = @{}; $MonUI.Kids = @{}; $MonUI.Data = $null; $MonUI.Sel = $null
+            $MonUI.Timer.Stop(); $MonUI.FindTimer.Stop(); $MonUI.Win = $null; $MonUI.Groups = @{}; $MonUI.Kids = @{}; $MonUI.Data = $null; $MonUI.Sel = $null
             try { [_OlivM.ProcMon]::Reset(); [_OlivM.DiskMon]::Close() } catch { Write-Ignored 'Moniteur de ressources (arrêt)' $_ }
         })
     try { [_OlivM.ProcMon]::Reset() } catch { Write-Ignored 'Moniteur de ressources' $_ }
@@ -218,6 +221,46 @@ function Update-MonHead {
         $hc.Border.Background = $(if ($txt) { Get-HeatBrush ($v / 100) } else { [Windows.Media.Brushes]::Transparent })
     }
 }
+# regroupement : même exécutable dans la même section ; section Applications pour tout le groupe si l'un de ses
+# processus a une fenêtre ; nom et icône du groupe = ceux de son plus ancien processus. Boucles simples (avant : un
+# Where-Object et un Sort-Object par groupe à chaque relevé, plusieurs centaines d'appels de pipeline par seconde)
+function Group-MonProc($Procs) {
+    $byName = @{}
+    foreach ($p in $Procs) { $k = "$($p.Name)"; $l = $byName[$k]; if (-not $l) { $l = [Collections.Generic.List[object]]::new(); $byName[$k] = $l }; $l.Add($p) }
+    $groups = @{}
+    foreach ($k in $byName.Keys) {
+        $list = $byName[$k]
+        $hasApp = $false; foreach ($p in $list) { if ($p.Kind -eq 0) { $hasApp = $true; break } }
+        foreach ($p in $list) {
+            $kind = $(if ($p.Kind -eq 2) { 2 } elseif ($hasApp) { 0 } else { 1 })
+            $gk = '{0}|{1}' -f $kind, $k
+            $g = $groups[$gk]; if (-not $g) { $g = @{ Key = $gk; Kind = $kind; Name = $k; Procs = [Collections.Generic.List[object]]::new() }; $groups[$gk] = $g }
+            $g.Procs.Add($p)
+        }
+    }
+    foreach ($g in $groups.Values) {
+        $first = $null; $cpu = [double]0; $mem = [double]0; $disk = [double]0; $net = [double]0
+        foreach ($p in $g.Procs) {
+            if ($null -eq $first -or [long]$p.Created -lt [long]$first.Created) { $first = $p }
+            $cpu += $p.Cpu; $mem += $p.Private; $disk += $p.Disk; $net += $p.Net
+        }
+        $g.Desc = $(if ($first.Desc) { $first.Desc } else { $first.Name }); $g.Path = $first.Path
+        $g.Cpu = $cpu; $g.Mem = $mem; $g.Disk = $disk; $g.Net = $net
+    }
+    $groups
+}
+# ordre d'une liste (groupes ou processus) : indices calculés par _OlivM.ProcMon.Order (tri natif) ; $Num : clé numérique
+# (ou $null), $Name : nom (ou $null)
+function Get-MonSorted($Items, [string]$Num, [string]$Name, [bool]$Desc) {
+    if ($null -eq $Items) { return , @() }
+    $n = $Items.Count; if ($n -lt 2) { return , @($Items) }
+    $nv = $null; $sv = $null
+    if ($Num) { $nv = [double[]]::new($n); for ($i = 0; $i -lt $n; $i++) { $nv[$i] = [double]$Items[$i].$Num } }
+    if ($Name) { $sv = [string[]]::new($n); for ($i = 0; $i -lt $n; $i++) { $sv[$i] = "$($Items[$i].$Name)" } }
+    $out = [object[]]::new($n); $k = 0
+    foreach ($i in [_OlivM.ProcMon]::Order($nv, $sv, $Desc)) { $out[$k++] = $Items[$i] }
+    , $out
+}
 # relevé : processus (classement, processeur, mémoire, E/S disque, débit TCP) et totaux du poste
 function Update-MonData {
     if (-not $MonUI.Win) { return }
@@ -234,28 +277,7 @@ function Update-MonData {
     $pv = $MonUI.NetPrev; $MonUI.NetPrev = @($now, $bytes)
     $tot.Net = $(if ($pv -and $speed -gt 0) { $dt = ($now - $pv[0]).TotalSeconds; $(if ($dt -gt 0.2) { [math]::Min([double]100, 100 * 8 * [math]::Max([double]0, $bytes - $pv[1]) / $dt / $speed) } else { -1 }) } else { -1 })
     $MonUI.Totals = $tot
-    # regroupement : même exécutable dans la même section ; section Applications pour tout le groupe si l'un de ses
-    # processus a une fenêtre
-    $byName = @{}
-    foreach ($p in $procs) { $k = "$($p.Name)"; if (-not $byName[$k]) { $byName[$k] = [Collections.Generic.List[object]]::new() }; $byName[$k].Add($p) }
-    $groups = @{}
-    foreach ($k in $byName.Keys) {
-        $list = $byName[$k]
-        $hasApp = @($list | Where-Object { $_.Kind -eq 0 }).Count -gt 0
-        foreach ($p in $list) {
-            $kind = $(if ($p.Kind -eq 2) { 2 } elseif ($hasApp) { 0 } else { 1 })
-            $gk = '{0}|{1}' -f $kind, $k
-            $g = $groups[$gk]; if (-not $g) { $g = @{ Key = $gk; Kind = $kind; Name = $k; Procs = [Collections.Generic.List[object]]::new() }; $groups[$gk] = $g }
-            $g.Procs.Add($p)
-        }
-    }
-    foreach ($g in $groups.Values) {
-        $first = @($g.Procs | Sort-Object Created)[0]
-        $g.Desc = $(if ($first.Desc) { $first.Desc } else { $first.Name }); $g.Path = $first.Path
-        $g.Cpu = [double]0; $g.Mem = [double]0; $g.Disk = [double]0; $g.Net = [double]0
-        foreach ($p in $g.Procs) { $g.Cpu += $p.Cpu; $g.Mem += $p.Private; $g.Disk += $p.Disk; $g.Net += $p.Net }
-    }
-    $MonUI.Data = @{ Groups = $groups; Count = @($procs).Count; Time = [DateTime]::Now }
+    $MonUI.Data = @{ Groups = (Group-MonProc $procs); Count = @($procs).Count; Time = [DateTime]::Now }
     Update-MonHead; Update-MonList
     Set-MonText $MonUI.Count "$($MonUI.Data.Count)"
 }
@@ -293,9 +315,18 @@ function Switch-MonGroup($R) {
     $MonUI.Open[$R.G.Key] = -not [bool]$MonUI.Open[$R.G.Key]
     Update-MonList
 }
+# filtre : groupe retenu si son nom, sa description, le PID ou le chemin d'un de ses processus correspond
+function Test-MonMatch($G, [string]$Q) {
+    if ((Test-TextHas "$($G.Desc)" $Q) -or (Test-TextHas "$($G.Name)" $Q)) { return $true }
+    foreach ($p in $G.Procs) { if ("$($p.Pid)" -eq $Q -or (Test-TextHas "$($p.Path)" $Q)) { return $true } }
+    $false
+}
 function Set-MonValue($R, $V) {
     foreach ($c in $MonCols) {
         $cell = $R.Cells[$c.K]; $val = [double]$V[$c.K]
+        # valeur inchangée depuis le relevé précédent (processus au repos : 0 %, 0 Mo/s) : rien à recalculer
+        if ($cell.Lv -ge 0 -and $cell.V -eq $val) { continue }
+        $cell.V = $val
         $txt = Format-MonValue $c.K $val; if ($cell.Text.Text -ne $txt) { $cell.Text.Text = $txt }
         $lv = [int][math]::Round([math]::Max([double]0, [math]::Min([double]1, (Get-MonFrac $c.K $val))) * 20)
         if ($lv -ne $cell.Lv) { $cell.Lv = $lv; $cell.Border.Background = Get-HeatBrush ($lv / 20) }
@@ -310,12 +341,19 @@ function Set-MonIcon($R, [string]$Path) {
 function Update-MonList {
     if (-not $MonUI.Win -or -not $MonUI.Data) { return }
     $q = "$($MonUI.Find.Text)".Trim()
-    $sortKey = $(switch ($MonUI.Sort) { 'Name' { { "$($_.Desc)" } } 'Cpu' { { [double]$_.Cpu } } 'Mem' { { [double]$_.Mem } } 'Disk' { { [double]$_.Disk } } default { { [double]$_.Net } } })
+    # clé de tri des groupes (valeur, puis nom) et des processus d'un groupe déplié (valeur, ou PID pour le tri par nom)
+    $gNum = $(if ($MonUI.Sort -eq 'Name') { $null } else { $MonUI.Sort })
+    $pNum = $(switch ($MonUI.Sort) { 'Cpu' { 'Cpu' } 'Mem' { 'Private' } 'Disk' { 'Disk' } 'Net' { 'Net' } default { 'Pid' } })
     $order = [Collections.Generic.List[object]]::new(); $sig = [Text.StringBuilder]::new()
     $liveG = @{}; $liveK = @{}
+    # groupes répartis par section (et filtrés) en une seule boucle
+    $bySec = @{ 0 = [Collections.Generic.List[object]]::new(); 1 = [Collections.Generic.List[object]]::new(); 2 = [Collections.Generic.List[object]]::new() }
+    foreach ($g in $MonUI.Data.Groups.Values) {
+        if ($q -and -not (Test-MonMatch $g $q)) { continue }
+        $bySec[[int]$g.Kind].Add($g)
+    }
     foreach ($sec in $MonSections) {
-        $gs = @($MonUI.Data.Groups.Values | Where-Object { $_.Kind -eq $sec.K })
-        if ($q) { $gs = @($gs | Where-Object { (Test-TextHas "$($_.Desc)" $q) -or (Test-TextHas "$($_.Name)" $q) -or @($_.Procs | Where-Object { "$($_.Pid)" -eq $q -or (Test-TextHas "$($_.Path)" $q) }).Count }) }
+        $gs = $bySec[[int]$sec.K]
         if (-not $gs.Count) { continue }
         $hk = "sec|$($sec.K)"
         $h = $MonUI.Groups[$hk]
@@ -326,7 +364,7 @@ function Update-MonList {
         $nProc = 0; foreach ($g in $gs) { $nProc += $g.Procs.Count }
         Set-MonText $h.Border ('{0} ({1})' -f $sec.T, $nProc)
         $liveG[$hk] = 1; $order.Add($h.Border); [void]$sig.Append($hk).Append(',')
-        $gs = @($gs | Sort-Object -Property @{ Expression = $sortKey; Descending = [bool]$MonUI.Desc }, @{ Expression = { "$($_.Desc)" } })
+        $gs = Get-MonSorted $gs $gNum 'Desc' ([bool]$MonUI.Desc)
         foreach ($g in $gs) {
             $r = $MonUI.Groups[$g.Key]; if (-not $r) { $r = New-MonRow $false; $MonUI.Groups[$g.Key] = $r }
             $r.G = $g; $liveG[$g.Key] = 1
@@ -337,7 +375,7 @@ function Update-MonList {
             Set-MonValue $r $g
             $order.Add($r.Border); [void]$sig.Append($g.Key).Append(',')
             if ($open) {
-                foreach ($p in @($g.Procs | Sort-Object -Property @{ Expression = $(switch ($MonUI.Sort) { 'Cpu' { { [double]$_.Cpu } } 'Mem' { { [double]$_.Private } } 'Disk' { { [double]$_.Disk } } 'Net' { { [double]$_.Net } } default { { [int]$_.Pid } } }); Descending = ($MonUI.Sort -ne 'Name' -and [bool]$MonUI.Desc) })) {
+                foreach ($p in (Get-MonSorted $g.Procs $pNum $null ($MonUI.Sort -ne 'Name' -and [bool]$MonUI.Desc))) {
                     $kk = '{0}|{1}' -f $p.Pid, $p.Created
                     $c = $MonUI.Kids[$kk]; if (-not $c) { $c = New-MonRow $true; $MonUI.Kids[$kk] = $c }
                     $c.P = $p; $c.G = $g; $liveK[$kk] = 1

@@ -95,11 +95,13 @@ function Watch-Oem {
         Send-AppNotification 'Mises à jour constructeur installées' ('{0} {1}{2}' -f $nOk, (Get-Plural $nOk 'installée' 'installées'), $(if ($nKo) { ", $nKo en échec" } else { '' })) $(if ($nKo) { 'Error' } else { 'Info' }) ([DateTime]::Now - $Sync.OemStart)
         Start-OemScan
         if ($Sync.OemReboot) {
-            Request-Reboot $(if ([int]$Sync.OemOkCount -lt 2) { 'Mise à jour constructeur installée : un redémarrage du poste est nécessaire pour la finaliser.' } else { 'Mises à jour constructeur installées : un redémarrage du poste est nécessaire pour les finaliser.' })
+            # question posée hors du passage du minuteur (Invoke-OutOfTick)
+            Invoke-OutOfTick { param($a) Request-Reboot $a.T } @{ T = $(if ([int]$Sync.OemOkCount -lt 2) { 'Mise à jour constructeur installée : un redémarrage du poste est nécessaire pour la finaliser.' } else { 'Mises à jour constructeur installées : un redémarrage du poste est nécessaire pour les finaliser.' }) }
         }
     }
-    # file d'attente : installation constructeur terminée ou recherche finie, action suivante lancée
-    if ($RunQueue.Count -and -not (Test-RunBusy)) { Start-NextQueued }
+    # file d'attente : installation constructeur terminée, recherche finie ou redémarrage programmé annulé, action suivante
+    # lancée ; file finie : recherche et redémarrage reportés (Complete-RunChain)
+    if (Test-QueueStep) { Start-NextQueued }
 }
 
 # fenêtre réduite ou dans la zone de notification, sans tâche en cours : 1 passage du minuteur sur 4

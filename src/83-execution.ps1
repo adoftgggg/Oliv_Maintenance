@@ -16,8 +16,15 @@ function Set-Busy([bool]$Busy) {
     Update-ApplyButton
 }
 
-function Start-Worker([string[]]$Ids) {
+# -Queued : lancement par la file d'attente (Start-RunItem). Lancement direct (boutons de dépannage, réparation, rapports,
+# désinstallation, installation d'applications) refusé avec un message pendant une installation constructeur ou si des
+# actions attendent dans la file (avant : lancé en même temps que les pilotes constructeur, ou devant la file)
+function Start-Worker([string[]]$Ids, [switch]$Queued) {
     if ($Sync.Running) { return $false }
+    if (-not $Queued) {
+        if (-not (Test-DirectRunAllowed)) { $Sync.RepairRun = $null; return $false }
+        $RunCur.Sig = $null
+    }
     $Sync.Selected = $Ids
     # « Redémarrer à la fin si nécessaire » proposé seulement si une des tâches peut réellement demander un redémarrage :
     # réinitialisation réseau, ou mise à jour Windows dont Windows Update annonce un redémarrage (RebootBehavior 1 ou 2)
@@ -87,9 +94,11 @@ function Complete-Run {
     try { $Sync.PS.Runspace.Dispose(); $Sync.PS.Dispose() } catch {}
     Set-Busy $false
     Set-RunInfoLog "$($Sync.Status) - journal : " $Sync.LogFile $Ui.StatusText
-    # suite prévue dans la file d'attente : pas de « Terminé » tant que tout n'est pas fini, journal gardé pour le bilan final
-    if ($RunQueue.Count -and -not $Sync.Aborted) {
-        $Script:ChainLogs += @(@{ Label = "$($Sync.Labels[@($Sync.Selected)[0]])"; Path = $Sync.LogFile })
+    # suite prévue dans la file d'attente : pas de « Terminé » tant que tout n'est pas fini, journal gardé pour la fin de
+    # chaîne (Watch-Oem, Complete-RunChain : vidé quand la file est finie). Arrêt demandé : file vidée plus bas.
+    if ($RunQueue.Count -and -not $Sync.Cancel) {
+        $lbl = "$($Sync.Labels[@($Sync.Selected)[0]])"
+        $Script:ChainLogs += @(@{ Label = $(if ($lbl) { $lbl } else { 'Tâche' }); Path = $Sync.LogFile })
         $Ui.StatusText.Text = '{0} : fait  ·  suite : {1}...' -f $(if (@($Sync.Selected) -contains 'WuInstall') { 'Mises à jour Windows' } else { 'Tâche' }), $RunQueue[0].Label
         $Ui.ProgressBar.IsIndeterminate = $true
     }
@@ -101,7 +110,12 @@ function Complete-Run {
     $names = @($Sync.Selected | ForEach-Object { $Sync.Labels[$_] }) -join ', '
     Send-AppNotification $title ('{0}  ·  durée {1:hh\:mm\:ss}' -f $names, $dur) $kind $dur
     # applications préinstallées retirées : liste relue, et inventaire de Mes applications actualisé (lignes disparues)
-    if ($Sync.Selected -contains 'AppxRemove') { Update-AppxList; try { Start-SoftSearch -ListOnly } catch { Write-Ignored 'Actualisation de Mes applications' $_ } }
+    # lecture déjà en cours (commencée avant la suppression) : nouvelle lecture à sa fin (BgJobDone Soft)
+    if ($Sync.Selected -contains 'AppxRemove') {
+        Update-AppxList
+        if ($Sync.WgRunning -or $BgJobs.ContainsKey('Soft')) { $SoftUI.RelistAfter = $true }
+        else { try { Start-SoftSearch -ListOnly } catch { Write-Ignored 'Actualisation de Mes applications' $_ } }
+    }
     if ($Sync.Selected -contains 'AppInstall') { try { Complete-AppsInstall } catch { Write-Ignored 'Onglet Applications' $_ } }
     if ($Sync.Selected -contains 'SoftUpgrade') {
         try { Update-SoftRunRow } catch { Write-Ignored 'Fenêtre Logiciels' $_ }
@@ -117,7 +131,7 @@ function Complete-Run {
             foreach ($g in $gone) { [void]$Sync.SoftRun.Items.Remove($g); if (-not $Sync.SoftGone) { $Sync.SoftGone = @{} }; $Sync.SoftGone[$g] = [DateTime]::Now }
             Save-SoftInventory 'Inventaire des logiciels'
             $SoftUI.CacheStamp = $null
-            Write-UiLog ('Retiré(s) de la liste : {0} logiciel(s) désinstallé(s).' -f $gone.Count) 'APP'
+            Write-UiLog ('{0} : {1} {2}.' -f (Get-Plural $gone.Count 'Retiré de la liste' 'Retirés de la liste'), $gone.Count, (Get-Plural $gone.Count 'logiciel désinstallé' 'logiciels désinstallés')) 'APP'
         }
         # logiciels mis à jour : version installée reportée dans l'inventaire et mise à jour retirée (bouton « Installer
         # tout » grisé s'il ne reste rien, sans attendre une nouvelle recherche)
@@ -154,7 +168,11 @@ function Complete-Run {
     if ($Sync.Selected -contains 'WuReset' -and -not $Sync.Aborted) { Start-DiagCollector }
     if ($Sync.Selected -contains 'WuInstall') {
         $Sync.WuSel = $null
-        $Sync.WuOnline = $false; $Sync.WuPending = $null; $Sync.WuShown = $null; Show-WuPending; [void](Start-WuSearch); Start-DiagCollector
+        # installation constructeur en file : nouvelle lecture Windows Update à la fin de la chaîne (Complete-RunChain), pas
+        # pendant l'installation des pilotes constructeur qui passe aussi par Windows Update
+        $Sync.WuSearchDeferred = -not $Sync.Cancel -and [bool]@($RunQueue | Where-Object { $_.Kind -eq 'Oem' }).Count
+        $Sync.WuOnline = $false; $Sync.WuPending = $null; $Sync.WuShown = $null; Show-WuPending
+        if (-not $Sync.WuSearchDeferred) { [void](Start-WuSearch); Start-DiagCollector }
         if ($Sync.WuReboot -and -not $Sync.Cancel) {
             Update-PendingBar
             Request-Reboot $(if ([int]$Sync.WuOkCount -lt 2) { 'Mise à jour installée : un redémarrage du poste est nécessaire pour la finaliser.' } else { 'Mises à jour installées : un redémarrage du poste est nécessaire pour les finaliser.' })
@@ -173,8 +191,9 @@ function Complete-Run {
         }
         Update-RepairButton
     }
-    # file d'attente : action suivante lancée une fois cette fin traitée (vidée si la tâche a été interrompue)
-    if ($Sync.Aborted) { Clear-RunQueue 'tâche interrompue' }
+    # file d'attente : action suivante lancée une fois cette fin traitée ; vidée si la tâche a été interrompue ou si l'arrêt
+    # a été demandé (« Interrompre après la tâche en cours » : avant, la file continuait, installation constructeur comprise)
+    if ($Sync.Cancel -or $Sync.Aborted) { Clear-RunQueue $(if ($Sync.Aborted) { 'tâche interrompue' } else { 'arrêt demandé' }) }
     [void]$Window.Dispatcher.BeginInvoke([Action]{ try { Start-NextQueued } catch { Write-UiLog "File d'attente : $($_.Exception.Message)" 'ERROR' } }, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
 }
 

@@ -92,6 +92,28 @@ function Set-ChildWindow($W, [string]$Name) {
         } else { $W.WindowStartupLocation = 'CenterScreen' }
     } catch { $W.WindowStartupLocation = 'CenterScreen' }
 }
+# Zoom général appliqué à une boîte de dialogue (Show-Dialog, Clé USB) : contenu agrandi comme la fenêtre principale,
+# largeur fixe et hauteur maximale multipliées d'autant (bornées à l'écran). Avant : boîtes toujours à 100 %.
+function Set-DialogZoom($Dlg) {
+    if (-not $Dlg -or -not $Dlg.Content) { return }
+    $z = $UiZoom; $b = $Dlg.Resources['_olivmBase']; $wa = [Windows.SystemParameters]::WorkArea
+    $Dlg.Content.LayoutTransform = $(if ([math]::Abs($z - 1) -lt 0.01) { $null } else { [Windows.Media.ScaleTransform]::new($z, $z) })
+    if ($b) {
+        $Dlg.Width = [math]::Min([double]($b.W * $z), [double]($wa.Width - 40))
+        if ($b.H) { $Dlg.MaxHeight = [math]::Min([double]($b.H * $z), [double]($wa.Height - 40)) }
+    }
+}
+# Boîte de dialogue : zoom général, Ctrl + molette / Ctrl + / Ctrl - / Ctrl 0 (zoom de toute l'application, boîte comprise)
+# et barre de titre de Windows au thème de l'application (sombre ou claire ; avant : toujours claire)
+function Set-DialogLook($Dlg, [double]$Width, [double]$MaxHeight) {
+    $Dlg.Resources['_olivmBase'] = @{ W = $Width; H = $MaxHeight }
+    Set-DialogZoom $Dlg
+    $Dlg.Add_PreviewMouseWheel({ param($s, $e) & $ZoomWheel $s $e; if ($e.Handled) { Set-DialogZoom $s } })
+    $Dlg.Add_PreviewKeyDown({ param($s, $e) & $ZoomKeys $s $e; if ($e.Handled) { Set-DialogZoom $s } })
+    $Dlg.Add_SourceInitialized({ param($s, $e)
+        try { [void][_OlivM.WinPlace]::DarkTitle([Windows.Interop.WindowInteropHelper]::new($s).Handle, ($Sync.Theme -eq 'Dark')) } catch { Write-Ignored 'Barre de titre des boîtes de dialogue' $_ }
+    })
+}
 # Boîte de dialogue de l'application (remplace la MessageBox Windows, non thémable et à largeur fixe) :
 # icône de type, titre (1er paragraphe du message), texte, liste défilante optionnelle, note, boutons personnalisés.
 # Boutons : @{ T = 'texte'; V = 'valeur renvoyée'; S = 'PrimaryBtn|WarnBtn|ActionBtn'; D = défaut (Entrée); C = annulation (Échap) }
@@ -129,6 +151,7 @@ function Show-Dialog([string]$Message, [string]$Kind = 'Info', [object[]]$Button
     $own = Get-ActiveAppWindow
     if ($own) { $dlg.Owner = $own } else { $dlg.WindowStartupLocation = 'CenterScreen' }
     if ($AppIcon) { $dlg.Icon = $AppIcon }; Add-WindowAnim $dlg
+    Set-DialogLook $dlg $Width 780
     $k = @{ Info = @(0xE946, 'AccentBrush'); Question = @(0xE9CE, 'AccentBrush'); Warn = @(0xE7BA, 'WarnFgBrush'); Error = @(0xEA39, 'ErrFgBrush'); Ok = @(0xE930, 'OkFgBrush') }[$Kind]
     if (-not $k) { $k = @(0xE946, 'AccentBrush') }
     $ico = $dlg.FindName('Ico'); $ico.Text = [string][char]$k[0]; $ico.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $k[1])

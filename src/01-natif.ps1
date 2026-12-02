@@ -13,6 +13,9 @@ function Import-NativeDll {
     [void][Reflection.Assembly]::Load($ms.ToArray())
 }
 $NativeErr = $null; try { Import-NativeDll } catch { $NativeErr = $_ }
+# droits du dossier de l'application (00-entree.ps1) : mise en conformité par le code natif, donc après son chargement
+$AppDirState = try { Protect-AppDir (Join-Path $env:ProgramData 'Oliv_Maintenance') } catch { "unsafe : $($_.Exception.Message)" }
+$AppDirSafe  = $AppDirState -in 'ok', 'fixed'
 # AppUserModelID propre au processus, posé avant toute fenêtre : la barre des tâches ne regroupe plus l'outil
 # avec PowerShell et affiche l'icône de la fenêtre (logo Oliv_Maintenance) au lieu de celle de powershell.exe
 try { [void][_OlivM.Shell]::SetCurrentProcessExplicitAppUserModelID('Oliv.Maintenance') } catch {}

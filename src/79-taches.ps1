@@ -195,14 +195,20 @@ function Update-TskFilter {
     $Ui.TskEmpty.Visibility = $(if ($n) { 'Collapsed' } else { 'Visible' })
     if (-not $TskUI.Busy -and -not $TskUI.Reading) {
         $off = @($d | Where-Object { -not $_.Enabled }).Count
-        $Ui.TskStatus.Text = '{0} tâches affichées sur {1}  ·  {2} désactivées  ·  lu {3}  ·  détail (auteur, programme lancé) au survol' -f $n, $d.Count, $off, (Format-Age $TskUI.Stamp)
+        $Ui.TskStatus.Text = '{0} {1} sur {2}  ·  {3} {4}  ·  lu {5}  ·  détail (auteur, programme lancé) au survol' -f $n, (Get-Plural $n 'tâche affichée' 'tâches affichées'), $d.Count, $off, (Get-Plural $off 'désactivée' 'désactivées'), (Format-Age $TskUI.Stamp)
     }
 }
 function Invoke-TskAction([string]$Key, [string]$Op) {
     $r = $TskUI.Rows[$Key]; if (-not $r -or $TskUI.Busy -or $TskUI.Reading) { return }
     $T = $r.Row.DataContext
     $warn = $(if ($T.Ms) { "`n`nTâche Microsoft : une fonction de Windows (mise à jour, maintenance, diagnostic) peut ne plus s'exécuter." } else { '' })
-    if ($Op -eq 'disable' -and -not (Confirm-Action ((("Désactiver la tâche « {0} » ({1}) ?`n`nElle ne se lance plus, ni à l'heure prévue ni sur événement. Réactivable ici." -f $T.Name, $T.Folder)) + $warn))) { return }
+    # tâche « Importante » (mise à jour, sécurité, entretien de Windows) : avertissement de la pastille repris, bouton rouge,
+    # Annuler par défaut (avant : même confirmation que toute tâche Microsoft)
+    if ($Op -eq 'disable' -and $r.Level.L -eq 'Importante') {
+        $msg = ("Désactiver la tâche « {0} » ({1}) ?`n`n{2} Elle ne se lance plus, ni à l'heure prévue ni sur événement : des fonctions de Windows peuvent cesser de fonctionner. Réactivable ici." -f $T.Name, $T.Folder, $r.Level.T)
+        if ((Show-Dialog $msg 'Warn' @(@{ T = 'Annuler'; V = $false; D = $true; C = $true }, @{ T = 'Désactiver quand même'; V = $true; S = 'WarnBtn' })) -ne $true) { return }
+    }
+    elseif ($Op -eq 'disable' -and -not (Confirm-Action ((("Désactiver la tâche « {0} » ({1}) ?`n`nElle ne se lance plus, ni à l'heure prévue ni sur événement. Réactivable ici." -f $T.Name, $T.Folder)) + $warn))) { return }
     if ($Op -eq 'stop' -and -not (Confirm-Action ('Arrêter la tâche « {0} » en cours ?' -f $T.Name))) { return }
     $TskUI.Busy = @{ Key = $Key; Op = $Op; Name = $T.Name; T0 = [DateTime]::Now }
     $Sync.TskActReq = @{ Key = $Key; Op = $Op; Folder = $T.Folder; Name = $T.Name }; $Sync.TskActRes = $null

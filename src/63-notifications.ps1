@@ -30,12 +30,21 @@ function Initialize-AppNotifier {
         $true
     } catch { Write-FileLog "Notifications Windows indisponibles : $($_.Exception.Message)" 'WARN'; $false }
 }
+# une fenêtre de l'application au premier plan : principale, secondaire (Logiciels, Espace disque, Variables, Moniteur) ou
+# boîte de dialogue de la fenêtre principale (avant : fenêtre principale seule, bulle affichée pendant le travail dans le
+# moniteur ou la fenêtre Logiciels)
+function Test-AppForeground {
+    if ($Window.IsActive -and $Window.WindowState -ne 'Minimized') { return $true }
+    foreach ($w in @($TreeUI.Win, $SoftUI.Win, $EnvUI.Win, $MonUI.Win)) { if ($w -and $w.IsActive -and $w.WindowState -ne 'Minimized') { return $true } }
+    foreach ($o in @($Window.OwnedWindows)) { if ($o.IsActive) { return $true } }
+    $false
+}
 # Kind : Info | Warning | Error ; Duration : durée de l'opération (pas de notification sous 20 s)
 function Send-AppNotification([string]$Title, [string]$Text, [string]$Kind = 'Info', $Duration = $null, [scriptblock]$Go = $null) {
     # $script:NotifShown : notification affichée ou non (action du clic remplacée seulement si affichée)
     $script:NotifShown = $false
     if ($Duration -and $Duration.TotalSeconds -lt 20) { return }
-    if ($Window.IsActive -and $Window.WindowState -ne 'Minimized') { return }
+    if (Test-AppForeground) { return }
     if (-not (Initialize-AppNotifier)) { return }
     $script:NotifGo = $Go
     if ($Text.Length -gt 240) { $Text = $Text.Substring(0, 237) + '...' }

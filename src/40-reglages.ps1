@@ -147,28 +147,45 @@ function Show-ChoiceMenu($Btn) {
 
 $GpState = @{ Started = $false }
 $GpRows = [Collections.ArrayList]::new()
+# Notification de l'Explorateur après des réglages d'effet immédiat : demandée par chaque réglage, envoyée une seule fois
+# quand le fil d'interface a fini la série en cours (BeginInvoke à priorité Background : après la boucle d'« Appliquer la
+# sélection », d'une restauration ou d'un instantané), et diffusée hors du fil d'interface (_OlivM.Shell, fil du pool .NET).
+# Avant : 3 diffusions et un rafraîchissement par réglage, sur le fil d'interface (jusqu'à 1 s par fenêtre lente, Bureau
+# redessiné à chaque réglage).
+$ShellNotify = @{ Due = $false }
+function Request-ShellNotify {
+    if ($ShellNotify.Due) { return }
+    $ShellNotify.Due = $true
+    [void]$Window.Dispatcher.BeginInvoke([Action]{ Send-ShellNotify }, [Windows.Threading.DispatcherPriority]::Background)
+}
+function Send-ShellNotify {
+    $ShellNotify.Due = $false
+    try { [_OlivM.Shell]::NotifyShellChangeAsync([string[]]@('TraySettings', 'ImmersiveColorSet', 'Policy'), $true) } catch { Write-Ignored 'Notification du changement de réglage' $_ }
+}
+# effet propre à la valeur appliquée, posé par le SetV d'un réglage (UAC réactivé après « Réduit » : redémarrage requis,
+# alors que ses autres changements sont immédiats) ; relevé par Invoke-TweakChange pour ce seul changement
+$TweakFx = @{ Effect = $null }
 function Complete-TweakChange($R, $Want, $Now) {
     $tw = $R.Tweak
     $R.Current = $Now
+    $eff = $(if ($R.FxOnce -and $EffectInfo.ContainsKey("$($R.FxOnce)")) { "$($R.FxOnce)" } else { $R.Effect }); $R.FxOnce = $null
     # réglages de l'Explorateur et du menu Démarrer pris en compte tout de suite : notification de changement diffusée
-    # (barre des tâches, menu Démarrer, recherche) puis fenêtres de l'Explorateur rafraîchies, comme le fait Paramètres
-    if ($R.Effect -in 'I', 'E') {
-        foreach ($sec in 'TraySettings', 'ImmersiveColorSet', 'Policy') { try { [void][_OlivM.Shell]::NotifySettingChange($sec) } catch { Write-Ignored 'Notification du changement de réglage' $_ } }
-        try { [_OlivM.Shell]::NotifyShellRefresh() } catch { Write-Ignored 'Rafraîchissement de l''Explorateur' $_ }
-    }
+    # (barre des tâches, menu Démarrer, recherche) puis fenêtres de l'Explorateur rafraîchies, comme le fait Paramètres ;
+    # une seule fois pour toute la série (Request-ShellNotify)
+    if ($R.Effect -in 'I', 'E') { Request-ShellNotify }
     Set-RowDisplay $R $Now
     if ("$Now" -ne "$Want") {
         Write-UiLog ('{0} : écrit mais relu « {1} » (stratégie de groupe prioritaire ?)' -f $tw.Label, (Format-TweakValue $tw $Now)) 'WARN'
         Set-Badge $R 'warn'
     } else {
-        $fx = $EffectInfo[$R.Effect].Idle; $fx = $fx.Substring(0, 1).ToLower() + $fx.Substring(1)
+        $fx = $EffectInfo[$eff].Idle; $fx = $fx.Substring(0, 1).ToLower() + $fx.Substring(1)
         Write-UiLog ('{0} : {1} - {2}' -f $tw.Label, (Format-TweakValue $tw $Now), $fx) 'OK'
         Add-SessionEvent 'Réglages' $tw.Label ('{0} > {1}' -f (Format-TweakValue $tw $R.Orig), (Format-TweakValue $tw $Now)) 'ok' $fx
         if ("$Now" -eq "$($R.Orig)") { $R.Pending = $null; Set-Badge $R 'idle'; Remove-PendingRecord $R.Key }
-        elseif ($EffectInfo[$R.Effect].Pending) {
-            $R.Pending = $R.Effect
+        elseif ($EffectInfo[$eff].Pending) {
+            $R.Pending = $eff
             Set-Badge $R 'pending'
-            Add-PendingRecord $R.Key $R.Effect $tw.Label $R.Orig
+            Add-PendingRecord $R.Key $eff $tw.Label $R.Orig
         }
         else { $R.Pending = $null; Set-Badge $R 'ok' }
     }
@@ -188,7 +205,9 @@ function Invoke-TweakChange($R, $Want) {
     }
     try {
         $GpState.Started = $false
+        $TweakFx.Effect = $null
         Set-TweakValue $tw $Want
+        $R.FxOnce = $TweakFx.Effect; $TweakFx.Effect = $null
         $now = Get-TweakValue $tw
         $R.Staged = $null
         if ($GpState.Started -and "$now" -ne "$Want") {
@@ -274,7 +293,7 @@ function Update-ApplyButton {
     }
     # pendant une tâche : réglages appliqués tout de suite, nettoyage et désinstallation mis en file d'attente
     $Ui.RunBtn.IsEnabled  = $n -gt 0
-    $Ui.RunBtn.ToolTip = $(if ($Sync.Running) { 'Une exécution est déjà en cours' } elseif (-not $n) { 'Aucun élément sélectionné' } else { $null })
+    $Ui.RunBtn.ToolTip = $(if ($Sync.Running -and $n) { 'Une tâche est en cours : nettoyage et désinstallation seront mis en file d''attente' } elseif (-not $n) { 'Aucun élément sélectionné' } else { $null })
     $Sync.SelCount = $n
     try { Update-TabBadge } catch { Write-Ignored 'Compteurs des onglets' $_ }
     Update-Footer
@@ -341,7 +360,7 @@ function Test-Need([string]$Need) {
             # signature SMB : exigée par défaut depuis Windows 11 24H2 (build 26100), réglage utile avant
             'OldSmb' { $v = $Build -lt 26100 }
             'NotHome' { $v = "$(Get-RegValue 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion' 'EditionID')" -notlike 'Core*' }
-            # stratégies honorées seulement en Entreprise / Éducation (DisableSettingsAgent : Pro exclu par Microsoft)
+            # stratégies honorées seulement en Entreprise / Éducation (SettingsAgent, DisableSettingsAgent : Pro exclu par Microsoft)
             'Entreprise' { $v = "$(Get-RegValue 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion' 'EditionID')" -match '(?i)^(Enterprise|Education|IoTEnterprise)' }
             # Defender actif (ni passif ni désactivé au profit d'un autre antivirus) : réglages Defender utiles
             'Defender' { $pre = Get-NeedPre 'Defender'; $v = $(if ($null -ne $pre) { $pre } else { "$((Get-MpComputerStatus -ErrorAction Stop).AMRunningMode)" -eq 'Normal' }) }
@@ -368,6 +387,13 @@ function Test-Need([string]$Need) {
     $NeedCache[$Need] = [bool]$v
     [bool]$v
 }
+# mise en veille prolongée active (démarrage rapide et veille prolongée) : HibernateEnabled, sinon HibernateEnabledDefault
+# (installation où powercfg n'a jamais réglé la veille prolongée), sinon active (défaut de Windows quand S4 est pris en charge)
+function Test-HibernateOn($Value, $Default) {
+    if ($null -ne $Value) { return [int]$Value -ne 0 }
+    if ($null -ne $Default) { return [int]$Default -ne 0 }
+    $true
+}
 # GetPwrCapabilities (powrprof) : SYSTEM_POWER_CAPABILITIES, octets 0..7 = bouton, veille, capot, S1..S5, octet 20 = AoAc
 # (veille moderne) : 20 champs BOOLEAN d'un octet avant lui
 function Get-PowerCapability {
@@ -379,6 +405,14 @@ function Get-PowerCapability {
         } finally { [Runtime.InteropServices.Marshal]::FreeHGlobal($buf) }
     } catch { $null }
 }
+# réglage (Leftover) dont la condition n'est pas remplie mais dont une valeur est écrite dans le registre : N-04, recherche
+# agentique des Paramètres (DisableSettingsAgent) posée par une version précédente sur un PC Copilot+ en édition Pro, qui
+# l'ignore ; sans cette ligne, la valeur ne pouvait plus être retirée
+function Test-TweakLeftover($Tw) {
+    if (-not $Tw.Leftover -or (Test-Need $Tw.Need)) { return $false }
+    foreach ($x in @($Tw.Reg)) { if ($x -and $null -ne (Get-RegValue $x.P $x.N)) { return $true } }
+    $false
+}
 function Add-TweakCard([string]$Page, $LeftPanel, $RightPanel, [string[]]$RightGroups, [string]$OnlyGroup) {
     $script:TwUseCache = $true
     try { Add-TweakCardCore $Page $LeftPanel $RightPanel $RightGroups $OnlyGroup } finally { $script:TwUseCache = $false }
@@ -389,17 +423,21 @@ function Add-TweakCardCore([string]$Page, $LeftPanel, $RightPanel, [string[]]$Ri
     foreach ($grp in $groups) {
         $info = $GroupInfo[$grp]
         # options masquées si elles n'existent pas sur ce poste : version de Windows ou matériel / fonction absents
-        $list = @(Get-SortedByLabel ($Tweaks | Where-Object { $_.Page -eq $Page -and $_.Group -eq $grp -and $Build -ge $_.MinBuild -and (Test-Need $_.Need) }))
+        # réglage marqué Leftover hors de sa condition (édition qui ignore la stratégie) : affiché quand même si sa valeur
+        # est écrite (par une version précédente), pour pouvoir la retirer
+        $list = @(Get-SortedByLabel ($Tweaks | Where-Object { $_.Page -eq $Page -and $_.Group -eq $grp -and $Build -ge $_.MinBuild -and ((Test-Need $_.Need) -or (Test-TweakLeftover $_)) }))
         if (-not $list.Count) { continue }
         $c = New-Card $grp '' $info.Glyph
         foreach ($tw in $list) {
             # réglages absents de cette version de Windows déjà écartés par le filtre MinBuild : toujours disponibles ici
             $desc = ''
+            $lo = -not (Test-Need $tw.Need)
+            if ($lo) { $desc = 'Sans effet sur cette édition de Windows : valeur écrite par une version précédente de l''application, à retirer en activant la fonction.' }
             # précision entre parenthèses du libellé (« LLMNR (résolution de noms locale) ») : dans l'aide « ? », libellé court
             $lbl = "$($tw.Label)"; $pre = ''
             if ($lbl -match '^(.+?)\s*\(([^()]+)\)$') { $lbl = $Matches[1]; $pre = $Matches[2].Substring(0, 1).ToUpper() + $Matches[2].Substring(1) + '.' + "`n`n" }
-            $r = New-SettingRow $lbl $desc ("{0}{1}`n`n{2}" -f $pre, $tw.Desc, $tw.Tip) $tw.Effect $TweakRec["$($tw.Id)"]
-            $r.Tweak = $tw; $r.Enabled = $true
+            $r = New-SettingRow $lbl $desc ("{0}{1}`n`n{2}" -f $pre, $tw.Desc, $tw.Tip) $tw.Effect $(if ($lo) { $null } else { $TweakRec["$($tw.Id)"] })
+            $r.Tweak = $tw; $r.Enabled = $true; $r.Leftover = $lo
             try { $r.Orig = Get-TweakValue $tw } catch { $r.Orig = $null }
             $r.Current = $r.Orig; $r.Staged = $null
             $r.Key = "T|$($tw.Id)|$UserSid"
@@ -818,12 +856,38 @@ $DnsJobDone = {
     if ($DnsUI.Row) { $row = $DnsUI.Row; $DnsUI.Row = $null; $now = try { Get-DnsProvider } catch { $null }; if ($r -and -not $r.Error) { Complete-TweakChange $row $key $now } else { $row.Current = $now; Set-RowDisplay $row $now; Set-Badge $row 'error' }; Update-PendingBar }
 }
 
+# ---------- Bureau à distance : règles du pare-feu (groupe « Bureau à distance », nom indépendant de la langue) activées ou
+# désactivées avec le réglage, en arrière-plan (module CIM du pare-feu : une à plusieurs secondes, fenêtre figée avant) ;
+# bandeau d'activité pendant l'opération, avertissement au Journal en cas d'échec. Le réglage lui-même (registre) est déjà
+# écrit et relu : la ligne n'attend pas le pare-feu. Nouvelle demande pendant l'opération : la précédente est arrêtée.
+$RdpFwScript = @'
+$r = @{ On = [bool]$Sync.RdpFwReq.On; Error = $null }
+try {
+    if ($r.On) { Enable-NetFirewallRule -Group '@FirewallAPI.dll,-28752' -ErrorAction Stop } else { Disable-NetFirewallRule -Group '@FirewallAPI.dll,-28752' -ErrorAction Stop }
+} catch { $r.Error = $_.Exception.Message }
+$Sync.RdpFwRes = $r
+'@
+function Start-RdpFirewall([bool]$On) {
+    $Sync.RdpFwReq = @{ On = $On }; $Sync.RdpFwRes = $null
+    Set-BgActivity 'RdpFw' $(if ($On) { 'Bureau à distance : ouverture des règles du pare-feu...' } else { 'Bureau à distance : fermeture des règles du pare-feu...' }) -1 'Règles du groupe « Bureau à distance » du pare-feu Windows'
+    $BgJobDone['RdpFw'] = {
+        Remove-BgActivity 'RdpFw'
+        $r = $Sync.RdpFwRes; $on = [bool]$Sync.RdpFwReq.On
+        if ($r -and -not $r.Error) { Write-FileLog ('Bureau à distance : règles du pare-feu {0}.' -f $(if ($on) { 'activées' } else { 'désactivées' })) 'APP'; return }
+        Write-Ignored 'Pare-feu du Bureau à distance' $(if ($r) { $r.Error } else { 'opération interrompue' })
+        Write-UiLog ('Bureau à distance : règles du pare-feu non {0} ; les régler dans Sécurité Windows > Pare-feu > Autoriser une application via le pare-feu.' -f $(if ($on) { 'activées' } else { 'désactivées' })) 'WARN'
+    }
+    Start-BgJob 'RdpFw' $RdpFwScript
+}
+
 # ---------- « Appliquer les recommandations » : sélection d'un coup des réglages selon leur pastille ($TweakRec), valeur
 # conseillée de $TweakRecValue, sur les onglets Système, Personnalisation et Sécurité (pages construites). Rien n'est
 # écrit : les lignes passent en « à appliquer » et la confirmation habituelle d'« Appliquer la sélection » liste tout
 function Show-RecMenu($Btn) {
     if (-not $Lazy.Done) { New-DeferredPage }
-    $cm = [Windows.Controls.ContextMenu]::new(); $cm.PlacementTarget = $Btn; $cm.Placement = 'Top'
+    # au-dessus du bouton : marge transparente de 12 px sous le cadre (place de l'ombre, modèle des menus) compensée, menu
+    # à 4 px du bouton (avant : il flottait 12 px au-dessus)
+    $cm = [Windows.Controls.ContextMenu]::new(); $cm.PlacementTarget = $Btn; $cm.Placement = 'Top'; $cm.VerticalOffset = 8
     foreach ($o in @(@('Recommandé (pastilles vertes)', @('V')), @('Recommandé et selon l''usage (vertes et orange)', @('V', 'O')), @('Tout, besoins précis compris (vertes, orange et rouges)', @('V', 'O', 'R')))) {
         $n = @(Get-RecTarget $o[1]).Count; $tot = @(Get-RecTarget $o[1] -All).Count
         # 0 à changer = tous les réglages de ces pastilles sont déjà à la valeur conseillée sur ce poste (dit clairement)
@@ -839,10 +903,16 @@ function Show-RecMenu($Btn) {
     [void]$cm.Items.Add($mi)
     $cm.IsOpen = $true
 }
+# avertissements des réglages désactivés qui suppriment des données de l'utilisateur ($TweakDataLoss : Recall), pour les
+# confirmations (Appliquer la sélection, restauration d'un instantané, importation d'une configuration) ; Diff : { R ; V }
+function Get-TweakDataLossLine($Diff) {
+    foreach ($d in @($Diff)) { $id = "$($d.R.Tweak.Id)"; if ($id -and $TweakDataLoss.ContainsKey($id) -and "$($d.V)" -eq 'False') { $TweakDataLoss[$id] } }
+}
 # lignes de réglage à changer pour ces niveaux : valeur conseillée connue et différente de la valeur actuelle
 function Get-RecTarget([string[]]$Levels, [switch]$All) {
     foreach ($r in @($TweakRows)) {
-        if (-not $r.Tweak -or -not $r.Enabled) { continue }
+        # ligne affichée seulement pour retirer une valeur sans effet (Leftover) : jamais réécrite par les recommandations
+        if (-not $r.Tweak -or -not $r.Enabled -or $r.Leftover) { continue }
         $id = "$($r.Tweak.Id)"
         if ($TweakRec[$id] -notin $Levels -or -not $TweakRecValue.ContainsKey($id)) { continue }
         $v = $TweakRecValue[$id]
@@ -875,6 +945,6 @@ function Clear-StagedSelection {
     try { Update-CleanSummary } catch { Write-Ignored 'Annulation de la sélection (résumé du nettoyage)' $_ }
     Update-ApplyButton
     $left = @(Get-StagedRow).Count + @(Get-CleanSelection).Count + @(Get-AppxChecked).Count
-    if ($left) { Write-UiLog "Annulation de la sélection : $left élément(s) encore sélectionné(s)." 'WARN'; Show-Toast 'Sélection incomplètement annulée (voir le Journal)' $false }
+    if ($left) { Write-UiLog ("Annulation de la sélection : $left " + (Get-Plural $left 'élément encore sélectionné.' 'éléments encore sélectionnés.')) 'WARN'; Show-Toast 'Sélection incomplètement annulée (voir le Journal)' $false }
     else { Write-UiLog ('Sélection annulée : {0} {1} retiré{2}, rien ne sera appliqué.' -f $n, (Get-Plural $n 'élément' 'éléments'), $(if ($n -gt 1) { 's' } else { '' })) 'APP'; Show-Toast 'Sélection annulée : rien ne sera appliqué' }
 }

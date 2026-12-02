@@ -133,28 +133,14 @@ $AppPortable = @{
 }
 # dossier de l'utilisateur ciblé : il garde les droits d'écriture (réglages enregistrés à côté de l'exécutable)
 $PortableRoot = Join-Path $UserProfilePath 'AppData\Local\Oliv_Maintenance\Portables'
+# Écritures et suppressions en administrateur dans le profil (modifiable par l'utilisateur et ses programmes non élevés) :
+# par handle, code natif _OlivM.SafeFs (native\Fichiers.cs), sans jamais sortir de AppData\Local du profil ($p.Base).
+# Ancienne copie supprimée élément par élément (chemin réel contrôlé), nouvelle copie créée dossier par dossier relativement
+# au handle vérifié du dossier parent, fichiers créés neufs. Avant : contrôle des liens par nom puis Directory.Delete
+# récursif et File.Copy par nom, une jonction posée entre les deux faisait supprimer ou écrire dans un dossier système.
 $PortScript = @'
 $p = $Sync.PortParams; $st = $Sync.Port
 $wg = Find-Winget
-# chemin atteint par un lien (jonction, lien symbolique), lui-même ou un dossier parent
-function Test-PortLink([string]$Path) {
-    $q = $Path
-    while ($q) {
-        try { if (([IO.File]::GetAttributes($q) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { return $true } }
-        catch [IO.FileNotFoundException] { $null = $_ } catch [IO.DirectoryNotFoundException] { $null = $_ }
-        $q = [IO.Path]::GetDirectoryName($q)
-    }
-    $false
-}
-# copie du dossier préparé vers le profil de l'utilisateur, dossier par dossier, refusée dès qu'un dossier de destination
-# est atteint par un lien : posé par l'utilisateur pendant le téléchargement, il faisait écrire l'administrateur ailleurs
-function Copy-PortTree([string]$Src, [string]$Dst) {
-    if (Test-PortLink $Dst) { throw "dossier $Dst atteint par une jonction ou un lien : copie refusée" }
-    [void][IO.Directory]::CreateDirectory($Dst)
-    if (Test-PortLink $Dst) { throw "dossier $Dst atteint par une jonction ou un lien : copie refusée" }
-    foreach ($f in [IO.Directory]::GetFiles($Src)) { [IO.File]::Copy($f, (Join-Path $Dst ([IO.Path]::GetFileName($f))), $true) }
-    foreach ($d in [IO.Directory]::GetDirectories($Src)) { Copy-PortTree $d (Join-Path $Dst ([IO.Path]::GetFileName($d))) }
-}
 $res = [Collections.Generic.List[string]]::new()
 foreach ($a in $p.Items) {
     $st.Name = $a.Name; $st.Phase = 'préparation'; $st.T0 = [DateTime]::Now
@@ -166,6 +152,8 @@ foreach ($a in $p.Items) {
         if ((Test-Path -LiteralPath $dir) -and (Get-Item -LiteralPath $dir).LastWriteTime -gt (Get-Date).AddDays(-30)) { $exe = & $find }
         if (-not $exe) {
             if (-not $wg) { throw 'winget introuvable' }
+            # dossier de préparation dans celui de l'application : il doit être protégé (même règle que HP Image Assistant)
+            if (-not $Sync.AppDirSafe) { throw "dossier de l'application ($env:ProgramData\Oliv_Maintenance) non sécurisé : version portable non préparée." }
             # téléchargement et extraction dans le dossier protégé de l'application (écriture réservée aux administrateurs),
             # puis copie dans le profil de l'utilisateur (il y garde les droits d'écriture : réglages à côté de l'exécutable)
             $stg = Join-Path $p.Stage ($a.Id -replace '[^\w\.\-\+]', '_')
@@ -185,10 +173,15 @@ foreach ($a in $p.Items) {
                 Remove-Item -LiteralPath $z.FullName -Force
             }
             $st.Phase = 'copie'
-            # ancienne copie du profil : suppression .NET, qui retire un lien ou une jonction sans le traverser
-            if (Test-Path -LiteralPath $dir) { [IO.Directory]::Delete($dir, $true) }
-            try { Copy-PortTree $stg $dir } finally { try { [IO.Directory]::Delete($stg, $true) } catch { $null = $_ } }
-            (Get-Item -LiteralPath $dir).LastWriteTime = Get-Date
+            # ancienne copie du profil supprimée par handle (lien : le lien seul) ; un élément resté (programme encore ouvert
+            # depuis cette copie, lien posé pendant la suppression) : copie annulée, rien n'est écrasé
+            try {
+                $old = [_OlivM.SafeFs]::Remove($dir, $p.Base, $false)
+                if ($old[1] -or $old[2]) { throw "ancienne copie de $dir non supprimée (programme encore ouvert ?) : la fermer puis réessayer." }
+                # copie neuve : dossier créé maintenant, donc daté du jour (réutilisée 30 jours)
+                [_OlivM.SafeFs]::CopyTree($stg, $dir, $p.Base)
+            } catch [Management.Automation.MethodInvocationException] { throw $_.Exception.InnerException }
+            finally { try { [IO.Directory]::Delete($stg, $true) } catch { $null = $_ } }
             $exe = & $find
             if (-not $exe) { throw "$($a.Exe) absent du téléchargement" }
         }
@@ -204,7 +197,7 @@ function Invoke-AppsPortable {
     if ($Sync.PortRunning) { return }
     $items = @(foreach ($id in @($AppsUI.Sel)) { if ($AppPortable.Contains("$id")) { @{ Id = "$id"; Name = "$($AppsUI.Tiles["$id"].A[0])"; Exe = $AppPortable["$id"] } } })
     if (-not $items.Count) { return }
-    $Sync.PortParams = @{ Items = $items; Root = $PortableRoot; Stage = (Join-Path $GameDir 'Portables') }; $Sync.Port = [hashtable]::Synchronized(@{ Name = ''; Phase = ''; T0 = [DateTime]::Now; Res = $null })
+    $Sync.PortParams = @{ Items = $items; Root = $PortableRoot; Base = (Join-Path $UserProfilePath 'AppData\Local'); Stage = (Join-Path $GameDir 'Portables') }; $Sync.Port = [hashtable]::Synchronized(@{ Name = ''; Phase = ''; T0 = [DateTime]::Now; Res = $null })
     $Sync.PortRunning = $true; Update-AppsSelection
     Write-UiLog ('Ouverture en version portable : {0}.' -f (($items | ForEach-Object { $_.Name }) -join ', ')) 'APP'
     Start-BgJob 'Port' $PortScript
@@ -326,6 +319,8 @@ function New-AppsPage {
     $Ui.AppsFind.Add_TextChanged({ $Ui.AppsFindHint.Visibility = $(if ($Ui.AppsFind.Text) { 'Collapsed' } else { 'Visible' }); Update-AppsFilter })
     $Ui.AppsFind.Add_GotKeyboardFocus({ $Ui.AppsFindBox.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'AccentBrush') })
     $Ui.AppsFind.Add_LostKeyboardFocus({ $Ui.AppsFindBox.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'LineBrush') })
+    # clic sur la loupe ou le bord arrondi : saisie dans le champ (comme les autres filtres)
+    $Ui.AppsFindBox.Add_MouseLeftButtonDown({ [void]$Ui.AppsFind.Focus() })
     $Ui.AppsClear.Add_Click({ $AppsUI.Sel.Clear(); foreach ($o in $AppsUI.Tiles.Values) { Set-AppTileLook $o }; Update-AppsSelection })
     $Ui.AppsInstall.Add_Click({ Invoke-AppsInstall })
     $Ui.AppsPortable.Add_Click({ Invoke-AppsPortable })
@@ -505,6 +500,8 @@ function Update-AppsSelection {
 }
 function Invoke-AppsInstall([switch]$NoConfirm) {
     if ($Sync.Running) { Show-Info 'Une tâche est déjà en cours. Relancer l''installation une fois terminée.'; return }
+    # installation constructeur ou file d'attente : refus avant la confirmation (Start-Worker refuserait ensuite)
+    if (-not (Test-DirectRunAllowed)) { return }
     $sel = @(foreach ($id in @($AppsUI.Sel)) { , $AppsUI.Tiles[$id].A })
     if (-not $sel.Count) { return }
     $one = $sel.Count -eq 1

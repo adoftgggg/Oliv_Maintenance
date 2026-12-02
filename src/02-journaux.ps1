@@ -37,14 +37,25 @@ function Write-Ignored([string]$What, $Err) {
 # Écriture atomique : texte écrit dans <fichier>.tmp puis substitué d'un coup (File.Replace) ; une coupure pendant l'écriture
 # laisse l'ancien fichier intact, jamais un fichier tronqué. Version précédente gardée en <fichier>.bak (sauf -NoBackup),
 # relue par Read-JsonState si le fichier devient illisible. Droits et attributs du fichier remplacé conservés.
+# Données vidées sur le disque avant la substitution (Flush($true), FlushFileBuffers) : NTFS journalise le renommage mais
+# pas les données, une coupure juste après une écriture pouvait laisser un fichier vide ou rempli de zéros. Fichier actuel
+# ainsi abîmé (vide, ou premier octet nul) : jamais pris comme version précédente, le .bak existant est gardé.
 function Write-FileAtomic([string]$Path, [string]$Text, [Text.Encoding]$Encoding = $null, [switch]$NoBackup) {
     if (-not $Encoding) { $Encoding = [Text.UTF8Encoding]::new($false) }
     $tmp = $Path + '.tmp'
-    [IO.File]::WriteAllText($tmp, $Text, $Encoding)
+    $fs = [IO.FileStream]::new($tmp, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::None)
     try {
+        $pre = $Encoding.GetPreamble(); if ($pre.Length) { $fs.Write($pre, 0, $pre.Length) }
+        $b = $Encoding.GetBytes($Text); $fs.Write($b, 0, $b.Length); $fs.Flush($true)
+    } finally { $fs.Dispose() }
+    try {
+        $damaged = $false
+        if (-not $NoBackup -and [IO.File]::Exists($Path) -and [IO.File]::Exists($Path + '.bak')) {
+            try { $cur = [IO.File]::OpenRead($Path); try { $damaged = $cur.Length -eq 0 -or $cur.ReadByte() -eq 0 } finally { $cur.Dispose() } } catch { $damaged = $false }
+        }
         # sans sauvegarde : [NullString]::Value (un $null passé à une méthode .NET devient une chaîne vide, refusée par Replace)
         if (-not [IO.File]::Exists($Path)) { [IO.File]::Move($tmp, $Path) }
-        elseif ($NoBackup) { [IO.File]::Replace($tmp, $Path, [NullString]::Value) }
+        elseif ($NoBackup -or $damaged) { [IO.File]::Replace($tmp, $Path, [NullString]::Value) }
         else { [IO.File]::Replace($tmp, $Path, $Path + '.bak') }
     } catch { try { [IO.File]::Delete($tmp) } catch { $null = $_ }; throw }
 }
@@ -53,18 +64,24 @@ function Write-FileAtomic([string]$Path, [string]$Text, [Text.Encoding]$Encoding
 #   Ok   = vrai si rien n'est perdu (fichier absent, ou contenu lu) ; faux si un fichier existe mais qu'aucun n'est lisible :
 #          l'appelant ne doit alors pas le réécrire avec un contenu partiel
 #   Data = objet lu (ConvertFrom-Json), $null sinon
+# Fichier vide alors qu'un .bak existe (coupure juste après une écriture) : illisible, .bak relu (avant : lu comme un état
+# vide, et l'écriture suivante remplaçait le .bak par ce fichier vide). Fichier illisible et .bak lu : fichier mis de côté
+# (.illisible gardé), la prochaine écriture garde donc ce .bak au lieu de le remplacer par le fichier abîmé.
 function Read-JsonState([string]$Path, [string]$What) {
-    $found = $false
+    $found = $false; $bad = $null
     foreach ($f in $Path, ($Path + '.bak')) {
         if (-not [IO.File]::Exists($f)) { continue }
         $found = $true
         try {
             $t = [IO.File]::ReadAllText($f, [Text.Encoding]::UTF8)
+            if (-not $t.Trim() -and $f -eq $Path -and [IO.File]::Exists($Path + '.bak')) { throw 'fichier vide, version précédente relue' }
             $d = $null; if ($t.Trim()) { $d = ConvertFrom-Json -InputObject $t -ErrorAction Stop }
+            if ($bad -and [IO.File]::Exists($bad + '.illisible')) { try { [IO.File]::Delete($bad) } catch { Write-Ignored $What $_ } }
             return @{ Ok = $true; Data = $d; From = $f }
         } catch {
             Write-Ignored $What $_
             try { [IO.File]::Copy($f, $f + '.illisible', $true) } catch { $null = $_ }
+            if ($f -eq $Path) { $bad = $f }
         }
     }
     @{ Ok = -not $found; Data = $null; From = $null }
@@ -75,11 +92,16 @@ function Read-JsonState([string]$Path, [string]$What) {
 # Paquet illisible (ligne corrompue) : relu ligne par ligne, lignes illisibles ignorées (fichier journal). Ordre conservé.
 function Read-JsonLine([string]$Path, [string]$What) {
     if (-not [IO.File]::Exists($Path)) { return }
-    $ls = @([IO.File]::ReadAllLines($Path, [Text.Encoding]::UTF8) | Where-Object { $_.Trim() })
+    # lecture partagée (_OlivM.SharedFile) : un ajout en cours (action terminée, tâche de fond) n'est ni bloqué ni bloquant
+    $ls = @([_OlivM.SharedFile]::ReadLines($Path) | Where-Object { $_.Trim() })
     for ($i = 0; $i -lt $ls.Count; $i += 500) {
         $part = @($ls[$i..([math]::Min($i + 499, $ls.Count - 1))])
         $all = $null
-        try { $all = ConvertFrom-Json -InputObject ('[' + ($part -join ',') + ']') -ErrorAction Stop } catch { $all = $null }
+        # lecture groupée seulement si chaque ligne est un objet complet ({ ... }) et autant d'entrées que de lignes : avant, deux
+        # lignes tronquées complémentaires (« {"A":1 » puis « "B":2} ») formaient une seule entrée valide
+        $whole = -not @($part | Where-Object { $t = $_.Trim(); -not ($t.StartsWith('{') -and $t.EndsWith('}')) }).Count
+        if ($whole) { try { $all = ConvertFrom-Json -InputObject ('[' + ($part -join ',') + ']') -ErrorAction Stop } catch { $all = $null } }
+        if ($null -ne $all -and @($all).Count -ne $part.Count) { $all = $null }
         if ($null -ne $all) { foreach ($o in $all) { $o }; continue }
         foreach ($l in $part) { try { ConvertFrom-Json -InputObject $l -ErrorAction Stop } catch { Write-Ignored $What $_ } }
     }

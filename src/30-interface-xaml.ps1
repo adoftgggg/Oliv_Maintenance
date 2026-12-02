@@ -15,6 +15,7 @@
     <SolidColorBrush x:Key="FgBrush" Color="#F2F3F5"/>
     <SolidColorBrush x:Key="MutedBrush" Color="#B5BAC1"/>
     <SolidColorBrush x:Key="AccentBrush" Color="#2563EB"/>
+    <SolidColorBrush x:Key="AccentHoverBrush" Color="#1D4ED8"/>
     <SolidColorBrush x:Key="HeadBrush" Color="#7AB8FF"/>
     <SolidColorBrush x:Key="BtnBrush" Color="#383A40"/>
     <SolidColorBrush x:Key="BtnHoverBrush" Color="#44474E"/>
@@ -28,7 +29,7 @@
     <SolidColorBrush x:Key="ErrFgBrush" Color="#FCA5A5"/>
     <SolidColorBrush x:Key="PendBgBrush" Color="#3A2E14"/>
     <SolidColorBrush x:Key="ToggleOffBrush" Color="#7C818B"/>
-    <SolidColorBrush x:Key="DisabledFgBrush" Color="#7C828C"/>
+    <SolidColorBrush x:Key="DisabledFgBrush" Color="#8B9099"/>
 
     <Style x:Key="HoverPlain" TargetType="Border">
       <Setter Property="Background" Value="Transparent"/>
@@ -94,6 +95,14 @@
               <Trigger Property="IsMouseOver" Value="True">
                 <Setter TargetName="Bd" Property="Background" Value="{DynamicResource BtnHoverBrush}"/>
               </Trigger>
+              <!-- bouton « actif » (Tag="on") survolé : reste bleu, un peu plus foncé (avant : gris clair sous un texte blanc) -->
+              <MultiTrigger>
+                <MultiTrigger.Conditions>
+                  <Condition Property="IsMouseOver" Value="True"/>
+                  <Condition Property="Tag" Value="on"/>
+                </MultiTrigger.Conditions>
+                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentHoverBrush}"/>
+              </MultiTrigger>
               <!-- inactif : sans fond, texte et contour estompés, pour tous les boutons (gris, bleus, rouges) -->
               <Trigger Property="IsEnabled" Value="False">
                 <Setter TargetName="Bd" Property="Background" Value="Transparent"/>
@@ -110,6 +119,14 @@
           <Setter Property="Background" Value="{DynamicResource AccentBrush}"/>
           <Setter Property="Foreground" Value="{DynamicResource OnAccentBrush}"/>
         </Trigger>
+        <!-- bouton « actif » grisé : texte estompé comme les autres (le déclencheur ci-dessus l'emportait : blanc sur fond vide) -->
+        <MultiTrigger>
+          <MultiTrigger.Conditions>
+            <Condition Property="Tag" Value="on"/>
+            <Condition Property="IsEnabled" Value="False"/>
+          </MultiTrigger.Conditions>
+          <Setter Property="Foreground" Value="{DynamicResource DisabledFgBrush}"/>
+        </MultiTrigger>
       </Style.Triggers>
     </Style>
 
@@ -126,9 +143,33 @@
       <Setter Property="Background" Value="{DynamicResource AccentBrush}"/>
       <Setter Property="Foreground" Value="{DynamicResource OnAccentBrush}"/>
       <Setter Property="FontWeight" Value="SemiBold"/>
+      <!-- même modèle que NavBtn, mais survol en bleu foncé (avant : gris clair sous un texte blanc en thème clair) -->
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="4" Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentHoverBrush}"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter TargetName="Bd" Property="Background" Value="Transparent"/>
+                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource LineBrush}"/>
+                <Setter Property="Foreground" Value="{DynamicResource DisabledFgBrush}"/>
+                <Setter Property="Opacity" Value="0.85"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
     </Style>
 
+    <!-- bouton-icône (glyphe Segoe MDL2) : nom lu par le Narrateur = son infobulle (avant : glyphe de la zone privée, annoncé
+         « bouton » sans libellé) -->
     <Style x:Key="IconBtn" TargetType="Button" BasedOn="{StaticResource NavBtn}">
+      <Setter Property="AutomationProperties.Name" Value="{Binding ToolTip, RelativeSource={RelativeSource Self}}"/>
       <Setter Property="Width" Value="40"/>
       <Setter Property="Height" Value="34"/>
       <Setter Property="Background" Value="Transparent"/>
@@ -373,6 +414,13 @@
               <Trigger Property="Role" Value="SubmenuHeader">
                 <Setter TargetName="Arrow" Property="Visibility" Value="Visible"/>
               </Trigger>
+              <!-- sans raccourci clavier : pas d'espace vide réservé à droite (avant : 24 px de plus sur tous les menus) -->
+              <Trigger Property="InputGestureText" Value="">
+                <Setter TargetName="Gest" Property="Visibility" Value="Collapsed"/>
+              </Trigger>
+              <Trigger Property="InputGestureText" Value="{x:Null}">
+                <Setter TargetName="Gest" Property="Visibility" Value="Collapsed"/>
+              </Trigger>
               <Trigger Property="IsEnabled" Value="False">
                 <Setter Property="Foreground" Value="{DynamicResource DisabledFgBrush}"/>
                 <Setter Property="Cursor" Value="Arrow"/>
@@ -482,7 +530,6 @@
           <ColumnDefinition Width="Auto"/>
           <ColumnDefinition Width="*"/>
           <ColumnDefinition Width="Auto"/>
-          <ColumnDefinition Width="Auto"/>
         </Grid.ColumnDefinitions>
         <Canvas x:Name="TabCanvas" Grid.Column="0" IsHitTestVisible="False" Panel.ZIndex="1">
           <Border x:Name="TabIndicator" Width="20" Height="3" CornerRadius="1.5" Background="{DynamicResource HeadBrush}" Visibility="Hidden"/>
@@ -548,7 +595,7 @@
             </Popup>
           </Grid>
         </Border>
-        <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,6,0">
+        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,6,0">
           <Button x:Name="SearchIconBtn" Content="&#xE721;" Style="{StaticResource IconBtn}" ToolTip="Rechercher dans l&apos;application (Ctrl+F)" Visibility="Collapsed"/>
           <Button x:Name="ThemeBtn" Content="&#xE713;" Style="{StaticResource IconBtn}" ToolTip="Paramètres"/>
           <Button x:Name="MinBtn" Content="&#xE921;" Style="{StaticResource IconBtn}" ToolTip="Réduire"/>
@@ -655,11 +702,12 @@
                 <DockPanel Margin="0,0,0,6"><TextBlock Text="&#xE83F;" Style="{StaticResource CardIcon}" DockPanel.Dock="Left"/><TextBlock x:Name="DiskCardTitle" TextWrapping="Wrap" Text="Disques et batterie" Style="{StaticResource Section}"/></DockPanel>
                 <Border Style="{StaticResource HoverPlain}">
                   <Grid Margin="8,4">
-                    <StackPanel VerticalAlignment="Center" Margin="0,0,330,0">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
                       <TextBlock TextWrapping="Wrap" Text="État de santé des disques (SMART)" FontWeight="SemiBold"/>
                       <TextBlock TextWrapping="Wrap" Style="{StaticResource Muted}" Text="Santé, température, usure, heures de fonctionnement, erreurs"/>
                     </StackPanel>
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                       <TextBlock x:Name="SmartLast" Style="{StaticResource Muted}" FontSize="11" TextAlignment="Left" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Width="150" VerticalAlignment="Center" Margin="0,0,12,0"/>
                       <Button x:Name="SmartBtn" Content="Analyser" Style="{StaticResource ActionBtn}" Margin="0,0,6,0"/>
                       <Button x:Name="SmartOpenBtn" Content="Ouvrir" Style="{StaticResource ActionBtn}" IsEnabled="False" ToolTip="Dernier rapport SMART"/>
@@ -668,11 +716,12 @@
                 </Border>
                 <Border Style="{StaticResource HoverPlain}">
                   <Grid Margin="8,4">
-                    <StackPanel VerticalAlignment="Center" Margin="0,0,250,0">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
                       <TextBlock TextWrapping="Wrap" Text="Optimisation du disque système" FontWeight="SemiBold"/>
                       <TextBlock TextWrapping="Wrap" x:Name="OptimizeStatus" Style="{StaticResource Muted}" Tag="TRIM sur SSD, défragmentation sur disque dur" Text="TRIM sur SSD, défragmentation sur disque dur"/>
                     </StackPanel>
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                       <TextBlock x:Name="OptimizeLast" Style="{StaticResource Muted}" FontSize="11" TextAlignment="Left" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Width="150" VerticalAlignment="Center" Margin="0,0,12,0"/>
                       <Button x:Name="OptimizeBtn" Content="Optimiser" Style="{StaticResource ActionBtn}"/>
                     </StackPanel>
@@ -680,11 +729,12 @@
                 </Border>
                 <Border Style="{StaticResource HoverPlain}">
                   <Grid Margin="8,4">
-                    <StackPanel VerticalAlignment="Center" Margin="0,0,330,0">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
                       <TextBlock TextWrapping="Wrap" Text="Rapport de batterie" FontWeight="SemiBold"/>
                       <TextBlock TextWrapping="Wrap" Style="{StaticResource Muted}" Text="Capacité d&apos;origine et actuelle, usure, historique d&apos;utilisation"/>
                     </StackPanel>
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                       <TextBlock x:Name="BatteryLast" Style="{StaticResource Muted}" FontSize="11" TextAlignment="Left" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Width="150" VerticalAlignment="Center" Margin="0,0,12,0"/>
                       <Button x:Name="BatteryBtn" Content="Générer" Style="{StaticResource ActionBtn}" Margin="0,0,6,0"/>
                       <Button x:Name="BatteryOpenBtn" Content="Ouvrir" Style="{StaticResource ActionBtn}" IsEnabled="False" ToolTip="Dernier rapport batterie"/>
@@ -699,11 +749,12 @@
                 <DockPanel Margin="0,0,0,6"><TextBlock Text="&#xE713;" Style="{StaticResource CardIcon}" DockPanel.Dock="Left"/><TextBlock TextWrapping="Wrap" Text="Dépannage" Style="{StaticResource Section}"/></DockPanel>
                 <Border Style="{StaticResource HoverPlain}">
                   <Grid Margin="8,4">
-                    <StackPanel VerticalAlignment="Center" Margin="0,0,250,0">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
                       <TextBlock TextWrapping="Wrap" Text="Composants Windows Update" FontWeight="SemiBold"/>
                       <TextBlock TextWrapping="Wrap" x:Name="WuResetStatus" Style="{StaticResource Muted}" Tag="Mises à jour bloquées ou en échec : services, files BITS, DataStore, Download et catroot2 réinitialisés" Text="Mises à jour bloquées ou en échec : services, files BITS, DataStore, Download et catroot2 réinitialisés"/>
                     </StackPanel>
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                       <TextBlock x:Name="WuResetLast" Style="{StaticResource Muted}" FontSize="11" TextAlignment="Left" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Width="150" VerticalAlignment="Center" Margin="0,0,12,0"/>
                       <Button x:Name="WuResetBtn" Content="Réinitialiser" Style="{StaticResource WarnBtn}"/>
                     </StackPanel>
@@ -711,11 +762,12 @@
                 </Border>
                 <Border Style="{StaticResource HoverPlain}">
                   <Grid Margin="8,4">
-                    <StackPanel VerticalAlignment="Center" Margin="0,0,250,0">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
                       <TextBlock TextWrapping="Wrap" Text="Diagnostic réseau" FontWeight="SemiBold"/>
                       <TextBlock TextWrapping="Wrap" x:Name="NetCheckStatus" Style="{StaticResource Muted}" Tag="Pas d&apos;accès réseau ou Internet : carte, passerelle, DNS, domaine et Internet testés pas à pas" Text="Pas d&apos;accès réseau ou Internet : carte, passerelle, DNS, domaine et Internet testés pas à pas"/>
                     </StackPanel>
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                       <TextBlock x:Name="NetCheckLast" Style="{StaticResource Muted}" FontSize="11" TextAlignment="Left" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Width="150" VerticalAlignment="Center" Margin="0,0,12,0"/>
                       <Button x:Name="NetCheckBtn" Content="Tester" Style="{StaticResource ActionBtn}"/>
                     </StackPanel>
@@ -723,11 +775,12 @@
                 </Border>
                 <Border Style="{StaticResource HoverPlain}">
                   <Grid Margin="8,4">
-                    <StackPanel VerticalAlignment="Center" Margin="0,0,250,0">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
                       <TextBlock TextWrapping="Wrap" Text="Microsoft Store" FontWeight="SemiBold"/>
                       <TextBlock TextWrapping="Wrap" x:Name="StoreResetStatus" Style="{StaticResource Muted}" Tag="Store bloqué ou téléchargements en échec : cache local de l&apos;utilisateur vidé" Text="Store bloqué ou téléchargements en échec : cache local de l&apos;utilisateur vidé"/>
                     </StackPanel>
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                       <TextBlock x:Name="StoreResetLast" Style="{StaticResource Muted}" FontSize="11" TextAlignment="Left" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Width="150" VerticalAlignment="Center" Margin="0,0,12,0"/>
                       <Button x:Name="StoreResetBtn" Content="Vider le cache" Style="{StaticResource WarnBtn}"/>
                     </StackPanel>
@@ -735,11 +788,12 @@
                 </Border>
                 <Border Style="{StaticResource HoverPlain}">
                   <Grid Margin="8,4">
-                    <StackPanel VerticalAlignment="Center" Margin="0,0,250,0">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
                       <TextBlock TextWrapping="Wrap" Text="Pilote graphique" FontWeight="SemiBold"/>
                       <TextBlock TextWrapping="Wrap" x:Name="GpuResetStatus" Style="{StaticResource Muted}" Tag="Écran figé, artefacts ou scintillement : pilote de la carte graphique redémarré" Text="Écran figé, artefacts ou scintillement : pilote de la carte graphique redémarré"/>
                     </StackPanel>
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                       <TextBlock x:Name="GpuResetLast" Style="{StaticResource Muted}" FontSize="11" TextAlignment="Left" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Width="150" VerticalAlignment="Center" Margin="0,0,12,0"/>
                       <Button x:Name="GpuResetBtn" Content="Redémarrer" Style="{StaticResource WarnBtn}"/>
                     </StackPanel>
@@ -747,11 +801,12 @@
                 </Border>
                 <Border Style="{StaticResource HoverPlain}">
                   <Grid Margin="8,4">
-                    <StackPanel VerticalAlignment="Center" Margin="0,0,250,0">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
                       <TextBlock TextWrapping="Wrap" Text="Réinitialisation réseau" FontWeight="SemiBold"/>
                       <TextBlock TextWrapping="Wrap" x:Name="NetResetStatus" Style="{StaticResource Muted}" Tag="Connexion ou résolution DNS en échec : cache DNS vidé et Winsock réinitialisé (redémarrage requis)" Text="Connexion ou résolution DNS en échec : cache DNS vidé et Winsock réinitialisé (redémarrage requis)"/>
                     </StackPanel>
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                       <TextBlock x:Name="NetResetLast" Style="{StaticResource Muted}" FontSize="11" TextAlignment="Left" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Width="150" VerticalAlignment="Center" Margin="0,0,12,0"/>
                       <Button x:Name="NetResetBtn" Content="Réinitialiser" Style="{StaticResource WarnBtn}"/>
                     </StackPanel>
@@ -759,11 +814,12 @@
                 </Border>
                 <Border Style="{StaticResource HoverPlain}">
                   <Grid Margin="8,4">
-                    <StackPanel VerticalAlignment="Center" Margin="0,0,250,0">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
                       <TextBlock TextWrapping="Wrap" Text="Spouleur d&apos;impression" FontWeight="SemiBold"/>
                       <TextBlock TextWrapping="Wrap" x:Name="SpoolResetStatus" Style="{StaticResource Muted}" Tag="Impressions bloquées : file d&apos;attente vidée et service redémarré" Text="Impressions bloquées : file d&apos;attente vidée et service redémarré"/>
                     </StackPanel>
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                       <TextBlock x:Name="SpoolResetLast" Style="{StaticResource Muted}" FontSize="11" TextAlignment="Left" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Width="150" VerticalAlignment="Center" Margin="0,0,12,0"/>
                       <Button x:Name="SpoolResetBtn" Content="Purger" Style="{StaticResource WarnBtn}"/>
                     </StackPanel>
@@ -771,11 +827,12 @@
                 </Border>
                 <Border Style="{StaticResource HoverPlain}">
                   <Grid Margin="8,4">
-                    <StackPanel VerticalAlignment="Center" Margin="0,0,250,0">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
                       <TextBlock TextWrapping="Wrap" Text="Heure du poste" FontWeight="SemiBold"/>
                       <TextBlock TextWrapping="Wrap" x:Name="TimeSyncStatus" Style="{StaticResource Muted}" Tag="Heure décalée, erreurs de certificat ou d&apos;ouverture de session : heure resynchronisée sur le serveur de temps" Text="Heure décalée, erreurs de certificat ou d&apos;ouverture de session : heure resynchronisée sur le serveur de temps"/>
                     </StackPanel>
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                       <TextBlock x:Name="TimeSyncLast" Style="{StaticResource Muted}" FontSize="11" TextAlignment="Left" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Width="150" VerticalAlignment="Center" Margin="0,0,12,0"/>
                       <Button x:Name="TimeSyncBtn" Content="Synchroniser" Style="{StaticResource ActionBtn}"/>
                     </StackPanel>
@@ -783,11 +840,12 @@
                 </Border>
                 <Border Style="{StaticResource HoverPlain}">
                   <Grid Margin="8,4">
-                    <StackPanel VerticalAlignment="Center" Margin="0,0,250,0">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
                       <TextBlock TextWrapping="Wrap" Text="Stratégies de groupe" FontWeight="SemiBold"/>
                       <TextBlock TextWrapping="Wrap" x:Name="GpForceStatus" Style="{StaticResource Muted}" Tag="GPO non appliquées ou récemment modifiées : toutes les stratégies ordinateur et utilisateur réappliquées" Text="GPO non appliquées ou récemment modifiées : toutes les stratégies ordinateur et utilisateur réappliquées"/>
                     </StackPanel>
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                       <TextBlock x:Name="GpForceLast" Style="{StaticResource Muted}" FontSize="11" TextAlignment="Left" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Width="150" VerticalAlignment="Center" Margin="0,0,12,0"/>
                       <Button x:Name="GpForceBtn" Content="Appliquer" Style="{StaticResource WarnBtn}"/>
                     </StackPanel>
@@ -811,7 +869,7 @@
                 <DockPanel VerticalAlignment="Center" Margin="0,0,350,0">
                   <TextBlock Text="&#xE777;" Style="{StaticResource CardIcon}" DockPanel.Dock="Left" VerticalAlignment="Center"/>
                   <TextBlock Text="Point de restauration" Style="{StaticResource Section}" DockPanel.Dock="Left" VerticalAlignment="Center"/>
-                  <TextBlock x:Name="RestoreDesc" TextWrapping="Wrap" Style="{StaticResource Muted}" Margin="14,0,0,0" VerticalAlignment="Center" Text="conseillé avant d&apos;appliquer des réglages (Checkpoint-Computer sur le lecteur système)"/>
+                  <TextBlock x:Name="RestoreDesc" TextWrapping="Wrap" Style="{StaticResource Muted}" Margin="14,0,0,0" VerticalAlignment="Center" Text="conseillé avant d&apos;appliquer des réglages (lecteur système)"/>
                 </DockPanel>
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                   <TextBlock x:Name="RestoreLast" Style="{StaticResource Muted}" FontSize="11" TextAlignment="Right" TextWrapping="NoWrap" VerticalAlignment="Center" Margin="0,0,12,0" Text="..."/>
@@ -856,11 +914,7 @@
         </Grid>
 
         <Grid x:Name="PagePerso" Visibility="Collapsed">
-          <Grid.RowDefinitions>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="*"/>
-          </Grid.RowDefinitions>
-          <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+          <ScrollViewer VerticalScrollBarVisibility="Auto">
             <Grid>
               <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
@@ -887,7 +941,7 @@
               <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8FD;" FontFamily="Segoe MDL2 Assets" FontSize="13" VerticalAlignment="Center" Margin="0,0,8,0"/><TextBlock x:Name="AppsModeMineTxt" Text="Mes applications" VerticalAlignment="Center"/></StackPanel>
             </Button>
             <Button x:Name="AppsModePre" Style="{StaticResource ActionBtn}" Height="34" Padding="16,0" Margin="0,0,8,0" Visibility="Collapsed">
-              <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE74D;" FontFamily="Segoe MDL2 Assets" FontSize="13" VerticalAlignment="Center" Margin="0,0,8,0"/><TextBlock Text="Préinstallées"/></StackPanel>
+              <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE74D;" FontFamily="Segoe MDL2 Assets" FontSize="13" VerticalAlignment="Center" Margin="0,0,8,0"/><TextBlock Text="Préinstallées" VerticalAlignment="Center"/></StackPanel>
             </Button>
             <Button x:Name="AppsModeUpd" Style="{StaticResource ActionBtn}" Height="34" Padding="16,0">
               <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE895;" FontFamily="Segoe MDL2 Assets" FontSize="13" VerticalAlignment="Center" Margin="0,0,8,0"/><TextBlock x:Name="AppsModeUpdTxt" Text="Mettre à jour" VerticalAlignment="Center"/></StackPanel>
@@ -913,11 +967,15 @@
                   </StackPanel>
                 </DockPanel>
                 <DockPanel Margin="0,14,0,0">
-                  <Border x:Name="AppsFindBox" DockPanel.Dock="Left" Width="260" Height="34" CornerRadius="17" BorderThickness="1" Margin="0,0,12,0" VerticalAlignment="Top" BorderBrush="{DynamicResource LineBrush}" Background="{DynamicResource BgBrush}">
-                    <Grid Margin="12,0">
-                      <TextBlock Text="&#xE721;" FontFamily="Segoe MDL2 Assets" FontSize="13" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" IsHitTestVisible="False"/>
-                      <TextBlock x:Name="AppsFindHint" Text="Rechercher une application" Margin="22,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" IsHitTestVisible="False"/>
-                      <TextBox x:Name="AppsFind" Margin="20,0,0,0" VerticalAlignment="Center" BorderThickness="0" Background="Transparent" Foreground="{DynamicResource FgBrush}" CaretBrush="{DynamicResource FgBrush}"/>
+                  <!-- même champ que les autres filtres (Services, Tâches, Journal) : modèle minimal, cadre 1,5, clic sur le cadre = saisie -->
+                  <Border x:Name="AppsFindBox" DockPanel.Dock="Left" Width="260" Height="34" CornerRadius="17" BorderThickness="1.5" Margin="0,0,12,0" VerticalAlignment="Top" BorderBrush="{DynamicResource LineBrush}" Background="{DynamicResource BgBrush}" Cursor="IBeam">
+                    <Grid>
+                      <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                      <TextBlock Text="&#xE721;" FontFamily="Segoe MDL2 Assets" FontSize="12" Foreground="{DynamicResource AccentBrush}" Margin="12,0,8,0" VerticalAlignment="Center"/>
+                      <TextBox x:Name="AppsFind" Grid.Column="1" BorderThickness="0" Background="Transparent" Foreground="{DynamicResource FgBrush}" CaretBrush="{DynamicResource FgBrush}" VerticalAlignment="Center" Margin="0,0,12,0" FontSize="13">
+                        <TextBox.Template><ControlTemplate TargetType="TextBox"><ScrollViewer x:Name="PART_ContentHost" Focusable="False" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden" Background="Transparent"/></ControlTemplate></TextBox.Template>
+                      </TextBox>
+                      <TextBlock x:Name="AppsFindHint" Grid.Column="1" Text="Rechercher une application" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" IsHitTestVisible="False"/>
                     </Grid>
                   </Border>
                   <WrapPanel x:Name="AppsChips" VerticalAlignment="Center"/>
@@ -1023,7 +1081,7 @@
                         ToolTip="Tâches créées par les logiciels installés (hors dossier \Microsoft du Planificateur)"/>
                 <Button x:Name="TskFMs" Style="{StaticResource ActionBtn}" Height="34" Padding="14,0" Margin="0,0,8,0" Content="Microsoft"
                         ToolTip="Tâches de Windows et des logiciels Microsoft (dossier \Microsoft du Planificateur)"/>
-                <Button x:Name="TskFAll" Style="{StaticResource ActionBtn}" Height="34" Padding="14,0" Margin="0,0,16,0" Tag="on" Content="Tous"/>
+                <Button x:Name="TskFAll" Style="{StaticResource ActionBtn}" Height="34" Padding="14,0" Margin="0,0,16,0" Tag="on" Content="Toutes"/>
                 <Button x:Name="TskFRun" Style="{StaticResource ActionBtn}" Height="34" Padding="14,0" Content="Activées uniquement"
                         ToolTip="Masquer les tâches désactivées"/>
               </WrapPanel>
@@ -1090,7 +1148,7 @@
                 <Button x:Name="HistoryBtn" Content="Historique du poste" Style="{StaticResource PrimaryBtn}" Margin="0,0,8,0" ToolTip="Toutes les actions faites par l'application sur ce poste, jour par jour"/>
                 <Button x:Name="OpenLogDir" Content="Dossier des journaux" Style="{StaticResource ActionBtn}" Margin="0,0,8,0"/>
                 <Border Width="1" Height="22" Margin="4,0,12,0" Background="{DynamicResource LineBrush}" VerticalAlignment="Center"/>
-                <Button x:Name="LogPurgeOld" Content="Supprimer les plus de 30 jours" Style="{StaticResource ActionBtn}" Margin="0,0,8,0"/>
+                <Button x:Name="LogPurgeOld" Content="Supprimer les journaux de plus de 30 jours" Style="{StaticResource ActionBtn}" Margin="0,0,8,0"/>
                 <Button x:Name="LogPurgeAll" Content="Tout supprimer" Style="{StaticResource WarnBtn}"/>
               </StackPanel>
               <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
@@ -1111,9 +1169,9 @@
               <Border Margin="18,0,0,0" Height="30" Padding="2,0" CornerRadius="6" Background="{DynamicResource BgBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" VerticalAlignment="Center"
                       ToolTip="Taille du texte du journal (70 à 200 %) : Ctrl + molette ou Ctrl + / Ctrl - sur la zone, clic sur le pourcentage ou Ctrl + 0 pour revenir à 100 %">
                 <StackPanel Orientation="Horizontal">
-                  <Button x:Name="LogZoomOut" Style="{StaticResource IconBtn}" Width="28" Height="26" FontSize="12" Content="&#xE71F;"/>
+                  <Button x:Name="LogZoomOut" Style="{StaticResource IconBtn}" Width="28" Height="26" FontSize="12" Content="&#xE71F;" ToolTip="Réduire le texte"/>
                   <TextBlock x:Name="LogZoomTxt" Style="{StaticResource Muted}" FontSize="12" Width="44" TextAlignment="Center" VerticalAlignment="Center" Cursor="Hand" Text="100 %"/>
-                  <Button x:Name="LogZoomIn" Style="{StaticResource IconBtn}" Width="28" Height="26" FontSize="12" Content="&#xE8A3;"/>
+                  <Button x:Name="LogZoomIn" Style="{StaticResource IconBtn}" Width="28" Height="26" FontSize="12" Content="&#xE8A3;" ToolTip="Agrandir le texte"/>
                 </StackPanel>
               </Border>
             </StackPanel>
@@ -1147,10 +1205,6 @@
         </ScrollViewer>
 
         <Grid x:Name="PageInfo">
-          <Grid.RowDefinitions>
-            <RowDefinition Height="*"/>
-            <RowDefinition Height="Auto"/>
-          </Grid.RowDefinitions>
           <ScrollViewer VerticalScrollBarVisibility="Auto">
            <StackPanel>
             <!-- moniteur d'activité : 3 tuiles alignées sur les 3 colonnes de cartes -->
