@@ -531,6 +531,38 @@ function Invoke-Task_SoftUpgrade {
     elseif ($stl.Count) { foreach ($y in $stl) { Set-SoftItem "$($y.Id)" @{ State = 'skip' } } }
     $Sync.TaskPct = 100; $Sync.SoftRun.Cur = ''
     if ($reboot) { Write-TaskLog 'Redémarrage du poste demandé par au moins un installeur.' 'WARN' }
+    if ($ok) { Repair-BrokenShortcut }
+}
+
+# Raccourcis cassés par une mise à jour : certains installeurs déplacent l'exe (Epic Games Launcher : Program Files (x86) vers
+# Program Files, Win32 vers Win64...) sans mettre à jour les raccourcis existants (« Problème de raccourci » au lancement).
+# Bureaux et menus Démarrer (public et utilisateur) : cible absente remplacée par le même exe trouvé à l'emplacement
+# équivalent ; aucun raccourci supprimé, aucune cible devinée hors de ces équivalences.
+function Repair-BrokenShortcut {
+    $pf = $env:ProgramFiles; $px = ${env:ProgramFiles(x86)}
+    $dirs = @([Environment]::GetFolderPath('CommonDesktopDirectory'), [Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('CommonStartMenu'), [Environment]::GetFolderPath('StartMenu')) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
+    try { $sh = New-Object -ComObject WScript.Shell } catch { Write-Ignored 'Raccourcis (WScript.Shell)' $_; return }
+    $n = 0
+    foreach ($f in @(Get-ChildItem -LiteralPath $dirs -Recurse -Filter '*.lnk' -File -ErrorAction SilentlyContinue)) {
+        try {
+            $l = $sh.CreateShortcut($f.FullName); $t = "$($l.TargetPath)"
+            if (-not $t -or $t -notmatch '\.exe$' -or (Test-Path -LiteralPath $t)) { continue }
+            $c = [Collections.Generic.List[string]]::new()
+            foreach ($v in @($t, ($t -replace '\\Win32\\', '\Win64\'), ($t -replace '\\Win64\\', '\Win32\'))) {
+                $c.Add($v)
+                if ($px -and $v.StartsWith($px + '\', 'OrdinalIgnoreCase')) { $c.Add($pf + $v.Substring($px.Length)) }
+                elseif ($px -and $v.StartsWith($pf + '\', 'OrdinalIgnoreCase')) { $c.Add($px + $v.Substring($pf.Length)) }
+            }
+            $new = @($c | Where-Object { $_ -ne $t -and (Test-Path -LiteralPath $_) } | Select-Object -First 1)
+            if (-not $new) { continue }
+            $l.TargetPath = $new[0]
+            if (-not $l.WorkingDirectory -or -not (Test-Path -LiteralPath $l.WorkingDirectory)) { $l.WorkingDirectory = Split-Path $new[0] }
+            if ("$($l.IconLocation)" -like "$t*") { $l.IconLocation = "$($new[0]),0" }
+            $l.Save(); $n++
+            Write-TaskLog ('Raccourci réparé : {0} ({1} > {2}).' -f $f.Name, $t, $new[0]) 'OK'
+        } catch { Write-Ignored ('Raccourci ' + $f.Name) $_ }
+    }
+    if ($n) { Write-TaskLog ('{0} raccourci(s) cassé(s) par une mise à jour réparé(s).' -f $n) 'OK' }
 }
 # Nom de paquet Appx accepté pour un retrait (revue 1.20.16, X-10) : $null si permis, sinon le motif. Get-AppxPackage -Name
 # lit un motif générique : un nom vide, « * » ou « Microsoft.* » retirait les paquets de tous les comptes (Store, shell...).
