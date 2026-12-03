@@ -746,6 +746,13 @@ function Update-StartupList {
     foreach ($r in $StartupRows) { if ($null -ne $r.Staged) { $keep[$r.Key] = $r.Staged } }
     $StartupList.Children.Clear()
     $StartupRows.Clear()
+    # Oliv_Maintenance lui-même : tâche planifiée (absente des listes de démarrage de Windows), réglage appliqué tout de suite
+    $ra = New-SettingRow 'Oliv_Maintenance' ('Tâche planifiée \Oliv_Maintenance\{0}  ·  ouverture de session, sans demande d''autorisation' -f $AutoTaskName) 'Lancement de l''application à l''ouverture de session. Windows ne montre pas cette tâche dans le Gestionnaire des tâches (onglet Démarrage) : elle se règle ici, dans Paramètres > Démarrage et raccourcis, ou par clic droit sur l''icône de la zone de notification.' 'I'
+    $ra.Badge.Visibility = 'Collapsed'
+    $ta = [Windows.Controls.CheckBox]::new(); $ta.Style = $Window.FindResource('Toggle'); $ta.IsChecked = [bool](Get-AutoStartTask)
+    $ta.Add_Click({ param($s, $e) if (-not (Switch-AutoStart ([bool]$s.IsChecked))) { $s.IsChecked = -not $s.IsChecked } })
+    [void]$ra.Host.Children.Add($ta); $AutoRowUI.Toggle = $ta
+    [void]$StartupList.Children.Add($ra.Row)
     $entries = @(Get-StartupEntry)
     if ($StartupSort -eq 'Etat') { $entries = @($entries | Sort-Object @{ Expression = { $_.Enabled }; Descending = $true }, Name) }
     if ($entries.Count -eq 0) {

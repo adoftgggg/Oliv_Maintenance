@@ -224,3 +224,18 @@ function Start-MainWindow {
     if ($FirstRun) { [void]$Window.Dispatcher.BeginInvoke([Action]{ try { Show-FirstRun } catch { Write-Ignored 'Premier lancement' $_ } }, [Windows.Threading.DispatcherPriority]::ApplicationIdle) }
     [void]$Window.Dispatcher.BeginInvoke([Action]{ try { Update-AutoStart } catch { Write-Ignored 'Lancement à l''ouverture de session' $_ } }, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
 }
+
+# Lancement à l'ouverture de session, activé / désactivé depuis n'importe quel endroit (Paramètres, Applications au
+# démarrage, clic droit sur l'icône de la zone de notification) : même réglage partout, affichages remis à jour.
+# Windows (Gestionnaire des tâches > Démarrage, Paramètres > Applications > Démarrage) ne liste pas les tâches planifiées :
+# la tâche qui ouvre l'application sans demande d'autorisation n'y apparaît donc pas.
+function Switch-AutoStart([bool]$On) {
+    try { Set-AutoStart $On } catch { Write-UiLog "Ouverture de session : $($_.Exception.Message)" 'ERROR'; Show-Info "Réglage impossible.`n`n$($_.Exception.Message)" 'Error'; return $false }
+    Write-UiLog $(if ($On) { "Lancement à l'ouverture de session activé (tâche \Oliv_Maintenance\$AutoTaskName, exe $StableExe)." } else { 'Lancement à l''ouverture de session désactivé.' }) 'APP'
+    Show-Toast $(if ($On) { 'Oliv_Maintenance s''ouvrira à l''ouverture de session' } else { 'Oliv_Maintenance ne s''ouvrira plus à l''ouverture de session' })
+    if ($SetUI.AutoStart) { foreach ($b in $SetUI.AutoStart) { $b.Tag = $(if (($b.DataContext -eq 'On') -eq $On) { 'on' } else { '' }) } }
+    if ($AutoRowUI.Toggle) { $AutoRowUI.Toggle.IsChecked = $On }
+    if ($script:NotifAuto) { $script:NotifAuto.Checked = $On }
+    $true
+}
+$AutoRowUI = @{ Toggle = $null }

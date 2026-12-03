@@ -23,6 +23,11 @@ function Initialize-AppNotifier {
         $mo = $cm.Items.Add('Ouvrir Oliv_Maintenance'); $mo.Font = [System.Drawing.Font]::new($mo.Font, [System.Drawing.FontStyle]::Bold)
         $mo.Add_Click({ try { Show-MainWindow } catch { Write-Ignored 'Ouverture de la fenêtre' $_ } })
         [void]$cm.Items.Add([System.Windows.Forms.ToolStripSeparator]::new())
+        # lancement à l'ouverture de session : coché / décoché ici aussi
+        $ma = [System.Windows.Forms.ToolStripMenuItem]::new('Ouvrir à l''ouverture de session'); $ma.Checked = [bool](Get-AutoStartTask)
+        $ma.Add_Click({ param($s, $e) try { [void](Switch-AutoStart (-not $s.Checked)) } catch { Write-Ignored 'Ouverture de session (zone de notification)' $_ } })
+        [void]$cm.Items.Add($ma); $script:NotifAuto = $ma
+        [void]$cm.Items.Add([System.Windows.Forms.ToolStripSeparator]::new())
         $mq = $cm.Items.Add('Quitter'); $mq.Add_Click({ try { Exit-FromTray } catch { Write-Ignored 'Quitter depuis la zone de notification' $_; try { $Tray.Quit = $true; $Window.Close() } catch { [Environment]::Exit(0) } } })
         $ni.ContextMenuStrip = $cm
         $ni.Visible = $true
