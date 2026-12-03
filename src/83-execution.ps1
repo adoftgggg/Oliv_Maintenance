@@ -171,7 +171,10 @@ function Complete-Run {
         # installation constructeur en file : nouvelle lecture Windows Update à la fin de la chaîne (Complete-RunChain), pas
         # pendant l'installation des pilotes constructeur qui passe aussi par Windows Update
         $Sync.WuSearchDeferred = -not $Sync.Cancel -and [bool]@($RunQueue | Where-Object { $_.Kind -eq 'Oem' }).Count
-        $Sync.WuOnline = $false; $Sync.WuPending = $null; $Sync.WuShown = $null; Show-WuPending
+        # recherche en ligne après l'installation : liste à jour et heure de la dernière recherche mise à jour (avant : lecture du
+        # cache local, « dernière recherche » restée à l'heure de la recherche précédente)
+        $Sync.WuHistSeen = $null
+        $Sync.WuOnline = $true; $Sync.WuPending = $null; $Sync.WuShown = $null; Show-WuPending
         if (-not $Sync.WuSearchDeferred) { [void](Start-WuSearch); Start-DiagCollector }
         if ($Sync.WuReboot -and -not $Sync.Cancel) {
             Update-PendingBar

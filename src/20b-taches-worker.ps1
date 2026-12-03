@@ -100,8 +100,19 @@ function Invoke-Task_WuInstall {
     # sélection faite dans l'Accueil (identifiants Windows Update) : les autres restent en attente
     $want = @($Sync.WuSel | Where-Object { $_ })
     if ($want.Count) {
-        $skip = @($list | Where-Object { $want -notcontains "$($_.Identity.UpdateID)" })
-        $list = @($list | Where-Object { $want -contains "$($_.Identity.UpdateID)" })
+        # mise à jour remplacée depuis la recherche (définitions Defender : nouvelle version toutes les quelques heures, nouvel
+        # identifiant) : reprise par son KB ou par son titre sans numéro de version. Avant : « plus disponible », rien installé
+        $fam = { param($t) ("$t" -replace '(?i)\(?\s*version\s*[\d.]+\s*\)?', '' -replace '\d+(\.\d+){2,}', '' -replace '\s+', ' ').Trim() }
+        $old = @($Sync.WuPending.Items | Where-Object { $_ -and $want -contains "$($_.Id)" })
+        $kbs = @($old | ForEach-Object { "$($_.KB)" -replace '^KB', '' } | Where-Object { $_ })
+        $fams = @($old | ForEach-Object { & $fam $_.Title } | Where-Object { $_ })
+        $isWant = { param($u)
+            if ($want -contains "$($u.Identity.UpdateID)") { return $true }
+            if ($kbs.Count -and @(@($u.KBArticleIDs) | Where-Object { $kbs -contains "$_" }).Count) { return $true }
+            $fams -contains (& $fam $u.Title) }
+        $skip = @($list | Where-Object { -not (& $isWant $_) })
+        $list = @($list | Where-Object { & $isWant $_ })
+        foreach ($u in @($list | Where-Object { $want -notcontains "$($_.Identity.UpdateID)" })) { Write-TaskLog "Remplacée depuis la recherche par une version plus récente, installée à sa place : $($u.Title)" }
         foreach ($u in $skip) { Write-TaskLog "Non sélectionnée, non installée : $($u.Title)" }
         if (-not $list.Count) {
             Write-TaskLog 'Les mises à jour sélectionnées ne sont plus disponibles (déjà installées ou retirées par Windows Update).' 'WARN'

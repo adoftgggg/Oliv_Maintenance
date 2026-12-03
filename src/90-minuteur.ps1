@@ -170,6 +170,8 @@ function Update-Periodic {
     if ($t % 4 -eq 0) { Invoke-TickStep 'logiciels' { Update-SoftCard } }
     # alertes du poste en notification (toutes les 60 s ; minuteur à 250 ms)
     if ($t % 240 -eq 120) { Invoke-TickStep 'alertes' { Watch-PcAlert } }
+    # historique Windows Update (installations faites hors de l'application) : toutes les 2 min
+    if ($t % 480 -eq 240) { Invoke-TickStep 'historique Windows Update' { Watch-WuHistory } }
     # fenêtre Logiciels pendant une mise à jour : avancement et état de chaque logiciel 2 fois par seconde
     if ($SoftUI.Win -and $t % 2 -eq 0 -and (Test-SoftUpgrading)) { Invoke-TickStep 'mise à jour des logiciels' {
         Update-SoftStatus

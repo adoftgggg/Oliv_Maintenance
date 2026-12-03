@@ -116,7 +116,7 @@ function Complete-RunChain {
     }
     if ($Sync.WuSearchDeferred) {
         $Sync.WuSearchDeferred = $false
-        try { [void](Start-WuSearch); Start-DiagCollector } catch { Write-Ignored 'Recherche Windows Update après la chaîne' $_ }
+        try { $Sync.WuOnline = $true; [void](Start-WuSearch); Start-DiagCollector } catch { Write-Ignored 'Recherche Windows Update après la chaîne' $_ }
     }
     if ($Sync.RebootDeferred) {
         $d = Get-DeferredReboot $Sync.RebootDeferred; $Sync.RebootDeferred = $null

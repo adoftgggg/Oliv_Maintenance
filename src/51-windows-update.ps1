@@ -213,6 +213,24 @@ function Start-WuSearch {
     Start-BgJob 'Wu' $WuSearchScript
     $true
 }
+# mise à jour installée en dehors de l'application (Paramètres > Windows Update, installation automatique de Windows) :
+# nombre d'entrées de l'historique Windows Update relu toutes les 2 min en tâche de fond ; s'il augmente, liste des mises à
+# jour relue (cache local, sans recherche en ligne). Avant : mise à jour déjà installée toujours affichée « disponible »
+$WuHistScript = @'
+try { $Sync.WuHistNow = [int](New-Object -ComObject Microsoft.Update.Session).CreateUpdateSearcher().GetTotalHistoryCount() } catch { $Sync.WuHistNow = -1 }
+'@
+function Watch-WuHistory {
+    if ($Sync.WuSearching -or $Sync.Running -or $Sync.OemInstalling -or $BgJobs.ContainsKey('WuHist')) { return }
+    $n = $Sync.WuHistNow; $Sync.WuHistNow = $null
+    if ($null -ne $n -and $n -ge 0) {
+        if ($null -ne $Sync.WuHistSeen -and $n -gt $Sync.WuHistSeen) {
+            Write-UiLog ('Windows Update : {0} {1} en dehors de l''application, liste des mises à jour relue.' -f ($n - $Sync.WuHistSeen), (Get-Plural ($n - $Sync.WuHistSeen) 'installation faite' 'installations faites')) 'APP'
+            $Sync.WuOnline = $false; $Sync.WuShown = $null; [void](Start-WuSearch)
+        }
+        $Sync.WuHistSeen = $n
+    }
+    Start-BgJob 'WuHist' $WuHistScript
+}
 function Stop-WuSearch {
     if (-not $Sync.WuSearching -or $Sync.WuCancel) { return }
     $Sync.WuCancel = $true
