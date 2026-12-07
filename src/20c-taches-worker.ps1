@@ -633,6 +633,303 @@ function Invoke-Task_Clean {
     Write-TaskLog $(if ($total -gt 0) { 'Total libéré (hors composants Windows) : {0}' -f (Format-Size $total) } else { 'Total libéré (hors composants Windows) : rien, éléments déjà vides.' }) 'BILAN'
 }
 
+# ---------- Sauvegarde et restauration de la configuration (Maintenance > Installation propre de Windows), reprise de la
+# sauvegarde du poste de la version professionnelle : éléments choisis dans la fenêtre, copies par robocopy (attributs et dates
+# gardés, jonctions non suivies). Dossier : <destination>\Sauvegarde_<poste>_<date>, contenu décrit par sauvegarde.json
+# (réglages, paramètres et liste des applications lus par l'interface, fichiers copiés ici).
+$BkBrowsers = [ordered]@{
+    Chrome  = @{ Dir = 'AppData\Local\Google\Chrome\User Data'; Proc = 'chrome' }
+    Edge    = @{ Dir = 'AppData\Local\Microsoft\Edge\User Data'; Proc = 'msedge' }
+    Brave   = @{ Dir = 'AppData\Local\BraveSoftware\Brave-Browser\User Data'; Proc = 'brave' }
+    Opera   = @{ Dir = 'AppData\Roaming\Opera Software\Opera Stable'; Proc = 'opera' }
+    Vivaldi = @{ Dir = 'AppData\Local\Vivaldi\User Data'; Proc = 'vivaldi' }
+    Firefox = @{ Dir = 'AppData\Roaming\Mozilla\Firefox'; Proc = 'firefox' }
+}
+# fichiers d'un profil Chromium qui portent les données de l'utilisateur (pas les caches)
+$BkChromiumFiles = 'Bookmarks', 'Bookmarks.bak', 'Login Data', 'Login Data For Account', 'Web Data', 'History', 'Favicons', 'Preferences', 'Secure Preferences', 'Shortcuts', 'Top Sites'
+$BkAppData = 'AppData\Roaming\Microsoft\Credentials', 'AppData\Roaming\Microsoft\Vault', 'AppData\Roaming\Microsoft\Protect', 'AppData\Roaming\Microsoft\Signatures', 'AppData\Local\Microsoft\Credentials', 'AppData\Local\Microsoft\Vault'
+# dossiers personnels : nom affiché, valeur de User Shell Folders (emplacement réel, déplacé vers OneDrive ou un autre disque)
+$BkFolders = [ordered]@{
+    Desktop   = @('Bureau', 'Desktop'); Documents = @('Documents', 'Personal'); Pictures = @('Images', 'My Pictures')
+    Music     = @('Musique', 'My Music'); Videos = @('Vidéos', 'My Video'); Downloads = @('Téléchargements', '{374DE290-123F-4565-9164-39C4925E467B}')
+}
+function Get-BkFolderPath([string]$Sid, [string]$Prof, [string]$Key) {
+    $v = (Get-ItemProperty -LiteralPath "Registry::HKEY_USERS\$Sid\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders" -Name $BkFolders[$Key][1] -ErrorAction SilentlyContinue).($BkFolders[$Key][1])
+    $p = $(if ($v) { "$v" -replace '(?i)%USERPROFILE%', $Prof } else { Join-Path $Prof $Key })
+    [Environment]::ExpandEnvironmentVariables($p)
+}
+function Test-BkStop { [bool]($Sync.Cancel -or $Sync.Aborted) }
+# robocopy : $Files vide = dossier entier (/E) ; code < 8 = réussite (fichiers copiés ou déjà identiques)
+function Copy-Robo([string]$Src, [string]$Dst, [string[]]$Files = @(), [string[]]$Exclude = @(), [string[]]$ExcludeDir = @(), [string[]]$Extra = @()) {
+    if (Test-BkStop) { return $false }
+    $a = @("`"$($Src.TrimEnd('\'))`"", "`"$($Dst.TrimEnd('\'))`"") + @($Files | ForEach-Object { "`"$_`"" })
+    if (-not $Files.Count) { $a += '/E' }
+    if ($Exclude.Count) { $a += '/XF'; $a += @($Exclude | ForEach-Object { "`"$_`"" }) }
+    if ($ExcludeDir.Count) { $a += '/XD'; $a += @($ExcludeDir | ForEach-Object { "`"$_`"" }) }
+    $a += $Extra
+    $a += '/COPY:DAT', '/DCOPY:DAT', '/XJ', '/R:1', '/W:1', '/NP', '/NFL', '/NDL', '/NJH', '/NJS'
+    $psi = [Diagnostics.ProcessStartInfo]::new((Join-Path $env:windir 'System32\robocopy.exe'), ($a -join ' '))
+    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true
+    $p = [Diagnostics.Process]::Start($psi); $Sync.ChildPid = $p.Id; $Sync.ChildName = 'ROBOCOPY'
+    try { [void]$p.StandardOutput.ReadToEnd(); $p.WaitForExit() } finally { $Sync.ChildPid = $null; $Sync.ChildName = $null }
+    if ($p.ExitCode -ge 8) { Write-TaskLog ('Copie incomplète (robocopy {0}) : {1}' -f $p.ExitCode, $Src) 'WARN'; return $false }
+    $true
+}
+# navigateurs et Outlook de l'utilisateur fermés avant la copie (fichiers verrouillés sinon)
+function Close-BkProc([string[]]$Names) {
+    $l = @(Get-Process -Name $Names -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $Sync.UserSession })
+    if (-not $l.Count) { return }
+    foreach ($p in $l) { try { [void]$p.CloseMainWindow() } catch { $null = $_ } }
+    Start-Sleep -Seconds 4
+    foreach ($p in @(Get-Process -Name $Names -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $Sync.UserSession })) { try { Stop-Process -Id $p.Id -Force -ErrorAction Stop } catch { $null = $_ } }
+    Write-TaskLog ('Fermés avant la copie : {0}.' -f ((@($l | ForEach-Object { $_.ProcessName }) | Select-Object -Unique) -join ', '))
+}
+# PST de l'utilisateur : rattachés à ses profils Outlook (PR_PST_PATH) + dossiers habituels du profil
+function Get-BkPst([string]$Sid, [string]$Prof) {
+    $l = [Collections.Generic.List[string]]::new()
+    foreach ($v in '16.0', '15.0') {
+        foreach ($k in @(Get-ChildItem -LiteralPath "Registry::HKEY_USERS\$Sid\Software\Microsoft\Office\$v\Outlook\Profiles" -Recurse -ErrorAction SilentlyContinue)) {
+            foreach ($n in '001f6700', '001e6700') {
+                $b = (Get-ItemProperty -LiteralPath $k.PSPath -Name $n -ErrorAction SilentlyContinue).$n
+                if (-not ($b -is [byte[]])) { continue }
+                $t = $(if ($n -eq '001f6700') { [Text.Encoding]::Unicode.GetString($b) } else { [Text.Encoding]::Default.GetString($b) }).Trim([char]0).Trim()
+                if ($t -match '(?i)\.pst$' -and [IO.File]::Exists($t) -and -not $l.Contains($t)) { $l.Add($t) }
+            }
+        }
+    }
+    foreach ($d in 'Documents\Fichiers Outlook', 'Documents\Outlook Files', 'AppData\Local\Microsoft\Outlook') {
+        $p = Join-Path $Prof $d
+        if ([IO.Directory]::Exists($p)) { foreach ($f in [IO.Directory]::GetFiles($p, '*.pst')) { if (-not $l.Contains($f)) { $l.Add($f) } } }
+    }
+    @($l)
+}
+# taille d'un dossier (fichiers lisibles, jonctions non suivies) et plus gros fichier (limite FAT32 de 4 Go sur la clé)
+function Get-BkSize([string]$Dir) {
+    $s = [double]0; $big = [double]0
+    if (-not [IO.Directory]::Exists($Dir)) { return @(0, 0) }
+    $st = [Collections.Generic.Stack[string]]::new(); $st.Push($Dir)
+    while ($st.Count) {
+        $d = $st.Pop()
+        try {
+            foreach ($f in [IO.DirectoryInfo]::new($d).EnumerateFileSystemInfos()) {
+                if ($f.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+                if ($f -is [IO.DirectoryInfo]) { $st.Push($f.FullName) } else { $s += $f.Length; if ($f.Length -gt $big) { $big = $f.Length } }
+            }
+        } catch { $null = $_ }
+    }
+    @($s, $big)
+}
+function Invoke-Task_CfgBackup {
+    $q = $Sync.Params.Cfg; $prof = "$($Sync.UserProfile)"; $parts = @($q.Parts); $sid = "$($q.Sid)"; $Sync.CfgDone = $null
+    # dossier donné tel quel (déploiement sur la clé) ou dossier daté créé dans la destination choisie
+    $dst = $(if ($q.Exact) { $q.Dest } else { Join-Path $q.Dest ('Sauvegarde_{0}_{1:yyyyMMdd-HHmm}' -f $env:COMPUTERNAME, (Get-Date)) })
+    [void][IO.Directory]::CreateDirectory($dst)
+    Write-TaskLog "Sauvegarde de la configuration de $($Sync.UserName) ($prof) dans $dst"
+    $man = [ordered]@{ Application = 'Oliv_Maintenance'; Type = 'Sauvegarde'; Version = "$($q.Version)"; Date = (Get-Date).ToString('o'); Poste = $env:COMPUTERNAME; Compte = "$($Sync.UserName)"; Profil = $prof
+        Parties = $parts; Reglages = $q.Reglages; Interface = $q.Interface; OngletsMasques = @($q.OngletsMasques); CartesMasquees = @($q.CartesMasquees)
+        Applications = @($q.Apps); AutresApplications = @($q.Others); Navigateurs = @(); Pst = @(); AppData = @(); Dossiers = @(); Wifi = 0 }
+    $files = @($parts | Where-Object { $_ -in 'Browsers', 'Wifi', 'Printers', 'Pst', 'AppData', 'Folders' })
+    $steps = [math]::Max(1, $files.Count); $i = 0; $ko = 0
+    # dossiers personnels : taille contrôlée avant la copie (espace libre de la destination, fichiers de plus de 4 Go en FAT32)
+    $fsys = ''; try { $fsys = "$(([IO.DriveInfo]::new([IO.Path]::GetPathRoot($dst))).DriveFormat)" } catch { $null = $_ }
+    if ($parts -contains 'Folders') {
+        $tot = [double]0; $big = @()
+        foreach ($k in @($q.Folders)) { $p = Get-BkFolderPath $sid $prof $k; $r = Get-BkSize $p; $tot += $r[0]; if ($r[1] -ge 4GB) { $big += $BkFolders[$k][0] } }
+        $free = [double]0; try { $free = [double]([IO.DriveInfo]::new([IO.Path]::GetPathRoot($dst))).AvailableFreeSpace } catch { $null = $_ }
+        Write-TaskLog ('Dossiers personnels : {0} à copier, {1} libres sur la destination.' -f (Format-Size $tot), (Format-Size $free))
+        if ($free -and $tot -gt $free - 200MB) { Write-TaskLog 'Espace insuffisant sur la destination : dossiers personnels non copiés (choisir moins de dossiers ou une autre destination).' 'ERROR'; $parts = @($parts | Where-Object { $_ -ne 'Folders' }); $ko++ }
+        if ($fsys -eq 'FAT32' -and $big.Count) { Write-TaskLog ('Destination en FAT32 (clé USB) : fichiers de plus de 4 Go non copiés dans {0}.' -f ($big -join ', ')) 'WARN' }
+    }
+    if ($parts -contains 'Browsers' -or $parts -contains 'Pst') { Close-BkProc (@($BkBrowsers.Values | ForEach-Object { $_.Proc }) + 'OUTLOOK') }
+    foreach ($part in $files) {
+        if (Test-BkStop) { break }
+        if ($parts -notcontains $part) { continue }
+        $i++; $Sync.TaskPct = [int](100 * ($i - 1) / $steps)
+        switch ($part) {
+            'Browsers' {
+                Write-TaskLog '--- Navigateurs (favoris, mots de passe, historique)' 'STEP'
+                foreach ($b in $BkBrowsers.Keys) {
+                    $src = Join-Path $prof $BkBrowsers[$b].Dir
+                    if (-not [IO.Directory]::Exists($src)) { continue }
+                    $to = Join-Path $dst "Navigateurs\$b"
+                    if ($b -eq 'Firefox') { $ok = Copy-Robo $src $to @() @('parent.lock') @('cache2', 'startupCache', 'crashes', 'minidumps') }
+                    elseif ($b -eq 'Opera') { $ok = Copy-Robo $src $to $BkChromiumFiles }
+                    else {
+                        $ok = Copy-Robo $src $to @('Local State')
+                        foreach ($pd in @([IO.Directory]::GetDirectories($src) | Where-Object { [IO.Path]::GetFileName($_) -match '^(Default|Profile \d+)$' })) {
+                            $ok = (Copy-Robo $pd (Join-Path $to ([IO.Path]::GetFileName($pd))) $BkChromiumFiles) -and $ok
+                        }
+                    }
+                    $man.Navigateurs += $b
+                    if ($ok) { Write-TaskLog "$b : sauvegardé." 'OK' } else { $ko++ }
+                }
+                if (-not $man.Navigateurs.Count) { Write-TaskLog 'Aucun navigateur pris en charge (Chrome, Edge, Brave, Opera, Vivaldi, Firefox) dans ce profil.' }
+            }
+            'Wifi' {
+                Write-TaskLog '--- Réseaux Wi-Fi enregistrés (avec leurs clés)' 'STEP'
+                $to = Join-Path $dst 'Wifi'; [void][IO.Directory]::CreateDirectory($to)
+                [void](Invoke-Native (Join-Path $env:windir 'System32\netsh.exe') @('wlan', 'export', 'profile', 'key=clear', "folder=`"$to`""))
+                $man.Wifi = @([IO.Directory]::GetFiles($to, '*.xml')).Count
+                Write-TaskLog ('Réseaux Wi-Fi sauvegardés : {0}.' -f $man.Wifi) $(if ($man.Wifi) { 'OK' } else { 'INFO' })
+            }
+            'Printers' {
+                Write-TaskLog '--- Imprimantes' 'STEP'
+                $to = Join-Path $dst 'Imprimantes'; [void][IO.Directory]::CreateDirectory($to)
+                $con = @(Get-ChildItem -LiteralPath "Registry::HKEY_USERS\$sid\Printers\Connections" -ErrorAction SilentlyContinue | ForEach-Object { $_.PSChildName -replace ',', '\' })
+                ConvertTo-Json -InputObject @($con) | Set-Content -LiteralPath (Join-Path $to 'connexions.json') -Encoding UTF8
+                @(Get-Printer -ErrorAction SilentlyContinue | Select-Object Name, DriverName, PortName, Shared, Type) | Export-Csv -LiteralPath (Join-Path $to 'imprimantes.csv') -NoTypeInformation -Encoding UTF8 -Delimiter ';'
+                $brm = Join-Path $env:windir 'System32\spool\tools\PrintBrm.exe'
+                if ([IO.File]::Exists($brm)) {
+                    $rc = Invoke-Native $brm @('-B', '-F', "`"$(Join-Path $to 'imprimantes.printerExport')`"")
+                    if ($rc -ne 0) { Write-TaskLog "PrintBrm : code $rc (files et pilotes locaux non sauvegardés)." 'WARN'; $ko++ } else { Write-TaskLog 'Imprimantes, pilotes et ports sauvegardés (PrintBrm).' 'OK' }
+                } else { Write-TaskLog 'PrintBrm absent : files et pilotes locaux non sauvegardés.' 'WARN' }
+            }
+            'Pst' {
+                Write-TaskLog '--- Fichiers PST d''Outlook' 'STEP'
+                $n = 0
+                foreach ($f in @(Get-BkPst $sid $prof)) {
+                    $n++; $to = Join-Path $dst "PST\$n"
+                    if ($fsys -eq 'FAT32' -and [IO.FileInfo]::new($f).Length -ge 4GB) { Write-TaskLog ('{0} : plus de 4 Go, impossible sur une clé FAT32.' -f $f) 'WARN'; $ko++; continue }
+                    if (Copy-Robo ([IO.Path]::GetDirectoryName($f)) $to @([IO.Path]::GetFileName($f))) { $man.Pst += @{ N = $n; Chemin = $f }; Write-TaskLog ('{0} ({1:N0} Mo) : sauvegardé.' -f $f, ([IO.FileInfo]::new($f).Length / 1MB)) 'OK' } else { $ko++ }
+                }
+                if (-not $n) { Write-TaskLog 'Aucun PST pour ce compte.' }
+            }
+            'AppData' {
+                Write-TaskLog '--- Identifiants Windows, coffre, signatures Outlook' 'STEP'
+                foreach ($r in $BkAppData) {
+                    $src = Join-Path $prof $r; if (-not [IO.Directory]::Exists($src)) { continue }
+                    if (Copy-Robo $src (Join-Path $dst $r)) { $man.AppData += $r; Write-TaskLog "$r : sauvegardé." 'OK' } else { $ko++ }
+                }
+            }
+            'Folders' {
+                Write-TaskLog '--- Dossiers personnels' 'STEP'
+                foreach ($k in @($q.Folders)) {
+                    if (Test-BkStop) { break }
+                    $src = Get-BkFolderPath $sid $prof $k
+                    if (-not [IO.Directory]::Exists($src)) { Write-TaskLog "$($BkFolders[$k][0]) : dossier absent ($src)." 'INFO'; continue }
+                    # fichiers OneDrive non téléchargés (attribut hors connexion) : robocopy les télécharge ; signalé
+                    if ($src -match '(?i)\\OneDrive') { Write-TaskLog "$($BkFolders[$k][0]) est dans OneDrive : les fichiers en ligne seulement sont téléchargés pendant la copie." 'INFO' }
+                    $ok = Copy-Robo $src (Join-Path $dst "Dossiers\$k") @() @('desktop.ini', 'Thumbs.db') @() $(if ($fsys -eq 'FAT32') { @('/MAX:4294967295') } else { @() })
+                    if ($ok) { $man.Dossiers += $k; Write-TaskLog ('{0} : sauvegardé ({1}).' -f $BkFolders[$k][0], $src) 'OK' } else { $ko++ }
+                }
+            }
+        }
+    }
+    # l'application elle-même (installée sur le PC restauré ; lance la restauration sur un PC déployé par la clé)
+    if ($q.Exe -and [IO.File]::Exists("$($q.Exe)")) {
+        try { [IO.File]::Copy("$($q.Exe)", (Join-Path $dst 'Oliv_Maintenance.exe'), $true); Write-TaskLog 'Oliv_Maintenance copiée avec la sauvegarde.' 'OK' } catch { Write-TaskLog "Copie de l'application : $($_.Exception.Message)" 'WARN'; $ko++ }
+    }
+    ConvertTo-Json -InputObject $man -Depth 6 | Set-Content -LiteralPath (Join-Path $dst 'sauvegarde.json') -Encoding UTF8
+    # liste lisible des applications (réinstallées automatiquement / à réinstaller à la main)
+    $txt = @('Applications réinstallées automatiquement (winget / Microsoft Store) :') + @($q.Apps | ForEach-Object { '  ' + $_.Name + '  (' + $_.Id + ')' }) + '' + 'À réinstaller à la main :' + @($q.Others | ForEach-Object { '  ' + $_ })
+    [IO.File]::WriteAllLines((Join-Path $dst 'applications.txt'), [string[]]$txt, [Text.UTF8Encoding]::new($true))
+    $Sync.TaskPct = 100
+    $Sync.CfgDone = $dst
+    Write-TaskLog ('Sauvegarde {0} : {1}. Elle contient des mots de passe (navigateurs, Wi-Fi, identifiants) : la garder en lieu sûr.' -f $(if (Test-BkStop) { 'interrompue' } elseif ($ko) { "terminée avec $ko erreur(s)" } else { 'terminée' }), $dst) $(if ($ko -or (Test-BkStop)) { 'WARN' } else { 'OK' })
+}
+# winget prêt sur un PC tout juste installé : App Installer s'enregistre quelques minutes après la première ouverture de
+# session ; enregistrement demandé puis attente (10 min au plus)
+function Wait-Winget {
+    $wg = Find-Winget; if ($wg) { return $wg }
+    Write-TaskLog 'winget pas encore disponible (PC tout juste installé) : enregistrement d''App Installer et attente, 10 min au plus.' 'INFO'
+    try { Add-AppxPackage -RegisterByFamilyName -MainPackage Microsoft.DesktopAppInstaller_8wekyb3d8bbwe -ErrorAction Stop } catch { Write-TaskLog "Enregistrement d'App Installer : $($_.Exception.Message)" 'INFO' }
+    $lim = [DateTime]::Now.AddMinutes(10)
+    while (-not (Test-BkStop) -and [DateTime]::Now -lt $lim) { $wg = Find-Winget; if ($wg) { Write-TaskLog 'winget disponible.' 'OK'; return $wg }; Start-Sleep -Seconds 10 }
+    $null
+}
+function Invoke-Task_CfgRestore {
+    $q = $Sync.Params.Cfg; $prof = "$($Sync.UserProfile)"; $src = $q.Src; $parts = @($q.Parts)
+    $man = Get-Content -LiteralPath (Join-Path $src 'sauvegarde.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    Write-TaskLog ('Restauration de la sauvegarde de {0} ({1}, {2:dd/MM/yyyy HH:mm}) pour {3}' -f $man.Compte, $man.Poste, [DateTime]$man.Date, $Sync.UserName)
+    $files = @($parts | Where-Object { $_ -in 'Browsers', 'Wifi', 'Printers', 'Pst', 'AppData', 'Folders' })
+    $steps = [math]::Max(1, $files.Count); $i = 0; $ko = 0
+    if ($parts -contains 'Browsers' -or $parts -contains 'Pst') { Close-BkProc (@($BkBrowsers.Values | ForEach-Object { $_.Proc }) + 'OUTLOOK') }
+    foreach ($part in $files) {
+        if (Test-BkStop) { break }
+        $i++; $Sync.TaskPct = [int](100 * ($i - 1) / $steps)
+        switch ($part) {
+            'Browsers' {
+                Write-TaskLog '--- Navigateurs' 'STEP'
+                foreach ($b in @($man.Navigateurs)) {
+                    $from = Join-Path $src "Navigateurs\$b"; if (-not [IO.Directory]::Exists($from) -or -not $BkBrowsers.Contains("$b")) { continue }
+                    if (Copy-Robo $from (Join-Path $prof $BkBrowsers["$b"].Dir)) { Write-TaskLog "$b : restauré (navigateur à installer s'il ne l'est pas encore)." 'OK' } else { $ko++ }
+                }
+                Write-TaskLog 'Mots de passe Chrome / Edge / Brave : lisibles seulement avec les clés Protect du même compte (Identifiants Windows restaurés) ; sinon passer par la synchronisation du navigateur.' 'INFO'
+            }
+            'Wifi' {
+                Write-TaskLog '--- Réseaux Wi-Fi' 'STEP'
+                $n = 0
+                foreach ($f in @([IO.Directory]::GetFiles((Join-Path $src 'Wifi'), '*.xml'))) {
+                    $rc = Invoke-Native (Join-Path $env:windir 'System32\netsh.exe') @('wlan', 'add', 'profile', "filename=`"$f`"", 'user=all')
+                    if ($rc -eq 0) { $n++ } else { $ko++ }
+                }
+                Write-TaskLog ('Réseaux Wi-Fi ajoutés : {0}.' -f $n) 'OK'
+            }
+            'Printers' {
+                Write-TaskLog '--- Imprimantes' 'STEP'
+                $f = Join-Path $src 'Imprimantes\imprimantes.printerExport'; $brm = Join-Path $env:windir 'System32\spool\tools\PrintBrm.exe'
+                if ([IO.File]::Exists($f) -and [IO.File]::Exists($brm)) { $rc = Invoke-Native $brm @('-R', '-F', "`"$f`"", '-O', 'FORCE'); if ($rc -ne 0) { $ko++ } }
+                $cj = Join-Path $src 'Imprimantes\connexions.json'
+                if ([IO.File]::Exists($cj)) {
+                    foreach ($c in @(Get-Content -LiteralPath $cj -Raw -Encoding UTF8 | ConvertFrom-Json)) {
+                        if ("$c" -notmatch '^\\\\[^\\]+\\.+') { continue }
+                        $rc = Invoke-Native (Join-Path $env:windir 'System32\rundll32.exe') @('printui.dll,PrintUIEntry', '/ga', '/n', "`"$c`"")
+                        Write-TaskLog ('{0} : {1}' -f $c, $(if ($rc -eq 0) { 'ajoutée (active à la prochaine ouverture de session)' } else { "code $rc" })) $(if ($rc -eq 0) { 'OK' } else { 'WARN' })
+                    }
+                }
+            }
+            'Pst' {
+                Write-TaskLog '--- Fichiers PST' 'STEP'
+                foreach ($p in @($man.Pst)) {
+                    $old = "$($p.Chemin)"; $from = Join-Path $src "PST\$($p.N)"
+                    $to = $(if ($old.StartsWith("$($man.Profil)\", [StringComparison]::OrdinalIgnoreCase)) { Join-Path $prof $old.Substring("$($man.Profil)".Length + 1) }
+                        elseif ([IO.Directory]::Exists([IO.Path]::GetPathRoot($old))) { $old } else { Join-Path $prof ('Documents\Fichiers Outlook\' + [IO.Path]::GetFileName($old)) })
+                    if (Copy-Robo $from ([IO.Path]::GetDirectoryName($to)) @([IO.Path]::GetFileName($old))) { Write-TaskLog "$to : restauré (à rattacher dans Outlook : Fichier > Ouvrir > Fichier de données Outlook)." 'OK' } else { $ko++ }
+                }
+            }
+            'AppData' {
+                Write-TaskLog '--- Identifiants Windows, coffre, signatures Outlook' 'STEP'
+                foreach ($r in @($man.AppData)) {
+                    $from = Join-Path $src $r; if (-not [IO.Directory]::Exists($from)) { continue }
+                    $x = $(if ($r -like '*\Protect') { @('Preferred') } else { @() })
+                    if (Copy-Robo $from (Join-Path $prof $r) @() $x) { Write-TaskLog "$r : restauré." 'OK' } else { $ko++ }
+                }
+            }
+            'Folders' {
+                Write-TaskLog '--- Dossiers personnels' 'STEP'
+                foreach ($k in @($man.Dossiers)) {
+                    if (Test-BkStop) { break }
+                    $from = Join-Path $src "Dossiers\$k"; if (-not [IO.Directory]::Exists($from) -or -not $BkFolders.Contains("$k")) { continue }
+                    $to = Get-BkFolderPath "$($q.Sid)" $prof "$k"
+                    if (Copy-Robo $from $to) { Write-TaskLog ('{0} : restauré dans {1}.' -f $BkFolders["$k"][0], $to) 'OK' } else { $ko++ }
+                }
+            }
+        }
+    }
+    # applications installées ensuite par la tâche AppInstall (même file) : winget attendu ici sur un PC tout juste installé
+    if (@($Sync.Params.Soft).Count -and -not (Test-BkStop)) { if (-not (Wait-Winget)) { Write-TaskLog 'winget toujours indisponible : installer « App Installer » depuis le Microsoft Store puis relancer la restauration (applications seulement).' 'ERROR'; $ko++ } }
+    # déploiement par la clé : sauvegarde (mots de passe compris) retirée de C:\Oliv_Deploiement une fois restaurée sans erreur
+    if ($q.Deploy -and -not $ko -and -not (Test-BkStop)) {
+        try {
+            $df = Join-Path (Split-Path $src) 'deploiement.json'
+            if ([IO.File]::Exists($df)) { $dj = Get-Content -LiteralPath $df -Raw -Encoding UTF8 | ConvertFrom-Json; $dj.Etat = 'fait'; [IO.File]::WriteAllText($df, (ConvertTo-Json -InputObject $dj -Depth 4), [Text.UTF8Encoding]::new($false)) }
+            Remove-Item -LiteralPath $src -Recurse -Force -ErrorAction Stop
+            Write-TaskLog "Copie de la sauvegarde retirée du PC ($src) : elle contenait des mots de passe. L'originale reste sur la clé USB." 'OK'
+        } catch { Write-TaskLog "Copie de la sauvegarde non retirée ($src) : $($_.Exception.Message). La supprimer à la main." 'WARN' }
+    }
+    $Sync.TaskPct = 100
+    Write-TaskLog ('Restauration des fichiers {0}. Fermer puis rouvrir la session pour tout prendre en compte.' -f $(if (Test-BkStop) { 'interrompue' } elseif ($ko) { "terminée avec $ko erreur(s)" } else { 'terminée' })) $(if ($ko -or (Test-BkStop)) { 'WARN' } else { 'OK' })
+}
+# copie d'une sauvegarde existante vers le dossier de déploiement de la clé (sources\$OEM$\$1\Oliv_Deploiement)
+function Invoke-Task_CfgCopy {
+    $q = $Sync.Params.Cfg
+    Write-TaskLog ('Copie de la sauvegarde {0} vers {1}' -f $q.Src, $q.Dest)
+    $r = Get-BkSize $q.Src
+    if ($r[1] -ge 4GB) { Write-TaskLog 'Fichiers de plus de 4 Go dans la sauvegarde : non copiés (clé en FAT32).' 'WARN' }
+    $ok = Copy-Robo $q.Src $q.Dest @() @() @() @('/MAX:4294967295')
+    Write-TaskLog $(if ($ok) { 'Sauvegarde copiée sur la clé.' } else { 'Copie de la sauvegarde incomplète.' }) $(if ($ok) { 'OK' } else { 'WARN' })
+}
+
 try {
     $Sync.FreeBefore = Get-FreeSpace
     $os = Get-CimInstance Win32_OperatingSystem

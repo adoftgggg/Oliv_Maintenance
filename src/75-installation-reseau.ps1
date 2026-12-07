@@ -16,8 +16,8 @@ function New-InstallCard {
     [void]$sp.Children.Add($d)
     $wp = [Windows.Controls.WrapPanel]::new(); $wp.Margin = New-Thickness 30 0 0 0
     foreach ($x in @(@('Créer une clé USB Windows', { Show-UsbDialog }, 'Télécharge Windows 10 ou 11 chez Microsoft et crée une clé d''installation démarrable, sans compte Microsoft'),
-                     @('Sauvegarder ma configuration', { Save-AppConfig }, 'Enregistre dans un fichier les réglages de l''application et les applications installées sur ce PC'),
-                     @('Restaurer une configuration', { Restore-AppConfig }, 'Remet les réglages d''une configuration sauvegardée puis installe ses applications'))) {
+                     @('Sauvegarder ma configuration', { Save-AppConfig }, 'Choisir ce qu''il faut garder : réglages, applications, navigateurs, Wi-Fi, imprimantes, identifiants, dossiers personnels, Oliv_Maintenance'),
+                     @('Restaurer une configuration', { Restore-AppConfig }, 'Choisir ce qu''il faut remettre d''une sauvegarde : réglages tout de suite, puis fichiers, puis applications'))) {
         $bt = New-Button $x[0]; $bt.Margin = New-Thickness 0 0 8 6; $bt.ToolTip = $x[2]; $bt.Add_Click($x[1]); [void]$wp.Children.Add($bt)
     }
     [void]$sp.Children.Add($wp)
@@ -85,6 +85,10 @@ function Show-UsbDialog {
         </StackPanel>
       </Grid>
       <CheckBox x:Name="Bypass" Margin="0,4,0,0"><TextBlock TextWrapping="Wrap" MaxWidth="460" Text="Autoriser l'installation sur un PC non compatible Windows 11 (TPM 2.0, démarrage sécurisé, mémoire)"/></CheckBox>
+      <DockPanel Margin="0,10,0,0">
+        <Button x:Name="DeployBtn" DockPanel.Dock="Right" Content="Choisir..." Style="{DynamicResource ActionBtn}" MinWidth="96" Height="28" Margin="8,0,0,0" VerticalAlignment="Top"/>
+        <CheckBox x:Name="DeployOn"><StackPanel><TextBlock TextWrapping="Wrap" MaxWidth="400" Text="Remettre ma configuration après l'installation (réglages, applications, fichiers...)"/><TextBlock x:Name="DeployTxt" Foreground="{DynamicResource MutedBrush}" FontSize="12" TextWrapping="Wrap" MaxWidth="400" Text="Sauvegarde de ce PC copiée sur la clé avec Oliv_Maintenance, restauration proposée à la 1re ouverture de session"/></StackPanel></CheckBox>
+      </DockPanel>
       <TextBlock x:Name="Warn" Foreground="{DynamicResource WarnFgBrush}" TextWrapping="Wrap" Margin="0,12,0,0" Text="Tout le contenu de la clé USB choisie sera effacé."/>
       <TextBlock x:Name="Err" Foreground="{DynamicResource ErrFgBrush}" TextWrapping="Wrap" Visibility="Collapsed" Margin="0,8,0,0"/>
     </StackPanel>
@@ -104,10 +108,12 @@ function Show-UsbDialog {
     $dlg.Resources.MergedDictionaries.Add($Window.Resources); $dlg.Owner = $Window
     if ($AppIcon) { $dlg.Icon = $AppIcon }
     Set-DialogLook $dlg 560 0
-    foreach ($n in 'Form', 'Run', 'Ver', 'SrcDl', 'SrcIso', 'IsoTxt', 'IsoBrowse', 'Usb', 'UsbRefresh', 'User', 'Pass', 'Bypass', 'Err', 'Phase', 'Bar', 'Detail', 'Ok', 'Cancel') { $UsbUI[$n] = $dlg.FindName($n) }
+    foreach ($n in 'Form', 'Run', 'Ver', 'SrcDl', 'SrcIso', 'IsoTxt', 'IsoBrowse', 'Usb', 'UsbRefresh', 'User', 'Pass', 'Bypass', 'DeployOn', 'DeployBtn', 'DeployTxt', 'Err', 'Phase', 'Bar', 'Detail', 'Ok', 'Cancel') { $UsbUI[$n] = $dlg.FindName($n) }
     Register-IdleBar $UsbUI.Bar
-    $UsbUI.Win = $dlg; $UsbUI.Iso = $null
-    $UsbUI.Bypass.Style = $Window.FindResource('TaskCheck')
+    $UsbUI.Win = $dlg; $UsbUI.Iso = $null; $UsbUI.Deploy = $null
+    $UsbUI.Bypass.Style = $Window.FindResource('TaskCheck'); $UsbUI.DeployOn.Style = $Window.FindResource('TaskCheck')
+    $UsbUI.DeployBtn.Add_Click({ Show-CfgDeployChoice })
+    $UsbUI.DeployOn.Add_Click({ if ($UsbUI.DeployOn.IsChecked -and -not $UsbUI.Deploy) { $UsbUI.DeployOn.IsChecked = $false; Show-CfgDeployChoice } })
     foreach ($v in 'Windows 11', 'Windows 10') { [void]$UsbUI.Ver.Items.Add($v) }; $UsbUI.Ver.SelectedIndex = 0
     $UsbUI.Ver.Add_SelectionChanged({ $UsbUI.Bypass.Visibility = $(if ($UsbUI.Ver.SelectedIndex -eq 0) { 'Visible' } else { 'Collapsed' }) })
     $UsbUI.User.Text = ($env:USERNAME -replace '[^\w.-]', '')
@@ -154,7 +160,7 @@ function Start-UsbCreation {
     $win11 = $UsbUI.Ver.SelectedIndex -eq 0
     $Sync.UsbCancel = $false
     $Sync.UsbParams = @{ Win = $(if ($win11) { '11' } else { '10' }); Iso = $(if ($UsbUI.SrcIso.IsChecked) { $UsbUI.Iso } else { $null }); Disk = [int]$sel.Tag; DiskId = $did
-        Xml = (New-UnattendXml $u $UsbUI.Pass.Password ($win11 -and [bool]$UsbUI.Bypass.IsChecked)); Dl = (Join-Path $UserProfilePath 'Downloads'); Tools = $GameDir }
+        Xml = (New-UnattendXml $u $UsbUI.Pass.Password ($win11 -and [bool]$UsbUI.Bypass.IsChecked) ([bool]$UsbUI.DeployOn.IsChecked -and $UsbUI.Deploy)); Dl = (Join-Path $UserProfilePath 'Downloads'); Tools = $GameDir }
     $Sync.Usb = [hashtable]::Synchronized(@{ Phase = 'Préparation'; Pct = -1; Detail = ''; Done = $false; Ok = $false; Msg = ''; Tech = '' })
     $UsbUI.Form.Visibility = 'Collapsed'; $UsbUI.Run.Visibility = 'Visible'; $UsbUI.Ok.Visibility = 'Collapsed'; $UsbUI.Cancel.Content = 'Interrompre'
     Write-UiLog ('Clé USB Windows {0} : création lancée sur « {1} ».' -f $Sync.UsbParams.Win, $sel.Content) 'APP'
@@ -174,6 +180,8 @@ $BgJobDone['Usb'] = {
     if (-not $ok -and $s -and $s.Tech) { Write-FileLog "Clé USB Windows : détail de l'échec : $($s.Tech)" 'ERROR' }
     Write-UiLog $(if ($ok) { "Clé USB Windows prête : $($s.Msg)" } else { "Clé USB Windows : échec - $(if ($s) { $s.Msg } else { 'tâche interrompue' })" }) $(if ($ok) { 'OK' } else { 'ERROR' })
     Add-SessionEvent 'Maintenance' 'Clé USB d''installation de Windows' $(if ($ok) { 'créée' } else { 'échec' }) $(if ($ok) { 'ok' } else { 'error' })
+    $dep = $ok -and $UsbUI.DeployOn -and $UsbUI.DeployOn.IsChecked -and $UsbUI.Deploy -and (Start-CfgDeploy "$($s.Root)")
+    if ($dep) { $s.Msg += "`n`nDéploiement : sauvegarde de ce PC en cours d'écriture sur la clé (Journal) ; ne pas retirer la clé avant la fin." }
     if ($UsbUI.Win) {
         $UsbUI.Phase.Text = $(if ($ok) { 'Clé prête' } else { 'Échec' }); $UsbUI.Bar.IsIndeterminate = $false; $UsbUI.Bar.Value = $(if ($ok) { 100 } else { 0 })
         $UsbUI.Detail.Text = $(if ($ok) { "$($s.Msg)`n`nDémarrer le PC à installer sur la clé (menu de démarrage : F12, F11, F8 ou Échap selon la marque)." } else { "$(if ($s) { $s.Msg } else { 'tâche interrompue' })" })
@@ -285,7 +293,7 @@ try {
     if (-not $part.DriveLetter -or "$($part.DriveLetter)" -eq [char]0) { Add-PartitionAccessPath -DiskNumber $p.Disk -PartitionNumber $part.PartitionNumber -AssignDriveLetter -ErrorAction Stop; Start-Sleep -Seconds 2; $part = Get-Partition -DiskNumber $p.Disk -PartitionNumber $part.PartitionNumber }
     $fs = "$((Get-Volume -Partition $part -ErrorAction SilentlyContinue).FileSystem)"
     if ($fs -ne 'FAT32') { throw "formatage FAT32 non effectué (système de fichiers : $(if ($fs) { $fs } else { 'aucun' }), diskpart code $dpc) : $dpTxt" }
-    $dst = "$($part.DriveLetter):\"
+    $dst = "$($part.DriveLetter):\"; $st.Root = $dst
     Test-UsbCancel
     # 4. copie des fichiers de l'ISO (install.wim > 4 Go découpé par DISM)
     Set-UsbState 'Copie des fichiers de Windows' 0 'Montage de l''image ISO'
@@ -380,7 +388,7 @@ finally {
 '@
 # Fichier de réponses : passes windowsPE (langue, contrat, contrôles levés en option), specialize (BypassNRO), oobeSystem
 # (langue, écrans de compte en ligne masqués, compte local administrateur, fuseau horaire). Architecture amd64.
-function New-UnattendXml([string]$User, [string]$Pass, [bool]$Bypass) {
+function New-UnattendXml([string]$User, [string]$Pass, [bool]$Bypass, [bool]$Deploy) {
     $e = { param($t) [Security.SecurityElement]::Escape("$t") }
     $lang = [Globalization.CultureInfo]::CurrentCulture.Name; if (-not $lang) { $lang = 'fr-FR' }
     $ui = [Globalization.CultureInfo]::CurrentUICulture.Name; if (-not $ui) { $ui = $lang }
@@ -436,7 +444,10 @@ function New-UnattendXml([string]$User, [string]$Pass, [bool]$Bypass) {
           </LocalAccount>
         </LocalAccounts>
       </UserAccounts>
-      <TimeZone>$(& $e $tz)</TimeZone>
+      <TimeZone>$(& $e $tz)</TimeZone>$(if ($Deploy) { '
+      <FirstLogonCommands>
+        <SynchronousCommand wcm:action="add"><Order>1</Order><Description>Oliv_Maintenance</Description><CommandLine>cmd /c if exist "%SystemDrive%\Oliv_Deploiement\Oliv_Maintenance.exe" start "" "%SystemDrive%\Oliv_Deploiement\Oliv_Maintenance.exe"</CommandLine></SynchronousCommand>
+      </FirstLogonCommands>' })
     </component>
   </settings>
 </unattend>
@@ -444,8 +455,6 @@ function New-UnattendXml([string]$User, [string]$Pass, [bool]$Bypass) {
 }
 
 # ---- configuration sauvegardée : même exportation et même importation que Paramètres (81-parametres.ps1), un seul format
-function Save-AppConfig { Export-PcConfig }
-function Restore-AppConfig { Import-PcConfig }
 
 # ---------- Ports ouverts et connexions (onglet Sécurité) : écoutes TCP accessibles depuis le réseau (hors boucle locale)
 # avec le programme qui écoute ; ports connus de Windows nommés et en gris, les autres en orange (à vérifier).

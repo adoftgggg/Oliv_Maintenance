@@ -222,6 +222,8 @@ function Start-MainWindow {
         [void]$Window.Dispatcher.BeginInvoke([Action]{ try { Hide-MainWindow } catch { Write-Ignored 'Démarrage réduit' $_ } }, [Windows.Threading.DispatcherPriority]::Loaded)
     } else { $Window.Show() }
     if ($FirstRun) { [void]$Window.Dispatcher.BeginInvoke([Action]{ try { Show-FirstRun } catch { Write-Ignored 'Premier lancement' $_ } }, [Windows.Threading.DispatcherPriority]::ApplicationIdle) }
+    # PC installé avec une clé préparée par l'application : restauration proposée (C:\Oliv_Deploiement)
+    [void]$Window.Dispatcher.BeginInvoke([Action]{ try { Test-CfgDeploy } catch { Write-Ignored 'Déploiement préparé sur la clé' $_ } }, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
     [void]$Window.Dispatcher.BeginInvoke([Action]{ try { Update-AutoStart } catch { Write-Ignored 'Lancement à l''ouverture de session' $_ } }, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
 }
 

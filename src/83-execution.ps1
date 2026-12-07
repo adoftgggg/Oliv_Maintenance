@@ -116,6 +116,7 @@ function Complete-Run {
         if ($Sync.WgRunning -or $BgJobs.ContainsKey('Soft')) { $SoftUI.RelistAfter = $true }
         else { try { Start-SoftSearch -ListOnly } catch { Write-Ignored 'Actualisation de Mes applications' $_ } }
     }
+    if ($Sync.Selected -contains 'CfgBackup') { try { Complete-CfgBackup } catch { Write-Ignored 'Sauvegarde de la configuration' $_ } }
     if ($Sync.Selected -contains 'AppInstall') { try { Complete-AppsInstall } catch { Write-Ignored 'Onglet Applications' $_ } }
     if ($Sync.Selected -contains 'SoftUpgrade') {
         try { Update-SoftRunRow } catch { Write-Ignored 'Fenêtre Logiciels' $_ }

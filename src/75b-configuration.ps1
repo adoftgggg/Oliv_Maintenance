@@ -1,0 +1,511 @@
+# ---------- Sauvegarde et restauration de la configuration (Maintenance > Installation propre de Windows), éléments choisis
+# dans une fenêtre à cases à cocher (reprise de la sauvegarde du poste de la version PRO, complétée) :
+#  - lus par l'interface : réglages de Windows faits avec l'application, paramètres de l'application, applications ;
+#  - copiés par la tâche CfgBackup (20c-taches-worker.ps1) : navigateurs, Wi-Fi, imprimantes, PST, identifiants, dossiers.
+# Applications : celles que winget ou le Microsoft Store savent réinstaller sont cochées et réinstallées automatiquement à
+# la restauration (tâche AppInstall) ; les autres sont listées dans applications.txt (à réinstaller à la main).
+# Déploiement : la fenêtre de la clé USB prépare sur la clé un dossier sources\$OEM$\$1\Oliv_Deploiement (copié par
+# l'installation de Windows dans C:\Oliv_Deploiement) avec l'exe de l'application, la sauvegarde et les choix ; ouvert à la
+# 1re ouverture de session (FirstLogonCommands de autounattend.xml), restauration proposée en un clic.
+$CfgParts = [ordered]@{
+    Self      = @('Oliv_Maintenance', 'L''application elle-même : copiée avec la sauvegarde, installée sur le PC restauré (raccourcis Bureau et menu Démarrer)', 'ui')
+    Reglages  = @('Réglages de Windows', 'Réglages faits avec l''application : confidentialité, interface, performances, mises à jour...', 'ui')
+    Interface = @('Paramètres de l''application', 'Thème, taille, démarrage, ouverture de session, onglets et cartes masqués, ordre des cartes', 'ui')
+    Apps      = @('Applications', 'Réinstallées automatiquement par winget ou le Microsoft Store (liste ci-dessous)', 'ui')
+    Browsers  = @('Navigateurs', 'Chrome, Edge, Brave, Opera, Vivaldi, Firefox : favoris, mots de passe, historique, préférences (fermés pendant la copie)', 'file')
+    Wifi      = @('Réseaux Wi-Fi', 'Réseaux enregistrés avec leur clé, reconnectés automatiquement', 'file')
+    Printers  = @('Imprimantes', 'Imprimantes, pilotes et ports (PrintBrm, outil de Microsoft), imprimantes partagées', 'file')
+    Pst       = @('Fichiers PST d''Outlook', 'PST rattachés aux profils Outlook et ceux des dossiers habituels (Outlook fermé pendant la copie)', 'file')
+    AppData   = @('Identifiants Windows et signatures', 'Gestionnaire d''identifiants, coffre, clés de chiffrement du compte, signatures Outlook', 'file')
+    Folders   = @('Dossiers personnels', 'Copie des dossiers cochés ci-dessous (peut être volumineux)', 'file')
+}
+$CfgFolders = [ordered]@{ Desktop = @('Bureau', $true); Documents = @('Documents', $true); Pictures = @('Images', $true); Music = @('Musique', $false); Videos = @('Vidéos', $false); Downloads = @('Téléchargements', $false) }
+# composants et runtimes : listés décochés (réinstallés au besoin par les applications qui les demandent)
+$CfgAppSkip = '^(Microsoft\.(VCRedist|VCLibs|DotNet|WindowsAppRuntime|UI\.Xaml|AppInstaller|DesktopAppInstaller|EdgeWebView2Runtime|Edge|Edge\.Update|OneDrive|Teams\.Classic|WindowsTerminal|DirectX)|Oliv)'
+$CfgOtherSkip = '(?i)^(Photos|Microsoft Photos|Paint|Bloc-notes|Notepad|Calculatrice|Horloge|Caméra|Pense-bêtes|Lecteur multimédia|Outil Capture.*|Capture d.écran.*|Microsoft Store|Xbox.*|Courrier et calendrier|Météo|Cartes|Enregistreur.*|Terminal|Windows (Security|Terminal|Media Player)|Sécurité Windows)$|^(Microsoft (Visual C\+\+|\.NET|Edge|Update Health|Windows Desktop Runtime|GameInput)|Windows (SDK|Driver|App Runtime|Subsystem)|Mise à jour|Update for|Security Update)|pilote|driver|runtime|redistributable|realtek|dolby|intel\(r\)|synaptics|elan |nvidia|amd (software|chipset)|vantage|dell (peripheral|core|support|update|command)|hp (support|smart)|bios|firmware|support ?assist|trackpoint|preboot|uup|webview2'
+$CfgDeployDir = Join-Path $env:SystemDrive 'Oliv_Deploiement'
+$CfgUI = @{}
+
+# données lues par l'interface (réglages, paramètres, onglets et cartes masqués)
+function Get-CfgUiData {
+    New-DeferredPage
+    $tw = [ordered]@{}; foreach ($r in @($TweakRows)) { if ($r.Tweak -and $r.Enabled -and $null -ne $r.Current) { $tw["$($r.Tweak.Id)"] = $r.Current } }
+    @{ Reglages = $tw; Interface = (Get-AppPref); OngletsMasques = @($HiddenTabs); CartesMasquees = @($HiddenCards) }
+}
+# applications de ce PC : réinstallables (Id winget ou Microsoft Store) et autres (noms) ; $null si l'inventaire n'est pas prêt
+function Get-CfgAppList {
+    if (-not $AppsUI.Built) { try { New-AppsPage } catch { Write-Ignored 'Catalogue Applications' $_ } }
+    if (-not (Test-AppsInventoryReady)) { return $null }
+    $auto = [ordered]@{}; $other = [Collections.Generic.List[string]]::new()
+    foreach ($a in @($Sync.WgResult.Apps)) {
+        $id = "$($a.Id)"
+        if ("$($a.Src)" -eq 'winget' -and $id -and $id -notmatch '^(MSIX|ARP)\\') {
+            if (-not $auto.Contains($id)) { $auto[$id] = @{ Id = $id; Name = "$($a.Name)"; Source = $(if ("$($a.SrcLabel)" -match 'Store') { 'msstore' } else { 'winget' }); Note = $(if ($a.Match) { 'correspondance par le nom' } else { '' }) } }
+        # à réinstaller à la main : logiciels classiques seulement (applications du Store préinstallées, composants de
+        # Windows, pilotes et outils du constructeur exclus : réinstallés par Windows ou par les pilotes)
+        } elseif ("$($a.Name)" -and $id -notmatch '^MSIX\\' -and "$($a.Src)" -ne 'store' -and "$($a.Name)" -notmatch $CfgOtherSkip) { $other.Add(("$($a.Name)" -replace '\s+', ' ').Trim()) }
+    }
+    if ($AppsUI.Installed) {
+        foreach ($id in @($AppsUI.Installed)) {
+            $t = $AppsUI.Tiles["$id"]; if (-not $t -or $auto.Contains("$id")) { continue }
+            $auto["$id"] = @{ Id = "$id"; Name = "$($t.A[0])"; Source = $(if ($t.A.Count -gt 4 -and "$($t.A[4])" -eq 'msstore') { 'msstore' } else { 'winget' }); Note = '' }
+        }
+    }
+    @{ Auto = @($auto.Values | Sort-Object { Get-CfgAppLabel $_ }); Others = @($other | Sort-Object -Unique) }
+}
+# applications du catalogue absentes de la liste (déploiement : applications à ajouter au nouveau PC)
+function Get-CfgCatalogExtra($Have) {
+    if (-not $AppsUI.Built) { try { New-AppsPage } catch { Write-Ignored 'Catalogue Applications' $_ } }
+    @(foreach ($id in @($AppsUI.Tiles.Keys)) {
+        if ($Have -contains "$id") { continue }
+        $t = $AppsUI.Tiles["$id"]
+        @{ Id = "$id"; Name = "$($t.A[0])"; Source = $(if ($t.A.Count -gt 4 -and "$($t.A[4])" -eq 'msstore') { 'msstore' } else { 'winget' }); Note = "$($t.A[3])" }
+    }) | Sort-Object { Get-CfgAppLabel $_ }
+}
+# éléments présents dans une sauvegarde (sauvegarde.json, ancienne configuration .json)
+function Get-CfgManPart($Man) {
+    $p = [Collections.Generic.List[string]]::new()
+    if ($Man.Exe) { $p.Add('Self') }
+    if ($Man.Reglages -and @($Man.Reglages.PSObject.Properties).Count) { $p.Add('Reglages') }
+    if ($Man.Interface -or @($Man.OngletsMasques).Count -or @($Man.CartesMasquees).Count) { $p.Add('Interface') }
+    if (@($Man.Applications).Count) { $p.Add('Apps') }
+    foreach ($k in 'Browsers', 'Wifi', 'Printers', 'Pst', 'AppData', 'Folders') { if (@($Man.Parties) -contains $k) { $p.Add($k) } }
+    @($p)
+}
+# application d'une sauvegarde : Id + nom + source (format actuel) ou identifiant du catalogue seul (ancien format)
+function ConvertTo-CfgApp($A) {
+    if ($A -is [string]) {
+        $t = $AppsUI.Tiles["$A"]; if (-not $t) { return $null }
+        return @{ Id = "$A"; Name = "$($t.A[0])"; Source = $(if ($t.A.Count -gt 4 -and "$($t.A[4])" -eq 'msstore') { 'msstore' } else { 'winget' }); Note = '' }
+    }
+    if (-not "$($A.Id)") { return $null }
+    @{ Id = "$($A.Id)"; Name = $(if ("$($A.Name)") { "$($A.Name)" } else { "$($A.Id)" }); Source = $(if ("$($A.Source)" -eq 'msstore') { 'msstore' } else { 'winget' }); Note = '' }
+}
+# élément de la tâche AppInstall (même forme que l'installation depuis le catalogue)
+function ConvertTo-CfgSoftItem($A) {
+    $ms = "$($A.Source)" -eq 'msstore'
+    @{ Name = "$($A.Name)"; Id = "$($A.Id)"; Src = 'winget'; Source = $(if ($ms) { 'msstore' } else { '' }); Pfn = ''; From = ''; To = 'dernière version'; Match = $true; Install = $true; Unknown = $false; User = ($ms -or $AppUserScope.Contains("$($A.Id)")) }
+}
+
+# Fenêtre de choix : Mode Save (sauvegarde de ce PC), Deploy (préparation de la clé USB), Restore (sauvegarde $Man).
+# Renvoie @{ Parts; Apps; Others; Folders; Dest } ou $null (annulé)
+function Show-CfgDialog([string]$Mode, $Man, [string]$Title, [string]$Intro) {
+    $x = [xml]@'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Oliv_Maintenance" Width="780" Height="760" WindowStartupLocation="CenterOwner" ResizeMode="CanResize" MinWidth="600" MinHeight="420"
+        ShowInTaskbar="False" Background="{DynamicResource BgBrush}" Foreground="{DynamicResource FgBrush}" FontFamily="Segoe UI" FontSize="13" UseLayoutRounding="True">
+  <DockPanel>
+    <Border DockPanel.Dock="Bottom" Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Padding="22,12,22,12">
+      <DockPanel>
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+          <Button x:Name="Ok" Style="{DynamicResource PrimaryBtn}" MinWidth="130" Margin="8,0,0,0"/>
+          <Button x:Name="Cancel" Content="Annuler" Style="{DynamicResource ActionBtn}" MinWidth="96" Margin="8,0,0,0" IsCancel="True"/>
+        </StackPanel>
+        <TextBlock x:Name="Sum" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"/>
+      </DockPanel>
+    </Border>
+    <StackPanel DockPanel.Dock="Top" Margin="22,18,22,8">
+      <TextBlock x:Name="Head" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap"/>
+      <TextBlock x:Name="Intro" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+      <DockPanel x:Name="DestRow" Margin="0,12,0,0">
+        <TextBlock Text="Destination" VerticalAlignment="Center" Width="96"/>
+        <Button x:Name="DestBtn" DockPanel.Dock="Right" Content="Parcourir..." Style="{DynamicResource ActionBtn}" MinWidth="100" Height="30" Margin="8,0,0,0"/>
+        <TextBox x:Name="Dest" IsReadOnly="True" Padding="6,5" Background="{DynamicResource PanelBrush}" Foreground="{DynamicResource FgBrush}" BorderBrush="{DynamicResource LineBrush}"/>
+      </DockPanel>
+    </StackPanel>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="22,4,10,10">
+      <StackPanel x:Name="Body" Margin="0,0,12,0"/>
+    </ScrollViewer>
+  </DockPanel>
+</Window>
+'@
+    $dlg = [Windows.Markup.XamlReader]::Load([System.Xml.XmlNodeReader]::new($x))
+    $dlg.Resources.MergedDictionaries.Add($Window.Resources)
+    $own = Get-ActiveAppWindow; if ($own) { $dlg.Owner = $own } else { $dlg.WindowStartupLocation = 'CenterScreen' }
+    if ($AppIcon) { $dlg.Icon = $AppIcon }
+    # barre de titre de l'application (comme le moniteur, l'espace disque...) : icône, nom de la fenêtre, boutons
+    $dlg.Title = $Title
+    Set-ChildWindow $dlg 'Configuration'
+    $u = @{ Win = $dlg; Mode = $Mode; Checks = [ordered]@{}; Apps = [Collections.Generic.List[object]]::new(); Fold = [ordered]@{}; Res = $null; Others = @() }
+    foreach ($n in 'Ok', 'Cancel', 'Sum', 'Head', 'Intro', 'DestRow', 'DestBtn', 'Dest', 'Body') { $u[$n] = $dlg.FindName($n) }
+    $CfgUI.D = $u
+    $u.Head.Text = $Title; $u.Intro.Text = $Intro
+    $u.Ok.Content = @{ Save = 'Sauvegarder'; Deploy = 'Valider'; Restore = 'Restaurer' }[$Mode]
+    if ($Mode -ne 'Save') { $u.DestRow.Visibility = 'Collapsed' }
+    $u.DestBtn.Add_Click({ $d = Select-Folder 'Dossier de destination (clé USB, disque externe, partage réseau)' '' $CfgUI.D.Win; if ($d) { $CfgUI.D.Dest.Text = $d; Update-CfgSum } })
+    # éléments proposés : tous (sauvegarde, déploiement) ou ceux de la sauvegarde (restauration)
+    $have = $(if ($Mode -eq 'Restore') { @(Get-CfgManPart $Man) } else { @($CfgParts.Keys) })
+    $apps = @(); $extra = @(); $inst = $null
+    if ($Mode -eq 'Restore') {
+        $apps = @(@($Man.Applications) | ForEach-Object { ConvertTo-CfgApp $_ } | Where-Object { $_ })
+        # applications déjà présentes : inventaire du PC si connu (sinon toutes cochées, winget saute celles déjà installées)
+        if ($Sync.WgResult -and @($Sync.WgResult.Apps).Count) { $inst = [Collections.Generic.HashSet[string]]::new([string[]]@($Sync.WgResult.Apps | ForEach-Object { "$($_.Id)" }), [StringComparer]::OrdinalIgnoreCase); if ($AppsUI.Installed) { foreach ($i in $AppsUI.Installed) { [void]$inst.Add("$i") } } }
+        $u.Others = @($Man.AutresApplications)
+    } else {
+        $l = Get-CfgAppList
+        if (-not $l) { Show-Info 'Inventaire des applications installées en cours : recommencer dans un instant.'; return $null }
+        $apps = @($l.Auto); $u.Others = @($l.Others)
+        if ($Mode -eq 'Deploy') { $extra = @(Get-CfgCatalogExtra @($apps | ForEach-Object { $_.Id })) }
+    }
+    $mk = {
+        param($Text, $Sub, [bool]$On, [bool]$Enabled = $true)
+        $cb = New-CfgCheck; $cb.IsChecked = $On; $cb.IsEnabled = $Enabled; $cb.Margin = New-Thickness 0 6 0 6
+        $sp = [Windows.Controls.StackPanel]::new()
+        $t1 = New-Text $Text; $t1.FontWeight = [Windows.FontWeights]::SemiBold; $t1.TextWrapping = 'Wrap'; [void]$sp.Children.Add($t1)
+        if ($Sub) { $t2 = New-Text $Sub 'Muted'; $t2.FontSize = 12; $t2.TextWrapping = 'Wrap'; [void]$sp.Children.Add($t2) }
+        $cb.Content = $sp; $cb.SetResourceReference([Windows.Controls.Control]::ForegroundProperty, 'FgBrush')
+        $cb.Add_Click({ Update-CfgSum })
+        $cb
+    }
+    foreach ($k in $CfgParts.Keys) {
+        if ($have -notcontains $k) { continue }
+        # coché par défaut : tout sauf les dossiers personnels (volumineux) ; restauration d'un déploiement : choix faits sur la clé
+        $on = $(if ($Man -and $Man.Deploy) { @($Man.Deploy.Parts) -contains $k } else { $k -ne 'Folders' })
+        $sub = $CfgParts[$k][1]
+        if ($k -eq 'Reglages' -and $Mode -eq 'Restore') { $sub = '{0} réglages enregistrés, seuls ceux qui diffèrent de ce PC sont modifiés (instantané pris avant)' -f @($Man.Reglages.PSObject.Properties).Count }
+        if ($k -eq 'Self' -and $Mode -eq 'Deploy') { $sub = 'Toujours copiée sur la clé (elle lance la restauration) ; cochée : installée sur le nouveau PC avec ses raccourcis' }
+        if ($k -eq 'Self' -and $Mode -eq 'Restore') { $sub = 'Installée sur ce PC : raccourcis Bureau et menu Démarrer, ouverture de session selon les paramètres' }
+        $cb = & $mk $CfgParts[$k][0] $sub $on
+        [void]$u.Body.Children.Add($cb); $u.Checks[$k] = $cb
+        if ($k -eq 'Folders') {
+            $wp = [Windows.Controls.WrapPanel]::new(); $wp.Margin = New-Thickness 28 0 0 8
+            $fl = $(if ($Mode -eq 'Restore') { @($Man.Dossiers) } else { @($CfgFolders.Keys) })
+            foreach ($f in $fl) {
+                if (-not $CfgFolders.Contains("$f")) { continue }
+                $fc = New-CfgCheck; $fc.Content = (New-CfgLabel $CfgFolders["$f"][0]); $fc.IsChecked = ($Mode -eq 'Restore' -or $CfgFolders["$f"][1]); $fc.Margin = New-Thickness 0 2 18 2
+                $fc.SetResourceReference([Windows.Controls.Control]::ForegroundProperty, 'FgBrush'); $fc.Add_Click({ Update-CfgSum })
+                if ($Mode -eq 'Restore') { $fc.IsEnabled = $false }
+                [void]$wp.Children.Add($fc); $u.Fold["$f"] = $fc
+            }
+            [void]$u.Body.Children.Add($wp)
+        }
+        if ($k -eq 'Apps') {
+            $box = [Windows.Controls.Border]::new(); $box.Margin = New-Thickness 28 2 0 8; $box.Padding = New-Thickness 10 8 10 8; $box.CornerRadius = [Windows.CornerRadius]::new(6); $box.BorderThickness = New-Thickness 1 1 1 1
+            $box.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'PanelBrush'); $box.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'LineBrush')
+            $bs = [Windows.Controls.StackPanel]::new(); $box.Child = $bs
+            $bar = [Windows.Controls.WrapPanel]::new(); $bar.Margin = New-Thickness 0 0 0 6
+            foreach ($bx in @(@('Tout cocher', $true), @('Tout décocher', $false))) {
+                $b = New-Button $bx[0]; $b.Height = 26; $b.Margin = New-Thickness 0 0 8 0; $b.Tag = $bx[1]
+                $b.Add_Click({ param($s, $e) foreach ($c in $CfgUI.D.Apps) { if ($c.Cb.IsEnabled -and $c.Cb.Visibility -eq 'Visible') { $c.Cb.IsChecked = [bool]$s.Tag } }; Update-CfgSum })
+                [void]$bar.Children.Add($b)
+            }
+            $q = [Windows.Controls.TextBox]::new(); $q.Width = 220; $q.Height = 26; $q.Padding = New-Thickness 6 3 6 3; $q.ToolTip = 'Filtrer la liste'
+            foreach ($pp in @(@([Windows.Controls.Control]::BackgroundProperty, 'BgBrush'), @([Windows.Controls.Control]::ForegroundProperty, 'FgBrush'), @([Windows.Controls.Control]::BorderBrushProperty, 'LineBrush'), @([Windows.Controls.Primitives.TextBoxBase]::CaretBrushProperty, 'FgBrush'))) { $q.SetResourceReference($pp[0], $pp[1]) }
+            $q.Add_TextChanged({ param($s, $e) $t = "$($s.Text)".Trim(); foreach ($c in $CfgUI.D.Apps) { $c.Cb.Visibility = $(if (-not $t -or $c.A.Name -like "*$t*" -or $c.A.Id -like "*$t*") { 'Visible' } else { 'Collapsed' }) } })
+            [void]$bar.Children.Add($q)
+            [void]$bs.Children.Add($bar)
+            $addList = {
+                param($List, $Head, [bool]$Default)
+                if (-not @($List).Count) { return }
+                $h = New-Text $Head; $h.FontWeight = [Windows.FontWeights]::SemiBold; $h.Margin = New-Thickness 0 10 0 4; [void]$bs.Children.Add($h)
+                $g = New-CfgGrid
+                foreach ($a in @($List | Sort-Object { Get-CfgAppLabel $_ })) {
+                    $done = $inst -and $inst.Contains("$($a.Id)")
+                    $on = $(if ($done) { $false } elseif ($Man -and $Man.Deploy) { @($Man.Deploy.Apps) -contains "$($a.Id)" } elseif ($Default) { "$($a.Id)" -notmatch $CfgAppSkip } else { $false })
+                    $c = New-CfgCheck; $c.IsChecked = $on; $c.Margin = New-Thickness 0 0 12 0
+                    # identifiant winget / Microsoft Store affiché (nom de l'application au survol)
+                    $c.Content = New-CfgLabel ((Get-CfgAppLabel $a) + $(if ($done) { '  (déjà installée)' } else { '' })); $c.Content.ToolTip = $null; $c.ToolTip = ('{0}{1}' -f $(if ("$($a.Source)" -eq 'msstore') { "$($a.Name)`nMicrosoft Store : $($a.Id)" } else { $a.Name }), $(if ($a.Note) { "`n$($a.Note)" } else { '' }))
+                    $c.SetResourceReference([Windows.Controls.Control]::ForegroundProperty, 'FgBrush')
+                    if ($done) { $c.IsEnabled = $false }
+                    $c.Add_Click({ Update-CfgSum })
+                    [void]$g.Children.Add($c); $CfgUI.D.Apps.Add(@{ Cb = $c; A = $a })
+                }
+                [void]$bs.Children.Add($g)
+                if (-not $CfgUI.D.AutoGrid) { $CfgUI.D.AutoGrid = $g }
+            }
+            & $addList $apps $(if ($Mode -eq 'Restore') { 'Applications de la sauvegarde' } else { 'Applications de ce PC réinstallables automatiquement (runtimes et composants décochés)' }) $true
+            & $addList $extra 'Autres applications du catalogue, à ajouter au nouveau PC' $false
+            # à réinstaller à la main : même grille, repliée (liste aussi écrite dans applications.txt)
+            if (@($u.Others).Count) {
+                $ex = [Windows.Controls.Expander]::new(); $ex.Margin = New-Thickness 0 12 0 0; $ex.SetResourceReference([Windows.Controls.Control]::ForegroundProperty, 'FgBrush')
+                $eh = New-Text ''; $eh.FontWeight = [Windows.FontWeights]::SemiBold; $eh.TextWrapping = 'Wrap'; $ex.Header = $eh; $u.OtherHead = $eh
+                $og = New-CfgGrid; $og.Margin = New-Thickness 22 6 0 0; $u.OtherGrid = $og; $u.OtherRows = [ordered]@{}
+                foreach ($n in @($u.Others)) { $ot = New-CfgLabel "$n"; $ot.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush'); $ot.Margin = New-Thickness 0 0 12 0; [void]$og.Children.Add($ot); $u.OtherRows["$n"] = $ot }
+                $ex.Content = $og; [void]$bs.Children.Add($ex)
+                Update-CfgOtherHead
+                # vraie recherche dans les catalogues winget et Microsoft Store (sauvegarde, déploiement)
+                if ($Mode -ne 'Restore') { Start-CfgScan @($u.Others) }
+            }
+            [void]$u.Body.Children.Add($box)
+        }
+    }
+    if (-not $u.Checks.Count) { Show-Info 'Rien à restaurer dans cette sauvegarde.' 'Warn'; return $null }
+    $warn = New-Text $(if ($Mode -eq 'Restore') { 'Les fichiers du même nom sont remplacés (favoris, mots de passe et profils des navigateurs compris). Navigateurs et Outlook sont fermés pendant la copie.' } else { 'La sauvegarde contient des mots de passe (navigateurs, Wi-Fi, identifiants) : la garder en lieu sûr.' }) 'Muted'
+    $warn.TextWrapping = 'Wrap'; $warn.Margin = New-Thickness 0 10 0 0; $warn.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'WarnFgBrush'); [void]$u.Body.Children.Add($warn)
+    $u.Cancel.Add_Click({ $CfgUI.D.Win.Close() })
+    $u.Ok.Add_Click({
+        $d = $CfgUI.D; $r = Get-CfgSelection
+        if (-not $r.Parts.Count) { Show-Toast 'Cocher au moins un élément' $false; return }
+        if ($r.Parts -contains 'Apps' -and -not $r.Apps.Count) { $r.Parts = @($r.Parts | Where-Object { $_ -ne 'Apps' }) }
+        if ($r.Parts -contains 'Folders' -and -not $r.Folders.Count) { $r.Parts = @($r.Parts | Where-Object { $_ -ne 'Folders' }) }
+        if ($d.Mode -eq 'Save' -and -not $r.Dest) { Show-Toast 'Choisir la destination de la sauvegarde' $false; return }
+        $d.Res = $r; $d.Win.Close()
+    })
+    Update-CfgSum
+    [void]$dlg.ShowDialog()
+    $res = $u.Res; $CfgUI.D = $null
+    $res
+}
+# cases et grilles de la fenêtre : même style partout, 2 colonnes de largeur fixe, une ligne par nom (coupé avec « ... »,
+# nom complet au survol) : lignes de hauteur égale et colonnes alignées (avant : grille uniforme, hauteur de ligne prise
+# sur l'élément le plus haut, décalages entre les listes)
+function New-CfgCheck {
+    $c = [Windows.Controls.CheckBox]::new(); $c.Style = $Window.FindResource('TaskCheck'); $c.VerticalContentAlignment = 'Center'
+    $c.SetResourceReference([Windows.Controls.Control]::ForegroundProperty, 'FgBrush'); $c
+}
+function New-CfgLabel([string]$Text) {
+    $t = New-Text (($Text -replace '\s+', ' ').Trim()); $t.TextWrapping = 'NoWrap'; $t.ToolTip = $t.Text; $t.VerticalAlignment = 'Center'; $t
+}
+# largeur de colonne = élément le plus large (noms jamais coupés), recalculée à chaque ajout ; toutes les grilles de la
+# fenêtre ont la même largeur de colonne (colonnes alignées d'une liste à l'autre)
+function New-CfgGrid { $g = [Windows.Controls.WrapPanel]::new(); $g.ItemHeight = 28; $g.Add_Loaded({ Update-CfgGridWidth }); if ($CfgUI.D) { if (-not $CfgUI.D.Grids) { $CfgUI.D.Grids = [Collections.Generic.List[object]]::new() }; $CfgUI.D.Grids.Add($g) }; $g }
+function Update-CfgGridWidth {
+    $d = $CfgUI.D; if (-not $d -or -not $d.Grids) { return }
+    $w = [double]200
+    foreach ($g in $d.Grids) { foreach ($c in $g.Children) { $c.Measure([Windows.Size]::new([double]::PositiveInfinity, [double]::PositiveInfinity)); if ($c.DesiredSize.Width -gt $w) { $w = $c.DesiredSize.Width } } }
+    foreach ($g in $d.Grids) { $g.ItemWidth = [math]::Ceiling($w + 8) }
+}
+# ---- Recherche des applications « à la main » dans les catalogues winget et Microsoft Store (tâche CfgScan) :
+# nom installé réduit à son nom de base, recherche par nom exact puis par contenu, choix du paquet (nom identique,
+# identifiant qui termine le nom, déclinaison de langue) ; trouvée : passée dans les applications réinstallables (cochée).
+# Composants installés avec un autre logiciel (service de mise à jour, complément, base de compatibilité) : signalés
+# comme tels. Résultats gardés pour la session.
+function Update-CfgOtherHead {
+    $d = $CfgUI.D; if (-not $d -or -not $d.OtherHead) { return }
+    $n = $d.OtherRows.Count
+    $tot = [math]::Max(1, [int]$Sync.CfgScanTot); $i = [int]$Sync.CfgScanIdx
+    $d.OtherHead.Text = $(if ($d.Scanning) { 'Recherche des correspondances dans winget et le Microsoft Store : {0} %  ({1}/{2}){3}' -f [int](100 * $i / $tot), $i, $tot, $(if ("$($Sync.CfgScanCur)") { '  ·  ' + $Sync.CfgScanCur } else { '' }) }
+                          else { 'À réinstaller à la main ({0}) : absents des catalogues winget et Microsoft Store, liste copiée dans applications.txt{1}' -f $n, $(if ($d.Comp) { ' ({0} {1} avec d''autres logiciels, non listés)' -f $d.Comp, (Get-Plural $d.Comp 'composant installé' 'composants installés') } else { '' }) })
+}
+$CfgScanComp = '(?i)(maintenance service|update service|updater|add-in|add in|complément|fix database|launcher ?service|helper|redistributable|runtime)'
+function Start-CfgScan([string[]]$Names) {
+    if (-not $Sync.CfgScanCache) { $Sync.CfgScanCache = [hashtable]::Synchronized(@{}) }
+    $todo = @($Names | Where-Object { $_ -and -not $Sync.CfgScanCache.ContainsKey($_) })
+    $CfgUI.D.Scanning = $true; Update-CfgOtherHead
+    foreach ($n in $Names) { $t = $CfgUI.D.OtherRows[$n]; if ($t -and -not $Sync.CfgScanCache.ContainsKey($n)) { $t.Text = "$n  ·  recherche..." } }
+    if (-not $todo.Count) { & $BgJobDone['CfgScan']; return }
+    $Sync.CfgScanIn = $todo; $Sync.CfgScanComp = $CfgScanComp; $Sync.CfgScanTot = $todo.Count; $Sync.CfgScanIdx = 0; $Sync.CfgScanCur = ''
+    Start-BgJob 'CfgScan' $CfgScanScript
+    # avancement affiché dans l'en-tête de la liste (2 fois par seconde)
+    if (-not $CfgUI.ScanTimer) { $CfgUI.ScanTimer = [Windows.Threading.DispatcherTimer]::new(); $CfgUI.ScanTimer.Interval = [TimeSpan]::FromMilliseconds(500); $CfgUI.ScanTimer.Add_Tick({ if ($CfgUI.D -and $CfgUI.D.Scanning) { Update-CfgOtherHead } else { $CfgUI.ScanTimer.Stop() } }) }
+    $CfgUI.ScanTimer.Start()
+}
+$CfgScanScript = @'
+function Get-NormName([string]$N) { ($N.ToLower() -replace '[^a-z0-9]', '') }
+function Get-BaseName([string]$N) {
+    $t = $N -replace '\((x64|x86|amd64|arm64|64[- ]?bits?|32[- ]?bits?)[^)]*\)', '' -replace '\b(x64|x86|amd64|arm64|64[- ]?bit|32[- ]?bit)\b', ''
+    $t = $t -replace '\s+v?\d+([._]\d+)+\S*.*$', '' -replace '\s+(version|release)\s+\d.*$', '' -replace '\s+\(\s*\)', '' -replace '\s+-\s+[\p{L}]{2,}(-[\p{L}]{2,})?$', '' -replace '\s+(release|version)$', '' -replace '[\s\-_,]+$', ''
+    $t.Trim()
+}
+$cache = $Sync.CfgScanCache
+try { Import-Module Microsoft.WinGet.Client -ErrorAction Stop } catch { foreach ($n in $Sync.CfgScanIn) { $cache[$n] = @{ Kind = 'err'; Msg = 'module winget indisponible' } }; return }
+foreach ($n in @($Sync.CfgScanIn)) {
+    $Sync.CfgScanCur = $n; $Sync.CfgScanIdx++
+    if ($n -match $Sync.CfgScanComp) { $cache[$n] = @{ Kind = 'comp' }; continue }
+    $base = Get-BaseName $n; $nb = Get-NormName $base
+    if ($nb.Length -lt 3) { $cache[$n] = @{ Kind = 'none' }; continue }
+    $res = $null
+    foreach ($src in 'winget', 'msstore') {
+        $c = @(); try { $c = @(Find-WinGetPackage -Name $base -Source $src -MatchOption EqualsCaseInsensitive -ErrorAction Stop) } catch { $null = $_ }
+        if (-not $c.Count) { try { $c = @(Find-WinGetPackage -Query $base -Source $src -Count 30 -ErrorAction Stop) } catch { $null = $_ } }
+        # nom du paquet identique au nom de base (« Microsoft 365 Apps for business » / « Microsoft 365 Apps for business »),
+        # ou contenu dans un sens ou l'autre quand un seul paquet correspond
+        $hit = @($c | Where-Object { (Get-NormName (Get-BaseName "$($_.Name)")) -eq $nb })
+        if (-not $hit.Count) { $hit = @($c | Where-Object { $p = Get-NormName (Get-BaseName "$($_.Name)"); $p.Length -ge 4 -and ($nb.StartsWith($p) -or $p.StartsWith($nb)) }); if ($hit.Count -gt 1) { $hit = @() } }
+        if ($hit.Count -gt 1) {
+            $all = $hit
+            $hit = @($all | Where-Object { (Get-NormName ("$($_.Id)" -split '\.')[-1]) -eq $nb })
+            if (-not $hit.Count) { $hit = @($all | Where-Object { $s = Get-NormName ("$($_.Id)" -split '\.')[-1]; $s.Length -ge 3 -and $nb.EndsWith($s) }) }
+            if ($hit.Count -eq 1 -and $n -match '\((?:[^)]*\s)?([a-z]{2}(?:-[A-Za-z]{2})?)\)\s*$') { $lid = "$($hit[0].Id).$($Matches[1])"; $loc = @($all | Where-Object { "$($_.Id)" -ieq $lid }); if ($loc.Count -eq 1) { $hit = $loc } }
+            if ($hit.Count -gt 1) { $hit = @($hit | Sort-Object { "$($_.Id)".Length } | Select-Object -First 1) }
+        }
+        if ($hit.Count -eq 1) { $res = @{ Kind = 'found'; Id = "$($hit[0].Id)"; Name = "$($hit[0].Name)"; Source = $src }; break }
+    }
+    $cache[$n] = $(if ($res) { $res } else { @{ Kind = 'none' } })
+}
+'@
+$BgJobDone['CfgScan'] = {
+    $d = $CfgUI.D; if (-not $d -or -not $d.OtherRows) { return }
+    $d.Scanning = $false; $c = $Sync.CfgScanCache; $d.Comp = 0
+    $have = @($d.Apps | ForEach-Object { "$($_.A.Id)" })
+    $nf = 0
+    foreach ($n in @($d.OtherRows.Keys)) {
+        $t = $d.OtherRows[$n]; $x = $(if ($c) { $c[$n] } else { $null })
+        if (-not $x) { $t.Text = $n; continue }
+        switch ("$($x.Kind)") {
+            'found' {
+                $d.OtherRows.Remove($n); [void]$d.OtherGrid.Children.Remove($t); $d.Others = @($d.Others | Where-Object { $_ -ne $n })
+                # déjà dans la liste sous un autre identifiant (Firefox par winget, trouvé aussi dans le Store) : pas de doublon
+                $nn = ("$($x.Name)" -replace '\(.*?\)', '').ToLower() -replace '[^a-z0-9]', ''
+                if ($have -contains "$($x.Id)" -or -not $d.AutoGrid -or @($d.Apps | Where-Object { (("$($_.A.Name)" -replace '\(.*?\)', '').ToLower() -replace '[^a-z0-9]', '') -eq $nn }).Count) { continue }
+                $a = @{ Id = "$($x.Id)"; Name = $n; Source = $(if ($x.Source -eq 'msstore') { 'msstore' } else { 'winget' }); Note = 'trouvée par la recherche dans le catalogue : ' + "$($x.Name)" }
+                $cb = New-CfgCheck; $cb.IsChecked = $true; $cb.Margin = New-Thickness 0 0 12 0
+                $cb.Content = New-CfgLabel (Get-CfgAppLabel @{ Id = $a.Id; Name = "$($x.Name)"; Source = $a.Source }); $cb.Content.ToolTip = $null; $cb.ToolTip = "$n`n$($a.Note)"
+                $cb.Add_Click({ Update-CfgSum })
+                [void]$d.AutoGrid.Children.Add($cb); $d.Apps.Add(@{ Cb = $cb; A = $a }); $nf++
+            }
+            # composant d'un autre logiciel (service de mise à jour de Firefox, complément Teams d'Office...) : réinstallé avec lui
+            'comp' { $d.OtherRows.Remove($n); [void]$d.OtherGrid.Children.Remove($t); $d.Others = @($d.Others | Where-Object { $_ -ne $n }); $d.Comp++ }
+            'err' { $t.Text = "$n  ·  vérification impossible ($($x.Msg))" }
+            default { $t.Text = $n }
+        }
+    }
+    if ($CfgUI.ScanTimer) { $CfgUI.ScanTimer.Stop() }
+    # applications trouvées rangées à leur place (ordre alphabétique de la liste)
+    if ($nf -and $d.AutoGrid) {
+        $kids = @($d.AutoGrid.Children | Sort-Object { "$($_.Content.Text)" }); $d.AutoGrid.Children.Clear(); foreach ($k in $kids) { [void]$d.AutoGrid.Children.Add($k) }
+    }
+    Update-CfgGridWidth; Update-CfgOtherHead; Update-CfgSum
+    if ($nf) { Show-Toast ('{0} {1} dans les catalogues, {2}' -f $nf, (Get-Plural $nf 'application trouvée' 'applications trouvées'), (Get-Plural $nf 'ajoutée aux réinstallables' 'ajoutées aux réinstallables')) }
+}
+# libellé d'une application : identifiant winget (Mozilla.Firefox) ; Microsoft Store : nom de l'application suivi de
+# « (Store) », son identifiant (9NKSQGP7F2NH) ne disant rien (au survol seulement). Sert aussi au tri des listes.
+function Get-CfgAppLabel($A) { if ("$($A.Source)" -eq 'msstore') { "$($A.Name) (Store)" } else { "$($A.Id)" } }
+function Get-CfgSelection {
+    $d = $CfgUI.D
+    @{ Parts = @($d.Checks.Keys | Where-Object { $d.Checks[$_].IsChecked }); Apps = @($d.Apps | Where-Object { $_.Cb.IsChecked } | ForEach-Object { $_.A })
+       Folders = @($d.Fold.Keys | Where-Object { $d.Fold[$_].IsChecked }); Dest = "$($d.Dest.Text)"; Others = @($d.Others) }
+}
+function Update-CfgSum {
+    $d = $CfgUI.D; if (-not $d) { return }
+    $r = Get-CfgSelection
+    $d.Sum.Text = '{0} {1} sur {2}{3}' -f $r.Parts.Count, (Get-Plural $r.Parts.Count 'élément coché' 'éléments cochés'), $d.Checks.Count, $(if ($d.Checks.Contains('Apps')) { '  ·  {0} {1}' -f $r.Apps.Count, (Get-Plural $r.Apps.Count 'application' 'applications') } else { '' })
+}
+
+# ---- Sauvegarde de ce PC
+function Show-CfgSave {
+    if ($Sync.Running) { Show-Info 'Une tâche est en cours : sauvegarder une fois terminée.'; return }
+    $r = Show-CfgDialog 'Save' $null 'Sauvegarder ma configuration' "Compte sauvegardé : $UserName ($UserProfilePath). Cocher ce qu'il faut garder pour le remettre sur ce PC ou un autre (bouton Restaurer une configuration)."
+    if (-not $r) { return }
+    $p = New-CfgBackupParam $r $r.Dest $false
+    if (-not $p) { return }
+    [void](Request-Run @{ Kind = 'Worker'; Ids = @('CfgBackup'); Params = @{ Cfg = $p }; Label = 'Sauvegarde de la configuration' })
+}
+# paramètres de la tâche CfgBackup : données de l'interface lues ici, fichiers copiés par la tâche
+function New-CfgBackupParam($R, [string]$Dest, [bool]$Exact) {
+    $ui = Get-CfgUiData
+    @{ Dest = $Dest; Exact = $Exact; Parts = @($R.Parts); Sid = $UserSid; Version = $AppVersion; Folders = @($R.Folders)
+       Reglages = $(if ($R.Parts -contains 'Reglages') { $ui.Reglages } else { [ordered]@{} })
+       Interface = $(if ($R.Parts -contains 'Interface') { $ui.Interface } else { $null })
+       OngletsMasques = $(if ($R.Parts -contains 'Interface') { $ui.OngletsMasques } else { @() }); CartesMasquees = $(if ($R.Parts -contains 'Interface') { $ui.CartesMasquees } else { @() })
+       Apps = $(if ($R.Parts -contains 'Apps') { @($R.Apps | ForEach-Object { @{ Id = $_.Id; Name = $_.Name; Source = $_.Source } }) } else { @() }); Others = @($R.Others)
+       Exe = $(if ($R.Parts -contains 'Self' -or $Exact) { "$env:_OLIVM_EXE" } else { '' }) }
+}
+# fin de la sauvegarde (83-execution.ps1) : dossier ouvert
+function Complete-CfgBackup {
+    $d = "$($Sync.CfgDone)"; if (-not $d -or -not [IO.Directory]::Exists($d)) { return }
+    if ($Sync.CfgDeploy) { $Sync.CfgDeploy = $null; Show-Info "Clé USB prête, avec la configuration à remettre.`n`nDémarrer le PC à installer sur la clé : à la 1re ouverture de session, Oliv_Maintenance s'ouvre et propose la restauration." 'Ok'; return }
+    Add-SessionEvent 'Configuration' 'Sauvegarde de la configuration' $d 'ok'
+    if ((Show-Dialog "Sauvegarde terminée.`n`n$d`n`nDétail dans le Journal. Pour la remettre : bouton Restaurer une configuration, puis choisir le fichier sauvegarde.json de ce dossier." 'Ok' @(@{ T = 'Ouvrir le dossier'; V = 'open' }, @{ T = 'Fermer'; V = 'x'; C = $true })) -eq 'open') { Start-Process explorer.exe -ArgumentList "`"$d`"" }
+}
+
+# ---- Restauration : sauvegarde.json (dossier de sauvegarde) ou configuration .json (format de Paramètres > Exporter)
+function Show-CfgRestore([string]$File, $Deploy) {
+    if ($Sync.Running) { Show-Info 'Une tâche est en cours : restaurer une fois terminée.'; return }
+    if (-not $File) {
+        $o = [Microsoft.Win32.OpenFileDialog]::new(); $o.Title = 'Sauvegarde à restaurer : fichier sauvegarde.json du dossier de sauvegarde, ou configuration .json'
+        $o.Filter = 'Sauvegarde ou configuration Oliv_Maintenance (*.json)|*.json'; $o.InitialDirectory = [Environment]::GetFolderPath('Desktop')
+        if (-not $o.ShowDialog($Window)) { return }
+        $File = $o.FileName
+    }
+    $man = try { Get-Content -LiteralPath $File -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop } catch { Show-Info "Fichier illisible.`n`n$($_.Exception.Message)" 'Error'; return }
+    # ancien format (sauvegarde de l'onglet Système) : même chemin que l'importation de Paramètres
+    if ("$($man.Application)" -ne 'Oliv_Maintenance') { if ("$($man.Type)" -like 'Oliv_Maintenance.*') { Import-PcConfig; return }; Show-Info 'Ce fichier n''est pas une sauvegarde Oliv_Maintenance.' 'Error'; return }
+    $src = [IO.Path]::GetDirectoryName($File); $full = "$($man.Type)" -eq 'Sauvegarde'
+    if ($full -and [IO.File]::Exists((Join-Path $src 'Oliv_Maintenance.exe'))) { $man | Add-Member -NotePropertyName Exe -NotePropertyValue $true -Force }
+    if ($Deploy) { $man | Add-Member -NotePropertyName Deploy -NotePropertyValue $Deploy -Force }
+    if (-not $AppsUI.Built) { try { New-AppsPage } catch { Write-Ignored 'Catalogue Applications' $_ } }
+    if (-not $Sync.WgResult) { try { [void](Test-AppsInventoryReady) } catch { Write-Ignored 'Inventaire des applications' $_ } }
+    $when = try { '{0:dd/MM/yyyy HH:mm}' -f [DateTime]$man.Date } catch { "$($man.Date)" }
+    $intro = $(if ($Deploy) { "Préparé sur la clé USB depuis $($man.Poste) le $when. Vérifier les choix puis Restaurer : réglages tout de suite, puis fichiers, puis applications (winget attendu s'il n'est pas encore prêt sur ce PC tout juste installé)." }
+               else { "Sauvegarde de $($man.Compte) sur $($man.Poste), $when. Restaurée pour $UserName sur ce PC." })
+    $r = Show-CfgDialog 'Restore' $man $(if ($Deploy) { 'Remise en place après l''installation de Windows' } else { 'Restaurer une configuration' }) $intro
+    if (-not $r) { return }
+    Invoke-CfgRestore $man $src $r ([bool]$Deploy)
+}
+function Invoke-CfgRestore($Man, [string]$Src, $R, [bool]$Deploy) {
+    $parts = @($R.Parts); $done = @()
+    # 1. réglages et paramètres (interface) appliqués tout de suite
+    if ($parts -contains 'Reglages') {
+        $diff = @(Get-SnapshotDiff ([pscustomobject]@{ Values = $Man.Reglages }))
+        if ($diff.Count) {
+            Save-TweakSnapshot "Avant la configuration de $($Man.Poste)" @($diff | ForEach-Object { $_.Line })
+            foreach ($d in $diff) { Invoke-TweakChange $d.R $d.V }
+            Update-ApplyButton
+        }
+        $done += "$($diff.Count) $(Get-Plural $diff.Count 'réglage modifié' 'réglages modifiés')"
+    }
+    if ($parts -contains 'Interface') {
+        $tabs = @(@($Man.OngletsMasques) | Where-Object { $_ -and -not $HiddenTabs.Contains("$_") } | ForEach-Object { "$_" })
+        $cards = @(@($Man.CartesMasquees) | Where-Object { $_ -and -not $HiddenCards.Contains("$_") } | ForEach-Object { "$_" })
+        if ($tabs.Count) { foreach ($t in $tabs) { [void]$HiddenTabs.Add($t) }; Save-HiddenTab; Update-TabVisibility }
+        if ($cards.Count) {
+            foreach ($c in $cards) { [void]$HiddenCards.Add($c) }; Save-HiddenCard
+            foreach ($pg in @($CardPages.Keys)) { try { Update-CardVisibility $pg } catch { Write-Ignored 'Restauration : cartes masquées' $_ } }
+            try { Update-CardCount } catch { Write-Ignored 'Restauration : cartes masquées' $_ }
+        }
+        if ($Man.Interface) { Set-AppPref $Man.Interface }
+        $done += 'paramètres de l''application'
+    }
+    # 2. l'application elle-même : exe stable dans ProgramData, raccourcis Bureau et menu Démarrer
+    if ($parts -contains 'Self') {
+        try { [void](Sync-StableExe); [void](New-DesktopShortcut); New-StartMenuShortcut; $done += 'Oliv_Maintenance installée (raccourcis)' }
+        catch { Write-UiLog "Installation de l'application : $($_.Exception.Message)" 'WARN' }
+    }
+    Write-UiLog ('Configuration de {0} restaurée : {1}.' -f $Man.Poste, $(if ($done.Count) { $done -join ', ' } else { 'rien d''immédiat' })) 'OK'
+    Add-SessionEvent 'Configuration' 'Restauration de la configuration' ($done -join ', ') 'ok'
+    # 3. fichiers (tâche CfgRestore) puis applications (tâche AppInstall), dans la même exécution
+    $files = @($parts | Where-Object { $CfgParts[$_][2] -eq 'file' })
+    $soft = $(if ($parts -contains 'Apps') { @($R.Apps | ForEach-Object { ConvertTo-CfgSoftItem $_ }) } else { @() })
+    $ids = @(); if ($files.Count -or $soft.Count) { $ids += 'CfgRestore' }; if ($soft.Count) { $ids += 'AppInstall' }
+    if (-not $ids.Count) { Show-Toast 'Configuration restaurée'; return }
+    $prm = @{ Cfg = @{ Src = $Src; Parts = $files; Sid = $UserSid; Deploy = $Deploy }; Soft = $soft }
+    if ($soft.Count) {
+        $AppsUI.Sel.Clear(); foreach ($a in $R.Apps) { if ($AppsUI.Tiles.ContainsKey("$($a.Id)")) { [void]$AppsUI.Sel.Add("$($a.Id)") } }
+        foreach ($t in $AppsUI.Tiles.Values) { Set-AppTileLook $t }
+    }
+    [void](Request-Run @{ Kind = 'Worker'; Ids = $ids; Params = $prm; Label = 'Restauration de la configuration' })
+    Show-Page 'Log'
+}
+function Save-AppConfig { Show-CfgSave }
+function Restore-AppConfig { Show-CfgRestore }
+
+# ---- Déploiement préparé sur la clé USB (fenêtre de la clé) : choix faits ici, écrits sur la clé après sa création
+function Show-CfgDeployChoice {
+    $r = Show-CfgDialog 'Deploy' $null 'À remettre après l''installation de Windows' 'Sauvegarde de ce PC copiée sur la clé avec Oliv_Maintenance. À la 1re ouverture de session sur le nouveau PC, l''application s''ouvre et propose la restauration avec ces choix. Applications : celles de ce PC et celles du catalogue cochées ici.'
+    if (-not $r) { return }
+    $UsbUI.Deploy = $r
+    $UsbUI.DeployTxt.Text = '{0} {1}, {2} {3}' -f $r.Parts.Count, (Get-Plural $r.Parts.Count 'élément' 'éléments'), $r.Apps.Count, (Get-Plural $r.Apps.Count 'application' 'applications')
+    $UsbUI.DeployOn.IsChecked = $true
+}
+# après la création de la clé : exe, choix et sauvegarde dans sources\$OEM$\$1\Oliv_Deploiement (copié dans C:\ par Windows)
+function Start-CfgDeploy([string]$Root) {
+    $r = $UsbUI.Deploy; if (-not $r -or -not $Root) { return $false }
+    $dir = Join-Path $Root 'sources\$OEM$\$1\Oliv_Deploiement'
+    try {
+        [void][IO.Directory]::CreateDirectory($dir)
+        $exe = "$env:_OLIVM_EXE"
+        if (-not $exe -or -not [IO.File]::Exists($exe)) { $exe = $StableExe }
+        if (-not [IO.File]::Exists($exe)) { throw 'exe de l''application introuvable (lancée par le fichier .cmd) : lancer l''exe pour préparer le déploiement' }
+        [IO.File]::Copy($exe, (Join-Path $dir 'Oliv_Maintenance.exe'), $true)
+        $dep = [ordered]@{ Application = 'Oliv_Maintenance'; Type = 'Deploiement'; Date = (Get-Date).ToString('o'); Poste = $env:COMPUTERNAME; Etat = 'a faire'; Parts = @($r.Parts); Apps = @($r.Apps | ForEach-Object { "$($_.Id)" }) }
+        [IO.File]::WriteAllText((Join-Path $dir 'deploiement.json'), (ConvertTo-Json -InputObject $dep -Depth 4), [Text.UTF8Encoding]::new($false))
+        $p = New-CfgBackupParam $r (Join-Path $dir 'Sauvegarde') $true
+        $Sync.CfgDeploy = $dir
+        [void](Request-Run @{ Kind = 'Worker'; Ids = @('CfgBackup'); Params = @{ Cfg = $p }; Label = 'Sauvegarde de la configuration sur la clé USB' })
+        Write-UiLog "Déploiement préparé sur la clé : $dir (sauvegarde en cours, détail dans le Journal)." 'APP'
+        $true
+    } catch { Write-UiLog "Déploiement sur la clé : $($_.Exception.Message)" 'ERROR'; Show-Info "Clé créée, mais déploiement non préparé.`n`n$($_.Exception.Message)" 'Error'; $false }
+}
+# 1er lancement sur le nouveau PC (exe lancé par FirstLogonCommands) : restauration proposée avec les choix de la clé
+function Test-CfgDeploy {
+    $f = Join-Path $CfgDeployDir 'deploiement.json'; if (-not [IO.File]::Exists($f)) { return }
+    $dep = try { Get-Content -LiteralPath $f -Raw -Encoding UTF8 | ConvertFrom-Json } catch { $null }
+    if (-not $dep -or "$($dep.Etat)" -ne 'a faire') { return }
+    $man = Join-Path $CfgDeployDir 'Sauvegarde\sauvegarde.json'
+    if (-not [IO.File]::Exists($man)) { Write-UiLog "Déploiement : sauvegarde absente de $CfgDeployDir." 'WARN'; return }
+    # état laissé « a faire » tant que la restauration n'est pas terminée sans erreur (tâche CfgRestore) : reproposée au
+    # lancement suivant si elle est annulée ou en erreur
+    Write-UiLog "Déploiement préparé sur la clé USB trouvé ($CfgDeployDir) : restauration proposée." 'APP'
+    Show-CfgRestore $man @{ Parts = @($dep.Parts); Apps = @($dep.Apps) }
+}

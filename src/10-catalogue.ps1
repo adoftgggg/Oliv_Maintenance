@@ -23,6 +23,9 @@ $TaskLabels = @{
     SoftUpgrade = 'Mise à jour des logiciels'
     AppInstall  = 'Installation d''applications'
     Battery     = 'Rapport de batterie'
+    CfgBackup   = 'Sauvegarde de la configuration'
+    CfgRestore  = 'Restauration de la configuration'
+    CfgCopy     = 'Copie de la sauvegarde sur la clé USB'
 }
 
 # version affichée de Windows (24H2, 25H2...) : version cible proposée (bloquer le poste sur sa version actuelle)

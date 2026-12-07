@@ -104,7 +104,19 @@ try {
         if (-not $cands.Count) { try { $cands = @(Find-WinGetPackage -Name $base -Source winget -Count 40 -ErrorAction Stop) } catch {} }
         $hit = @($cands | Where-Object { (Get-NormName (Get-BaseName "$($_.Name)")) -eq $nb })
         # plusieurs paquets du même nom : celui dont l'identifiant se termine par ce nom (Git.Git, Kitware.CMake)
-        if ($hit.Count -gt 1) { $hit = @($hit | Where-Object { (Get-NormName ("$($_.Id)" -split '\.')[-1]) -eq $nb }) }
+        # sinon celui dont le dernier segment de l'identifiant termine le nom (Mozilla.Firefox pour « Mozilla Firefox »,
+        # face à Mozilla.Firefox.fr, .de...), puis sa déclinaison de langue si le nom installé en porte une (« (x64 fr) »)
+        if ($hit.Count -gt 1) {
+            $all = $hit
+            $hit = @($all | Where-Object { (Get-NormName ("$($_.Id)" -split '\.')[-1]) -eq $nb })
+            if (-not $hit.Count) {
+                $hit = @($all | Where-Object { $s = Get-NormName ("$($_.Id)" -split '\.')[-1]; $s.Length -ge 3 -and $nb.EndsWith($s) })
+                if ($hit.Count -eq 1 -and $a.Name -match '\((?:[^)]*\s)?([a-z]{2}(?:-[A-Za-z]{2})?)\)\s*$') {
+                    $lid = "$($hit[0].Id).$($Matches[1])"; $loc = @($all | Where-Object { "$($_.Id)" -ieq $lid })
+                    if ($loc.Count -eq 1) { $hit = $loc }
+                }
+            }
+        }
         if ($hit.Count -ne 1) { continue }
         $m = $hit[0]; $lv = "$($m.Version)"
         # paquet déjà rattaché par winget lui-même (entrée d'installation en double, ancienne trace) : la correspondance est écartée
