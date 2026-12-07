@@ -25,6 +25,7 @@ $TaskLabels = @{
     Battery     = 'Rapport de batterie'
     CfgBackup   = 'Sauvegarde de la configuration'
     CfgRestore  = 'Restauration de la configuration'
+    CfgManual   = 'Installation des logiciels hors winget et Microsoft Store'
     CfgCopy     = 'Copie de la sauvegarde sur la clé USB'
 }
 

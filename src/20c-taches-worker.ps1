@@ -727,7 +727,7 @@ function Invoke-Task_CfgBackup {
     Write-TaskLog "Sauvegarde de la configuration de $($Sync.UserName) ($prof) dans $dst"
     $man = [ordered]@{ Application = 'Oliv_Maintenance'; Type = 'Sauvegarde'; Version = "$($q.Version)"; Date = (Get-Date).ToString('o'); Poste = $env:COMPUTERNAME; Compte = "$($Sync.UserName)"; Profil = $prof
         Parties = $parts; Reglages = $q.Reglages; Interface = $q.Interface; OngletsMasques = @($q.OngletsMasques); CartesMasquees = @($q.CartesMasquees)
-        Applications = @($q.Apps); AutresApplications = @($q.Others); Navigateurs = @(); Pst = @(); AppData = @(); Dossiers = @(); Wifi = 0 }
+        Applications = @($q.Apps); AutresApplications = @($q.Others); Manuels = @(); Navigateurs = @(); Pst = @(); AppData = @(); Dossiers = @(); Wifi = 0 }
     $files = @($parts | Where-Object { $_ -in 'Browsers', 'Wifi', 'Printers', 'Pst', 'AppData', 'Folders' })
     $steps = [math]::Max(1, $files.Count); $i = 0; $ko = 0
     # dossiers personnels : taille contrôlée avant la copie (espace libre de la destination, fichiers de plus de 4 Go en FAT32)
@@ -815,13 +815,30 @@ function Invoke-Task_CfgBackup {
             }
         }
     }
+    # logiciels hors winget et Microsoft Store : installeur copié (Installeurs\<n>\) ou lien de téléchargement gardé
+    $mi = 0
+    foreach ($m in @($q.Manual)) {
+        $mi++; $f = $(if (-not $m.Install) { '' } elseif ("$($m.Msi)") { "$($m.Msi)" } elseif ("$($m.File)") { "$($m.File)" } else { '' })
+        $e = [ordered]@{ Name = "$($m.Name)"; Fichier = ''; Url = $(if ($m.Install) { "$($m.Url)" } else { '' }); Site = "$($m.Site)" }
+        if ($f) {
+            if (-not [IO.File]::Exists($f)) { Write-TaskLog "$($m.Name) : installeur introuvable ($f)." 'WARN'; $ko++; $man.Manuels += $e; continue }
+            # copie de C:\Windows\Installer : nom lisible (nom du logiciel), extension gardée
+            $nm = $(if ("$($m.Msi)") { (("$($m.Name)" -replace '[\\/:*?"<>|]', '_').Trim() + '.msi') } else { [IO.Path]::GetFileName($f) })
+            $rel = "Installeurs\$mi\$nm"; $to = Join-Path $dst $rel
+            try { [void][IO.Directory]::CreateDirectory((Split-Path $to)); [IO.File]::Copy($f, $to, $true); $e.Fichier = $rel; Write-TaskLog ('{0} : installeur joint ({1}, {2}).' -f $m.Name, $nm, (Format-Size ([IO.FileInfo]::new($to).Length))) 'OK' }
+            catch { Write-TaskLog "$($m.Name) : copie de l'installeur impossible ($($_.Exception.Message))." 'WARN'; $ko++ }
+        } elseif ($e.Url) { Write-TaskLog "$($m.Name) : lien de téléchargement gardé ($($e.Url))." 'OK' }
+        else { Write-TaskLog ("$($m.Name) : pas d'installeur, listé dans le fichier affiché après la restauration" + $(if ($e.Site) { " (site de l'éditeur : $($e.Site))" } else { '' }) + '.') 'INFO' }
+        $man.Manuels += $e
+    }
     # l'application elle-même (installée sur le PC restauré ; lance la restauration sur un PC déployé par la clé)
     if ($q.Exe -and [IO.File]::Exists("$($q.Exe)")) {
         try { [IO.File]::Copy("$($q.Exe)", (Join-Path $dst 'Oliv_Maintenance.exe'), $true); Write-TaskLog 'Oliv_Maintenance copiée avec la sauvegarde.' 'OK' } catch { Write-TaskLog "Copie de l'application : $($_.Exception.Message)" 'WARN'; $ko++ }
     }
     ConvertTo-Json -InputObject $man -Depth 6 | Set-Content -LiteralPath (Join-Path $dst 'sauvegarde.json') -Encoding UTF8
     # liste lisible des applications (réinstallées automatiquement / à réinstaller à la main)
-    $txt = @('Applications réinstallées automatiquement (winget / Microsoft Store) :') + @($q.Apps | ForEach-Object { '  ' + $_.Name + '  (' + $_.Id + ')' }) + '' + 'À réinstaller à la main :' + @($q.Others | ForEach-Object { '  ' + $_ })
+    $mn = @($man.Manuels | ForEach-Object { $_.Name })
+    $txt = @('Applications réinstallées automatiquement (winget / Microsoft Store) :') + @($q.Apps | ForEach-Object { '  ' + $_.Name + '  (' + $_.Id + ')' }) + '' + 'Installées depuis leur installeur ou leur lien :' + @($man.Manuels | ForEach-Object { '  ' + $_.Name + '  (' + $(if ($_.Fichier) { $_.Fichier } else { $_.Url }) + ')' }) + '' + 'À réinstaller à la main :' + @($q.Others | Where-Object { $mn -notcontains $_ } | ForEach-Object { '  ' + $_ })
     [IO.File]::WriteAllLines((Join-Path $dst 'applications.txt'), [string[]]$txt, [Text.UTF8Encoding]::new($true))
     $Sync.TaskPct = 100
     $Sync.CfgDone = $dst
@@ -919,6 +936,73 @@ function Invoke-Task_CfgRestore {
     }
     $Sync.TaskPct = 100
     Write-TaskLog ('Restauration des fichiers {0}. Fermer puis rouvrir la session pour tout prendre en compte.' -f $(if (Test-BkStop) { 'interrompue' } elseif ($ko) { "terminée avec $ko erreur(s)" } else { 'terminée' })) $(if ($ko -or (Test-BkStop)) { 'WARN' } else { 'OK' })
+}
+# Logiciels hors winget et Microsoft Store (après les applications) : installeur de la sauvegarde, ou téléchargé depuis
+# le lien gardé (https seulement) dans le dossier protégé de l'application. Signature Authenticode lue : altérée = refus ;
+# absente = installeur ouvert normalement (fenêtres de l'installeur) ; valide : installation sans fenêtre si le type est
+# reconnu (MSI, Inno Setup, NSIS, InstallShield, WiX Burn), sinon installeur ouvert normalement.
+function Get-CfgSetupKind([string]$Path) {
+    if ($Path -match '(?i)\.msi$') { return 'msi' }
+    $b = [byte[]]::new([math]::Min([long]8MB, [IO.FileInfo]::new($Path).Length))
+    $fs = [IO.File]::OpenRead($Path); try { [void]$fs.Read($b, 0, $b.Length) } finally { $fs.Dispose() }
+    $t = [Text.Encoding]::ASCII.GetString($b)
+    if ($t -match 'Inno Setup') { 'inno' } elseif ($t -match 'Nullsoft|NSIS') { 'nsis' } elseif ($t -match '\.wixburn|WixBundle') { 'burn' } elseif ($t -match 'InstallShield') { 'ishield' } else { '' }
+}
+function Invoke-Task_CfgManual {
+    $q = $Sync.Params.Cfg; $ok = 0; $ko = 0; $i = 0; $all = @($q.Manual); $left = [Collections.Generic.List[object]]::new()
+    $list = @($all | Where-Object { $_.Install -and ("$($_.Fichier)" -or "$($_.Url)") })
+    foreach ($m in @($all | Where-Object { $list -notcontains $_ })) { $left.Add(@{ Name = "$($m.Name)"; Site = "$($m.Site)"; Why = 'pas d''installeur dans la sauvegarde' }) }
+    foreach ($m in $list) {
+        if (Test-BkStop) { break }
+        $i++; $Sync.TaskPct = [int](100 * ($i - 1) / [math]::Max(1, $list.Count))
+        Write-TaskLog "--- $($m.Name)" 'STEP'
+        $f = $(if ("$($m.Fichier)") { Join-Path $q.Src "$($m.Fichier)" } else { '' })
+        try {
+            if (-not $f -or -not [IO.File]::Exists($f)) {
+                if ("$($m.Url)" -notmatch '^https://') { throw 'ni installeur dans la sauvegarde ni lien https' }
+                $dir = Join-Path $q.Tools 'Installeurs'; [void][IO.Directory]::CreateDirectory($dir)
+                $nm = [IO.Path]::GetFileName(([uri]"$($m.Url)").AbsolutePath); if ($nm -notmatch '(?i)\.(exe|msi)$') { $nm = (("$($m.Name)" -replace '[^\w.-]', '_') + '.exe') }
+                $f = Join-Path $dir $nm
+                Write-TaskLog "Téléchargement : $($m.Url)"
+                [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+                $wc = New-Object Net.WebClient; $wc.Headers['User-Agent'] = 'Oliv_Maintenance'
+                try { $wc.DownloadFile("$($m.Url)", $f) } finally { $wc.Dispose() }
+                Write-TaskLog ('Téléchargé : {0} ({1}).' -f $nm, (Format-Size ([IO.FileInfo]::new($f).Length)))
+            }
+            $sig = Get-AuthenticodeSignature -LiteralPath $f
+            $who = "$($sig.SignerCertificate.Subject)" -replace '^CN=("?)([^,"]+)\1.*$', '$2'
+            if ("$($sig.Status)" -eq 'HashMismatch') { throw 'signature numérique altérée : installeur refusé' }
+            $signed = "$($sig.Status)" -eq 'Valid'
+            Write-TaskLog $(if ($signed) { "Signature valide : $who." } else { "Installeur non signé ($($sig.Status)) : ouvert normalement, à suivre à l'écran." }) $(if ($signed) { 'INFO' } else { 'WARN' })
+            $k = $(if ($signed) { Get-CfgSetupKind $f } else { '' })
+            $msi = $f -match '(?i)\.msi$'
+            $a = switch ($k) { 'msi' { "/i `"$f`" /qn /norestart" } 'inno' { '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-' } 'nsis' { '/S' } 'burn' { '/quiet /norestart' } 'ishield' { '/s /v"/qn /norestart"' } default { $(if ($msi) { "/i `"$f`"" } else { '' }) } }
+            Write-TaskLog $(if ($k) { "Installation sans fenêtre ($k)." } else { 'Type d''installeur non reconnu : installeur ouvert, le suivre à l''écran.' })
+            $exe = $(if ($msi) { Join-Path $env:windir 'System32\msiexec.exe' } else { $f })
+            $p = $(if ($a) { Start-Process -FilePath $exe -ArgumentList $a -PassThru } else { Start-Process -FilePath $exe -PassThru })
+            $Sync.ChildPid = $p.Id; $Sync.ChildName = [IO.Path]::GetFileName($f)
+            try { while (-not $p.WaitForExit(1000)) { if (Test-BkStop) { break } } } finally { $Sync.ChildPid = $null; $Sync.ChildName = $null }
+            $rc = $(if ($p.HasExited) { $p.ExitCode } else { -1 })
+            if ($rc -in 0, 3010, 1641) { $ok++; Write-TaskLog ('{0} : installé{1}.' -f $m.Name, $(if ($rc -ne 0) { ' (redémarrage nécessaire)' } else { '' })) 'OK' }
+            else { $ko++; $left.Add(@{ Name = "$($m.Name)"; Site = "$($m.Site)"; Why = "installation en échec (code $rc)" }); Write-TaskLog ('{0} : code de retour {1}.' -f $m.Name, $rc) 'WARN' }
+        } catch { $ko++; $left.Add(@{ Name = "$($m.Name)"; Site = "$($m.Site)"; Why = "$($_.Exception.Message)" }); Write-TaskLog "$($m.Name) : $($_.Exception.Message)" 'ERROR' }
+    }
+    # reste à installer à la main : fichier texte sur le Bureau, ouvert tout de suite et à la prochaine ouverture de session
+    if ($left.Count) {
+        try {
+            $desk = Get-BkFolderPath "$($q.Sid)" "$($Sync.UserProfile)" 'Desktop'; [void][IO.Directory]::CreateDirectory($desk)
+            $tf = Join-Path $desk 'Logiciels à réinstaller.txt'
+            $l = @("Logiciels à réinstaller à la main (restauration Oliv_Maintenance du $(Get-Date -Format 'dd/MM/yyyy HH:mm'))", '')
+            foreach ($x in $left) { $l += '- ' + $x.Name + '  :  ' + $x.Why; if ($x.Site) { $l += '    Site de l''éditeur : ' + $x.Site } }
+            [IO.File]::WriteAllLines($tf, [string[]]$l, [Text.UTF8Encoding]::new($true))
+            $ro = "Registry::HKEY_USERS\$($q.Sid)\Software\Microsoft\Windows\CurrentVersion\RunOnce"; if (-not (Test-Path -LiteralPath $ro)) { [void](New-Item -Path $ro -Force) }
+            Set-ItemProperty -LiteralPath $ro -Name 'Oliv_Maintenance_Logiciels' -Value ('"{0}" "{1}"' -f (Join-Path $env:windir 'System32\notepad.exe'), $tf) -ErrorAction Stop
+            Start-Process -FilePath (Join-Path $env:windir 'System32\notepad.exe') -ArgumentList "`"$tf`""
+            Write-TaskLog ('{0} logiciel(s) à réinstaller à la main : liste sur le Bureau ({1}), ouverte maintenant et à la prochaine ouverture de session.' -f $left.Count, $tf) 'WARN'
+        } catch { Write-TaskLog "Liste des logiciels à réinstaller : $($_.Exception.Message)" 'WARN' }
+    }
+    $Sync.TaskPct = 100
+    Write-TaskLog ('Logiciels hors winget et Microsoft Store : {0} installé(s), {1} en échec.' -f $ok, $ko) $(if ($ko) { 'WARN' } else { 'OK' })
 }
 # copie d'une sauvegarde existante vers le dossier de déploiement de la clé (sources\$OEM$\$1\Oliv_Deploiement)
 function Invoke-Task_CfgCopy {
