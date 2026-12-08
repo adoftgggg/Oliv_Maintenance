@@ -225,7 +225,8 @@ function Show-CfgDialog([string]$Mode, $Man, [string]$Title, [string]$Intro) {
                 $ex.Content = $og; [void]$bs.Children.Add($ex)
                 Update-CfgOtherHead
                 # vraie recherche dans les catalogues winget et Microsoft Store (sauvegarde, déploiement)
-                if ($Mode -ne 'Restore') { Start-CfgScan @($u.Others); Start-CfgFind @($u.Others) }
+                # analyse déjà faite avec l'inventaire : lue ici ; encore en cours (PC tout juste lancé) : avancement affiché
+                if ($Mode -ne 'Restore') { $u.Comp = 0; Update-CfgOtherRow; if ($BgJobs.ContainsKey('SoftExtra')) { Start-CfgProgress } else { Start-SoftExtra } }
             }
             [void]$u.Body.Children.Add($box)
         }
@@ -266,118 +267,45 @@ function Update-CfgGridWidth {
     foreach ($g in $d.Grids) { foreach ($c in $g.Children) { $c.Measure([Windows.Size]::new([double]::PositiveInfinity, [double]::PositiveInfinity)); if ($c.DesiredSize.Width -gt $w) { $w = $c.DesiredSize.Width } } }
     foreach ($g in $d.Grids) { $g.ItemWidth = [math]::Ceiling($w + 8) }
 }
-# ---- Recherche des applications « à la main » dans les catalogues winget et Microsoft Store (tâche CfgScan) :
-# nom installé réduit à son nom de base, recherche par nom exact puis par contenu, choix du paquet (nom identique,
-# identifiant qui termine le nom, déclinaison de langue) ; trouvée : passée dans les applications réinstallables (cochée).
-# Composants installés avec un autre logiciel (service de mise à jour, complément, base de compatibilité) : signalés
-# comme tels. Résultats gardés pour la session.
-function Update-CfgOtherHead {
-    $d = $CfgUI.D; if (-not $d -or -not $d.OtherHead) { return }
-    $n = $d.OtherRows.Count
-    $tot = [math]::Max(1, [int]$Sync.CfgScanTot); $i = [int]$Sync.CfgScanIdx
-    $d.OtherHead.Text = $(if ($d.Scanning) { 'Recherche des correspondances dans winget et le Microsoft Store : {0} %  ({1}/{2}){3}' -f [int](100 * $i / $tot), $i, $tot, $(if ("$($Sync.CfgScanCur)") { '  ·  ' + $Sync.CfgScanCur } else { '' }) }
-                          else { $k = @($d.OtherRows.Values | Where-Object { $_.Src }).Count
-                                 'Hors winget et Microsoft Store ({0}) : {1} avec installeur ou lien, installés en un clic à la restauration{2}' -f $n, $k, $(if ($d.Comp) { ' ({0} {1} avec d''autres logiciels, non listés)' -f $d.Comp, (Get-Plural $d.Comp 'composant installé' 'composants installés') } else { '' }) })
-}
+# ---- Analyse des logiciels hors winget et Microsoft Store, faite une fois en arrière-plan après chaque inventaire des
+# logiciels (tâche SoftExtra) et enregistrée avec lui (logiciels-installeurs.json) : la fenêtre de sauvegarde ne fait que
+# lire le résultat. Pour chaque logiciel :
+#  1. catalogues : nom réduit à son nom de base, recherche par nom exact puis par contenu dans winget puis le Microsoft
+#     Store, choix du paquet (nom identique, identifiant qui termine le nom, déclinaison de langue) ; trouvé = réinstallable ;
+#     composant d'un autre logiciel (service de mise à jour, complément, base de compatibilité) écarté ;
+#  2. installeur d'origine : BundleCachePath (Package Cache), source MSI enregistrée par Windows Installer, copie MSI
+#     gardée par Windows seulement si elle est complète, dossier d'installation d'origine, puis .exe / .msi du même nom dans
+#     Téléchargements, Bureau, Documents, OneDrive et Package Cache (3 niveaux) ;
+#  3. lien public direct déclaré par l'éditeur (adresse https d'un .exe / .msi), site de l'éditeur pour la liste affichée
+#     après la restauration. Logiciels déjà analysés : repris tels quels (installeur trouvé : présence revérifiée).
+$SoftExtraFile = Join-Path (Get-LogPath 'Etat') 'logiciels-installeurs.json'
+$Sync.SoftExtra = [hashtable]::Synchronized(@{})
+try { if (Test-Path -LiteralPath $SoftExtraFile) { $j = Get-Content -LiteralPath $SoftExtraFile -Raw -Encoding UTF8 | ConvertFrom-Json; foreach ($p in $j.PSObject.Properties) { $Sync.SoftExtra[$p.Name] = ConvertTo-StateTable $p.Value } } } catch { Write-Ignored 'Lecture de l''analyse des logiciels' $_ }
 $CfgScanComp = '(?i)(maintenance service|update service|updater|add-in|add in|complément|fix database|launcher ?service|helper|redistributable|runtime)'
-function Start-CfgScan([string[]]$Names) {
-    if (-not $Sync.CfgScanCache) { $Sync.CfgScanCache = [hashtable]::Synchronized(@{}) }
-    $todo = @($Names | Where-Object { $_ -and -not $Sync.CfgScanCache.ContainsKey($_) })
-    $CfgUI.D.Scanning = $true; Update-CfgOtherHead
-    foreach ($n in $Names) { $t = $CfgUI.D.OtherRows[$n]; if ($t -and -not $Sync.CfgScanCache.ContainsKey($n)) { $t.Info.Text = 'recherche dans les catalogues...' } }
-    if (-not $todo.Count) { & $BgJobDone['CfgScan']; return }
-    $Sync.CfgScanIn = $todo; $Sync.CfgScanComp = $CfgScanComp; $Sync.CfgScanTot = $todo.Count; $Sync.CfgScanIdx = 0; $Sync.CfgScanCur = ''
-    Start-BgJob 'CfgScan' $CfgScanScript
-    # avancement affiché dans l'en-tête de la liste (2 fois par seconde)
-    if (-not $CfgUI.ScanTimer) { $CfgUI.ScanTimer = [Windows.Threading.DispatcherTimer]::new(); $CfgUI.ScanTimer.Interval = [TimeSpan]::FromMilliseconds(500); $CfgUI.ScanTimer.Add_Tick({ if ($CfgUI.D -and $CfgUI.D.Scanning) { Update-CfgOtherHead } else { $CfgUI.ScanTimer.Stop() } }) }
-    $CfgUI.ScanTimer.Start()
+# logiciels de l'inventaire ni winget ni Microsoft Store (classiques, hors composants de Windows et pilotes)
+function Get-CfgOtherName {
+    @(foreach ($a in @($Sync.WgResult.Apps)) {
+        $id = "$($a.Id)"
+        if (-not ("$($a.Src)" -eq 'winget' -and $id -and $id -notmatch '^(MSIX|ARP)\\') -and "$($a.Name)" -and $id -notmatch '^MSIX\\' -and "$($a.Src)" -ne 'store' -and "$($a.Name)" -notmatch $CfgOtherSkip) { ("$($a.Name)" -replace '\s+', ' ').Trim() }
+    }) | Select-Object -Unique
 }
-$CfgScanScript = @'
+function Start-SoftExtra {
+    if ($BgJobs.ContainsKey('SoftExtra') -or -not $Sync.WgResult) { return }
+    $todo = @(Get-CfgOtherName | Where-Object { $x = $Sync.SoftExtra[$_]; -not $x -or "$($x.Kind)" -eq 'err' -or ("$($x.File)" -and -not [IO.File]::Exists("$($x.File)")) })
+    if (-not $todo.Count) { return }
+    $Sync.SoftExtraIn = $todo; $Sync.SoftExtraComp = $CfgScanComp; $Sync.CfgScanComp = $CfgScanComp; $Sync.SoftExtraTot = $todo.Count; $Sync.SoftExtraIdx = 0; $Sync.SoftExtraCur = ''
+    $Sync.SoftExtraProf = $UserProfilePath; $Sync.SoftExtraSid = $UserSid
+    Write-FileLog ('Analyse des logiciels hors winget et Microsoft Store : {0} à analyser.' -f $todo.Count) 'APP'
+    Start-BgJob 'SoftExtra' $SoftExtraScript
+    if ($CfgUI.D -and $CfgUI.D.OtherRows) { Start-CfgProgress }
+}
+$SoftExtraScript = @'
 function Get-NormName([string]$N) { ($N.ToLower() -replace '[^a-z0-9]', '') }
 function Get-BaseName([string]$N) {
     $t = $N -replace '\((x64|x86|amd64|arm64|64[- ]?bits?|32[- ]?bits?)[^)]*\)', '' -replace '\b(x64|x86|amd64|arm64|64[- ]?bit|32[- ]?bit)\b', ''
     $t = $t -replace '\s+v?\d+([._]\d+)+\S*.*$', '' -replace '\s+(version|release)\s+\d.*$', '' -replace '\s+\(\s*\)', '' -replace '\s+-\s+[\p{L}]{2,}(-[\p{L}]{2,})?$', '' -replace '\s+(release|version)$', '' -replace '[\s\-_,]+$', ''
     $t.Trim()
 }
-$cache = $Sync.CfgScanCache
-try { Import-Module Microsoft.WinGet.Client -ErrorAction Stop } catch { foreach ($n in $Sync.CfgScanIn) { $cache[$n] = @{ Kind = 'err'; Msg = 'module winget indisponible' } }; return }
-foreach ($n in @($Sync.CfgScanIn)) {
-    $Sync.CfgScanCur = $n; $Sync.CfgScanIdx++
-    if ($n -match $Sync.CfgScanComp) { $cache[$n] = @{ Kind = 'comp' }; continue }
-    # noms commerciaux sans paquet du même nom : Microsoft 365 Apps / Office (Click-to-Run) = paquet Microsoft.Office
-    if ($n -match '(?i)^Microsoft (365 Apps|Office (365|Professionnel|Professional|Famille|Home|Standard))') { $cache[$n] = @{ Kind = 'found'; Id = 'Microsoft.Office'; Name = 'Microsoft 365 Apps'; Source = 'winget' }; continue }
-    $base = Get-BaseName $n; $nb = Get-NormName $base
-    if ($nb.Length -lt 3) { $cache[$n] = @{ Kind = 'none' }; continue }
-    $res = $null
-    foreach ($src in 'winget', 'msstore') {
-        $c = @(); try { $c = @(Find-WinGetPackage -Name $base -Source $src -MatchOption EqualsCaseInsensitive -ErrorAction Stop) } catch { $null = $_ }
-        if (-not $c.Count) { try { $c = @(Find-WinGetPackage -Query $base -Source $src -Count 30 -ErrorAction Stop) } catch { $null = $_ } }
-        # nom du paquet identique au nom de base (« Microsoft 365 Apps for business » / « Microsoft 365 Apps for business »),
-        # ou contenu dans un sens ou l'autre quand un seul paquet correspond
-        $hit = @($c | Where-Object { (Get-NormName (Get-BaseName "$($_.Name)")) -eq $nb })
-        if (-not $hit.Count) { $hit = @($c | Where-Object { $p = Get-NormName (Get-BaseName "$($_.Name)"); $p.Length -ge 4 -and ($nb.StartsWith($p) -or $p.StartsWith($nb)) }); if ($hit.Count -gt 1) { $hit = @() } }
-        if ($hit.Count -gt 1) {
-            $all = $hit
-            $hit = @($all | Where-Object { (Get-NormName ("$($_.Id)" -split '\.')[-1]) -eq $nb })
-            if (-not $hit.Count) { $hit = @($all | Where-Object { $s = Get-NormName ("$($_.Id)" -split '\.')[-1]; $s.Length -ge 3 -and $nb.EndsWith($s) }) }
-            if ($hit.Count -eq 1 -and $n -match '\((?:[^)]*\s)?([a-z]{2}(?:-[A-Za-z]{2})?)\)\s*$') { $lid = "$($hit[0].Id).$($Matches[1])"; $loc = @($all | Where-Object { "$($_.Id)" -ieq $lid }); if ($loc.Count -eq 1) { $hit = $loc } }
-            if ($hit.Count -gt 1) { $hit = @($hit | Sort-Object { "$($_.Id)".Length } | Select-Object -First 1) }
-        }
-        if ($hit.Count -eq 1) { $res = @{ Kind = 'found'; Id = "$($hit[0].Id)"; Name = "$($hit[0].Name)"; Source = $src }; break }
-    }
-    $cache[$n] = $(if ($res) { $res } else { @{ Kind = 'none' } })
-}
-'@
-$BgJobDone['CfgScan'] = {
-    $d = $CfgUI.D; if (-not $d -or -not $d.OtherRows) { return }
-    $d.Scanning = $false; $c = $Sync.CfgScanCache; $d.Comp = 0
-    $have = @($d.Apps | ForEach-Object { "$($_.A.Id)" })
-    $nf = 0
-    foreach ($n in @($d.OtherRows.Keys)) {
-        $t = $d.OtherRows[$n]; $x = $(if ($c) { $c[$n] } else { $null })
-        if (-not $x) { Update-CfgManualRow $t; continue }
-        switch ("$($x.Kind)") {
-            'found' {
-                $d.OtherRows.Remove($n); [void]$d.OtherGrid.Children.Remove($t.Row); $d.Others = @($d.Others | Where-Object { $_ -ne $n })
-                # déjà dans la liste sous un autre identifiant (Firefox par winget, trouvé aussi dans le Store) : pas de doublon
-                $nn = ("$($x.Name)" -replace '\(.*?\)', '').ToLower() -replace '[^a-z0-9]', ''
-                if ($have -contains "$($x.Id)" -or -not $d.AutoGrid -or @($d.Apps | Where-Object { (("$($_.A.Name)" -replace '\(.*?\)', '').ToLower() -replace '[^a-z0-9]', '') -eq $nn }).Count) { continue }
-                $a = @{ Id = "$($x.Id)"; Name = $n; Source = $(if ($x.Source -eq 'msstore') { 'msstore' } else { 'winget' }); Note = 'trouvée par la recherche dans le catalogue : ' + "$($x.Name)" }
-                $cb = New-CfgCheck; $cb.IsChecked = $true; $cb.Margin = New-Thickness 0 0 12 0
-                $cb.Content = New-CfgLabel (Get-CfgAppLabel @{ Id = $a.Id; Name = "$($x.Name)"; Source = $a.Source }); $cb.Content.ToolTip = $null; $cb.ToolTip = "$n`n$($a.Note)"
-                $cb.Add_Click({ Update-CfgSum })
-                [void]$d.AutoGrid.Children.Add($cb); $d.Apps.Add(@{ Cb = $cb; A = $a }); $nf++
-            }
-            # composant d'un autre logiciel (service de mise à jour de Firefox, complément Teams d'Office...) : réinstallé avec lui
-            'comp' { $d.OtherRows.Remove($n); [void]$d.OtherGrid.Children.Remove($t.Row); $d.Others = @($d.Others | Where-Object { $_ -ne $n }); $d.Comp++ }
-            'err' { Update-CfgManualRow $t; $t.Info.Text = "vérification impossible ($($x.Msg))  ·  " + $t.Info.Text }
-            default { Update-CfgManualRow $t }
-        }
-    }
-    if ($CfgUI.ScanTimer) { $CfgUI.ScanTimer.Stop() }
-    # applications trouvées rangées à leur place (ordre alphabétique de la liste)
-    if ($nf -and $d.AutoGrid) {
-        $kids = @($d.AutoGrid.Children | Sort-Object { "$($_.Content.Text)" }); $d.AutoGrid.Children.Clear(); foreach ($k in $kids) { [void]$d.AutoGrid.Children.Add($k) }
-    }
-    Update-CfgGridWidth; Update-CfgOtherHead; Update-CfgSum
-    if ($nf) { Show-Toast ('{0} {1} dans les catalogues, {2}' -f $nf, (Get-Plural $nf 'application trouvée' 'applications trouvées'), (Get-Plural $nf 'ajoutée aux réinstallables' 'ajoutées aux réinstallables')) }
-}
-# libellé d'une application : identifiant winget (Mozilla.Firefox) ; Microsoft Store : nom de l'application suivi de
-# « (Store) », son identifiant (9NKSQGP7F2NH) ne disant rien (au survol seulement). Sert aussi au tri des listes.
-function Get-CfgAppLabel($A) { if ("$($A.Source)" -eq 'msstore') { "$($A.Name) (Store)" } else { "$($A.Id)" } }
-# ---- Logiciels hors winget et Microsoft Store : installeur joint à la sauvegarde ou lien de téléchargement direct.
-# Trouvé automatiquement : copie de l'installeur MSI gardée par Windows (C:\Windows\Installer, valeur LocalPackage du
-# produit), sinon installeur du même nom dans Téléchargements. Sinon lien public direct déclaré par l'éditeur ; sinon
-# listé dans le fichier texte affiché après la restauration. Installation à la restauration par la tâche CfgManual (sans fenêtre si le type
-# d'installeur est reconnu, signature vérifiée).
-# Recherche de l'installeur d'origine de chaque logiciel, en arrière-plan (tâche CfgFind), dans l'ordre :
-#  1. entrée de désinstallation : BundleCachePath (installeur gardé dans C:\ProgramData\Package Cache), InstallSource ;
-#  2. MSI : source d'origine enregistrée par Windows Installer (SourceList : dossier + nom du paquet), puis copie gardée
-#     par Windows (C:\Windows\Installer) seulement si elle est complète (fichiers compressés inclus dans le .msi : la copie
-#     gardée par Windows est souvent allégée de ses fichiers et ne peut pas réinstaller) ;
-#  3. .exe / .msi du même nom dans Téléchargements, Bureau, Documents et Package Cache (3 niveaux de dossiers).
-# Introuvable : site de l'éditeur relevé (entrée de désinstallation) pour la liste affichée après la restauration.
-$CfgFindScript = @'
 function Get-NameWord([string]$N) { @(($N -replace '\(.*?\)', '' -replace '\s+v?\d+([._]\d+)+.*$', '') -split '[^\p{L}\p{N}]+' | Where-Object { $_.Length -ge 3 -and $_ -notmatch '^(the|and|for|microsoft|windows|version|setup|installer|install|by|de|du|la|le)$' }) }
 function ConvertTo-PackedGuid([string]$G) {
     $g = $G.Trim('{}').Replace('-', ''); if ($g.Length -ne 32) { return '' }
@@ -400,10 +328,11 @@ function Test-MsiComplete([string]$Path) {
         $true
     } catch { $false }
 }
-$res = $Sync.CfgFindRes; $names = @($Sync.CfgFindIn); $prof = "$($Sync.CfgFindProf)"
+$out = $Sync.SoftExtra; $prof = "$($Sync.SoftExtraProf)"
+$wgOk = $true; try { Import-Module Microsoft.WinGet.Client -ErrorAction Stop } catch { $wgOk = $false }
 # entrées de désinstallation indexées par nom
 $arp = @{}
-foreach ($k in 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall', "Registry::HKEY_USERS\$($Sync.CfgFindSid)\Software\Microsoft\Windows\CurrentVersion\Uninstall") {
+foreach ($k in 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall', "Registry::HKEY_USERS\$($Sync.SoftExtraSid)\Software\Microsoft\Windows\CurrentVersion\Uninstall") {
     foreach ($e in @(Get-ChildItem $k -ErrorAction SilentlyContinue)) { $p = Get-ItemProperty $e.PSPath -ErrorAction SilentlyContinue; if ($p.DisplayName) { $arp["$($p.DisplayName)".Trim().ToLower()] = @{ P = $p; Key = $e.PSChildName } } }
 }
 # fichiers candidats (une seule lecture des dossiers)
@@ -420,11 +349,32 @@ foreach ($r in $roots) {
         } catch { $null = $_ }
     }
 }
-$n = 0
-foreach ($name in $names) {
-    $n++; $Sync.CfgFindIdx = $n; $Sync.CfgFindCur = $name
+foreach ($n in @($Sync.SoftExtraIn)) {
+    $Sync.SoftExtraCur = $n; $Sync.SoftExtraIdx++
+    if ($n -match $Sync.CfgScanComp) { $out[$n] = @{ Kind = 'comp' }; continue }
+    # noms commerciaux sans paquet du même nom : Microsoft 365 Apps / Office (Click-to-Run) = paquet Microsoft.Office
+    if ($n -match '(?i)^Microsoft (365 Apps|Office (365|Professionnel|Professional|Famille|Home|Standard))') { $out[$n] = @{ Kind = 'found'; Id = 'Microsoft.Office'; Name = 'Microsoft 365 Apps'; Source = 'winget' }; continue }
+    $base = Get-BaseName $n; $nb = Get-NormName $base
+    $res = $null
+    foreach ($src in $(if ($wgOk -and $nb.Length -ge 3) { @('winget', 'msstore') } else { @() })) {
+        $c = @(); try { $c = @(Find-WinGetPackage -Name $base -Source $src -MatchOption EqualsCaseInsensitive -ErrorAction Stop) } catch { $null = $_ }
+        if (-not $c.Count) { try { $c = @(Find-WinGetPackage -Query $base -Source $src -Count 30 -ErrorAction Stop) } catch { $null = $_ } }
+        # nom du paquet identique au nom de base (« Microsoft 365 Apps for business » / « Microsoft 365 Apps for business »),
+        # ou contenu dans un sens ou l'autre quand un seul paquet correspond
+        $hit = @($c | Where-Object { (Get-NormName (Get-BaseName "$($_.Name)")) -eq $nb })
+        if (-not $hit.Count) { $hit = @($c | Where-Object { $p = Get-NormName (Get-BaseName "$($_.Name)"); $p.Length -ge 4 -and ($nb.StartsWith($p) -or $p.StartsWith($nb)) }); if ($hit.Count -gt 1) { $hit = @() } }
+        if ($hit.Count -gt 1) {
+            $all = $hit
+            $hit = @($all | Where-Object { (Get-NormName ("$($_.Id)" -split '\.')[-1]) -eq $nb })
+            if (-not $hit.Count) { $hit = @($all | Where-Object { $s = Get-NormName ("$($_.Id)" -split '\.')[-1]; $s.Length -ge 3 -and $nb.EndsWith($s) }) }
+            if ($hit.Count -eq 1 -and $n -match '\((?:[^)]*\s)?([a-z]{2}(?:-[A-Za-z]{2})?)\)\s*$') { $lid = "$($hit[0].Id).$($Matches[1])"; $loc = @($all | Where-Object { "$($_.Id)" -ieq $lid }); if ($loc.Count -eq 1) { $hit = $loc } }
+            if ($hit.Count -gt 1) { $hit = @($hit | Sort-Object { "$($_.Id)".Length } | Select-Object -First 1) }
+        }
+        if ($hit.Count -eq 1) { $res = @{ Kind = 'found'; Id = "$($hit[0].Id)"; Name = "$($hit[0].Name)"; Source = $src }; break }
+    }
+    if ($res) { $out[$n] = $res; continue }
     $o = @{ File = ''; How = ''; Site = ''; Url = '' }
-    $a = $arp[$name.Trim().ToLower()]
+    $a = $arp[$n.Trim().ToLower()]
     if ($a) {
         $p = $a.P
         $o.Site = "$(@($p.URLUpdateInfo, $p.URLInfoAbout, $p.HelpLink) | Where-Object { "$_" -match '^https?://' } | Select-Object -First 1)"
@@ -449,7 +399,7 @@ foreach ($name in $names) {
         }
     }
     if (-not $o.File) {
-        $w = @(Get-NameWord $name)
+        $w = @(Get-NameWord $n)
         if ($w.Count) {
             # nom de fichier contenant les mots du logiciel (tous, sinon le plus long), le plus récent ; désinstalleurs écartés
             $c = @($files | Where-Object { $fn = [IO.Path]::GetFileName($_) -replace '[^\p{L}\p{N}]', ''; $fn -notmatch '(?i)^unins' -and @($w | Where-Object { $fn -notmatch [regex]::Escape($_) }).Count -eq 0 })
@@ -457,22 +407,59 @@ foreach ($name in $names) {
             if ($c.Count) { $o.File = @($c | Sort-Object { [IO.File]::GetLastWriteTime($_) } -Descending)[0]; $o.How = 'installeur trouvé sur ce PC' }
         }
     }
-    $res[$name] = $o
+    $o.Kind = $(if ($wgOk) { 'none' } else { 'err' }); $out[$n] = $o
 }
 '@
-function Start-CfgFind([string[]]$Names) {
-    $Sync.CfgFindRes = [hashtable]::Synchronized(@{}); $Sync.CfgFindIn = $Names; $Sync.CfgFindProf = $UserProfilePath; $Sync.CfgFindSid = $UserSid; $Sync.CfgFindIdx = 0; $Sync.CfgFindCur = ''
-    Start-BgJob 'CfgFind' $CfgFindScript
+$BgJobDone['SoftExtra'] = {
+    try { $o = @{}; foreach ($k in @($Sync.SoftExtra.Keys)) { $o[$k] = $Sync.SoftExtra[$k] }; Write-FileAtomic $SoftExtraFile (ConvertTo-Json -InputObject $o -Depth 4) } catch { Write-Ignored 'Enregistrement de l''analyse des logiciels' $_ }
+    if ($CfgUI.D -and $CfgUI.D.OtherRows) { Update-CfgOtherRow }
 }
-$BgJobDone['CfgFind'] = {
+# en-tête de la liste : avancement de l'analyse si elle tourne, sinon bilan
+function Update-CfgOtherHead {
+    $d = $CfgUI.D; if (-not $d -or -not $d.OtherHead) { return }
+    $n = $d.OtherRows.Count
+    $tot = [math]::Max(1, [int]$Sync.SoftExtraTot); $i = [int]$Sync.SoftExtraIdx
+    $d.OtherHead.Text = $(if ($BgJobs.ContainsKey('SoftExtra')) { 'Analyse des logiciels hors winget et Microsoft Store : {0} %  ({1}/{2}){3}' -f [int](100 * $i / $tot), $i, $tot, $(if ("$($Sync.SoftExtraCur)") { '  ·  ' + $Sync.SoftExtraCur } else { '' }) }
+                          else { $k = @($d.OtherRows.Values | Where-Object { $_.Src }).Count
+                                 'Hors winget et Microsoft Store ({0}) : {1} avec installeur ou lien, installés en un clic à la restauration{2}' -f $n, $k, $(if ($d.Comp) { ' ({0} {1} avec d''autres logiciels, non listés)' -f $d.Comp, (Get-Plural $d.Comp 'composant installé' 'composants installés') } else { '' }) })
+}
+function Start-CfgProgress {
+    if (-not $CfgUI.ScanTimer) { $CfgUI.ScanTimer = [Windows.Threading.DispatcherTimer]::new(); $CfgUI.ScanTimer.Interval = [TimeSpan]::FromMilliseconds(500); $CfgUI.ScanTimer.Add_Tick({ if ($CfgUI.D -and $BgJobs.ContainsKey('SoftExtra')) { Update-CfgOtherHead } else { $CfgUI.ScanTimer.Stop() } }) }
+    $CfgUI.ScanTimer.Start(); Update-CfgOtherHead
+}
+# lignes « hors winget » remplies depuis l'analyse : trouvé dans un catalogue = passé dans les réinstallables (sans doublon),
+# composant = retiré, sinon installeur / lien / site de l'éditeur
+function Update-CfgOtherRow {
     $d = $CfgUI.D; if (-not $d -or -not $d.OtherRows) { return }
+    $nf = 0
     foreach ($n in @($d.OtherRows.Keys)) {
-        $m = $d.OtherRows[$n]; $x = $Sync.CfgFindRes[$n]; if (-not $x) { continue }
-        $m.Site = "$($x.Site)"
-        if ("$($x.File)") { $m.File = "$($x.File)"; $m.How = "$($x.How)" } elseif ("$($x.Url)") { $m.Url = "$($x.Url)" }
-        $m.Searched = $true; Update-CfgManualRow $m
+        $t = $d.OtherRows[$n]; $x = $Sync.SoftExtra[$n]
+        if (-not $x) { continue }
+        switch ("$($x.Kind)") {
+            'found' {
+                $d.OtherRows.Remove($n); [void]$d.OtherGrid.Children.Remove($t.Row); $d.Others = @($d.Others | Where-Object { $_ -ne $n })
+                $nn = ("$($x.Name)" -replace '\(.*?\)', '').ToLower() -replace '[^a-z0-9]', ''
+                if (@($d.Apps | Where-Object { "$($_.A.Id)" -eq "$($x.Id)" -or (("$($_.A.Name)" -replace '\(.*?\)', '').ToLower() -replace '[^a-z0-9]', '') -eq $nn }).Count -or -not $d.AutoGrid) { continue }
+                $a = @{ Id = "$($x.Id)"; Name = $(if ($x.Source -eq 'msstore') { "$($x.Name)" } else { $n }); Source = $(if ($x.Source -eq 'msstore') { 'msstore' } else { 'winget' }); Note = 'trouvée dans le catalogue : ' + "$($x.Name)" }
+                $cb = New-CfgCheck; $cb.IsChecked = $true; $cb.Margin = New-Thickness 0 0 12 0
+                $cb.Content = New-CfgLabel (Get-CfgAppLabel $a); $cb.Content.ToolTip = $null; $cb.ToolTip = "$n`n$($a.Note)"
+                $cb.Add_Click({ Update-CfgSum })
+                [void]$d.AutoGrid.Children.Add($cb); $d.Apps.Add(@{ Cb = $cb; A = $a }); $nf++
+            }
+            'comp' { $d.OtherRows.Remove($n); [void]$d.OtherGrid.Children.Remove($t.Row); $d.Others = @($d.Others | Where-Object { $_ -ne $n }); $d.Comp++ }
+            default {
+                $t.Site = "$($x.Site)"
+                if ("$($x.File)" -and [IO.File]::Exists("$($x.File)")) { $t.File = "$($x.File)"; $t.How = "$($x.How)" } elseif ("$($x.Url)") { $t.Url = "$($x.Url)" }
+                $t.Searched = $true; Update-CfgManualRow $t
+            }
+        }
     }
+    if ($nf -and $d.AutoGrid) { $kids = @($d.AutoGrid.Children | Sort-Object { "$($_.Content.Text)" }); $d.AutoGrid.Children.Clear(); foreach ($k in $kids) { [void]$d.AutoGrid.Children.Add($k) } }
+    Update-CfgGridWidth; Update-CfgOtherHead; Update-CfgSum
 }
+# libellé d'une application : identifiant winget (Mozilla.Firefox) ; Microsoft Store : nom de l'application suivi de
+# « (Store) », son identifiant (9NKSQGP7F2NH) ne disant rien (au survol seulement). Sert aussi au tri des listes.
+function Get-CfgAppLabel($A) { if ("$($A.Source)" -eq 'msstore') { "$($A.Name) (Store)" } else { "$($A.Id)" } }
 function New-CfgManualRow([string]$Name, $Panel) {
     $d = $CfgUI.D
     $row = [Windows.Controls.DockPanel]::new(); $row.Margin = New-Thickness 0 2 0 2; $row.LastChildFill = $true
@@ -498,7 +485,7 @@ function Update-CfgManualRow($M) {
         'file'  { 'Installeur joint à la sauvegarde ({0}) : {1}' -f $(if ($M.How) { $M.How } else { 'choisi' }), $M.File }
         'saved' { 'Installeur dans la sauvegarde : ' + [IO.Path]::GetFileName($M.Fichier) + ' (installé en un clic)' }
         'url'   { 'Lien public de l''éditeur, téléchargé et installé à la restauration : ' + $M.Url }
-        default { $(if (-not $M.Searched) { 'recherche de l''installeur sur ce PC...' } else { 'Ni installeur sur ce PC ni lien public : listé dans le fichier affiché après la restauration' + $(if ($M.Site) { ' (site de l''éditeur : ' + $M.Site + ')' } else { '' }) }) }
+        default { $(if (-not $M.Searched) { 'analyse en cours...' } else { 'Ni installeur sur ce PC ni lien public : listé dans le fichier affiché après la restauration' + $(if ($M.Site) { ' (site de l''éditeur : ' + $M.Site + ')' } else { '' }) }) }
     }
     $M.Cb.IsEnabled = [bool]$M.Src; $M.Cb.IsChecked = [bool]$M.Src
     Update-CfgOtherHead; Update-CfgSum
