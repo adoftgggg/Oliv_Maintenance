@@ -191,6 +191,10 @@ try {
                     } catch { Write-Ignored 'Microsoft Store (catalogue des versions)' $_ }
                 }
                 if ($best -and (Compare-Ver $best $a.From) -gt 0) { $a.To = $best }
+                # catalogue à la même version que celle installée : le Store signale en fait la mise à jour d'un composant ou
+                # d'une dépendance (extensions d'image, frameworks), pas de l'application ; pas proposée (avant : « mise à jour »
+                # affichée en permanence, sans nouvelle version à installer)
+                elseif ($best -and (Compare-Ver $best $a.From) -eq 0) { $a.To = $null; $a.StoreId = $null }
                 else {
                     # mise à jour proposée par le Store à ce poste, absente du catalogue public (déploiement progressif, version
                     # constructeur, composant de l'application) : rien d'inventé, détail dans le journal

@@ -473,7 +473,12 @@ $BgJobDone['AppsInv'] = {
     $r = $Sync.AppsInv
     $AppsUI.Installed = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     if ($r -and $null -ne $r.Ids) { foreach ($i in @($r.Ids)) { [void]$AppsUI.Installed.Add("$i") }; Add-AppsInstalledName @($r.Names) }
-    else { Write-UiLog 'Applications : liste des applications installées indisponible (module Microsoft.WinGet.Client absent : il s''installe à la 1re recherche de l''onglet Logiciels).' 'WARN' }
+    # module winget absent (1er lancement sur un PC) : la lecture de la liste des logiciels l'installe, badges « Installé »
+    # mis à jour à son arrivée (Update-AppsInstalledFromInv) ; plus d'avertissement au Journal (simple étape du 1er lancement)
+    else {
+        Write-FileLog 'Applications : module Microsoft.WinGet.Client absent, liste des applications installées lue avec l''inventaire des logiciels.' 'APP'
+        if (-not $Sync.WgRunning -and -not $BgJobs.ContainsKey('Soft')) { try { Start-SoftSearch -ListOnly } catch { Write-Ignored 'Lecture des applications installées' $_ } }
+    }
     foreach ($id in @($AppsUI.Sel)) { if ($AppsUI.Installed.Contains($id)) { [void]$AppsUI.Sel.Remove($id) } }
     foreach ($o in $AppsUI.Tiles.Values) { Set-AppTileLook $o }
     Update-AppsSelection
