@@ -1,7 +1,7 @@
 # ================= Menu clic droit de l'Explorateur : entrées ajoutées par les logiciels (éditeur autre que Microsoft)
 # Extensions COM (shellex\ContextMenuHandlers) masquées par la liste Shell Extensions\Blocked (tout l'Explorateur) ;
-# commandes simples (shell\<verbe>) masquées par la valeur LegacyDisable. Windows 11 : entrées du menu « Afficher plus
-# d'options » ; les entrées des applications empaquetées (MSIX) n'y figurent pas.
+# commandes simples (shell\<verbe>) masquées par la valeur LegacyDisable ; entrées des applications empaquetées (MSIX)
+# lues dans leur manifeste et masquées par la même liste Blocked.
 $CtxScript = @'
 $r = @{ Items = @() }
 $locs = [ordered]@{ '*' = 'fichiers'; 'AllFilesystemObjects' = 'fichiers et dossiers'; 'Directory' = 'dossiers'; 'Folder' = 'dossiers'; 'Directory\Background' = 'fond de dossier'; 'DesktopBackground' = 'Bureau'; 'Drive' = 'lecteurs' }
@@ -38,14 +38,25 @@ foreach ($root in $roots) {
         if (Test-Path -LiteralPath $sk) {
             foreach ($k in @(Get-ChildItem -LiteralPath $sk -ErrorAction SilentlyContinue)) {
                 $cmd = "$((Get-ItemProperty -LiteralPath "$($k.PSPath)\command" -ErrorAction SilentlyContinue).'(default)')"
-                if (-not $cmd) { continue }
-                $exe = $(if ($cmd -match '^\s*"([^"]+)"') { $Matches[1] } elseif ($cmd -match '^\s*(\S+)') { $Matches[1] } else { '' })
+                # commande sans ligne de commande (ExplorerCommandHandler, DelegateExecute : « Paramètres d'affichage »,
+                # « Personnaliser », TreeSize...) : fichier du composant COM, pour l'éditeur (avant : entrée ignorée)
+                $exe = ''
+                if (-not $cmd) {
+                    $kp = Get-ItemProperty -LiteralPath $k.PSPath -ErrorAction SilentlyContinue
+                    $cid = "$($kp.ExplorerCommandHandler)"; if (-not $cid) { $cid = "$((Get-ItemProperty -LiteralPath "$($k.PSPath)\command" -ErrorAction SilentlyContinue).DelegateExecute)" }
+                    if ($cid -notmatch '^\{[0-9A-Fa-f\-]{36}\}$') { continue }
+                    foreach ($cr in $roots) { foreach ($sv in 'InprocServer32', 'LocalServer32') { if (-not $exe) { $exe = "$((Get-ItemProperty -LiteralPath "$cr\CLSID\$cid\$sv" -ErrorAction SilentlyContinue).'(default)')".Trim('"') } } }
+                    if (-not $exe) { $exe = "$env:windir\explorer.exe" }
+                } else { $exe = $(if ($cmd -match '^\s*"([^"]+)"') { $Matches[1] } elseif ($cmd -match '^\s*(\S+)') { $Matches[1] } else { '' }) }
                 # « Ouvrir une fenêtre de commandes / PowerShell ici » (cmd, Powershell) : gardées, masquables ; autres commandes
                 # de Microsoft écartées. Exe sans chemin (powershell.exe) : cherché dans System32 (avant : « éditeur inconnu »)
                 $win = $k.PSChildName -in 'cmd', 'Powershell' -and $exe -match '(?i)(^|\\)(cmd|powershell)\.exe$'
                 if ($exe -and -not [IO.Path]::IsPathRooted([Environment]::ExpandEnvironmentVariables($exe))) { $exe = Join-Path $env:windir "System32\$exe" }
                 $c = Get-Co $exe
-                if (-not $win -and ($c -match '^Microsoft' -or $exe -match '(?i)\\(cmd|powershell|explorer|rundll32|regsvr32|msiexec)\.exe$')) { continue }
+                # fond de dossier et Bureau : entrées de Microsoft aussi proposées (Ouvrir avec Visual Studio, Paramètres
+                # d'affichage, Personnaliser...), sauf les commandes de base de l'Explorateur
+                $bg = $loc -in 'Directory\Background', 'DesktopBackground' -and $k.PSChildName -notmatch '^(?i)(open|opennewwindow|opennewtab|explore|find|runas|properties|pintohome|pintostartscreen|print|edit|new|paste|refresh|undo|redo)$'
+                if (-not $win -and -not $bg -and ($c -match '^Microsoft' -or $exe -match '(?i)\\(cmd|powershell|explorer|rundll32|regsvr32|msiexec)\.exe$')) { continue }
                 $p = Get-ItemProperty -LiteralPath $k.PSPath -ErrorAction SilentlyContinue
                 $lb = "$($p.MUIVerb)"; if (-not $lb) { $lb = "$($p.'(default)')" }; if (-not $lb) { $lb = $k.PSChildName }
                 $key = "$($k.PSChildName)|$exe"
@@ -63,6 +74,30 @@ foreach ($root in $roots) {
         }
     }
 }
+# applications empaquetées (MSIX : Terminal, TreeSize du Store...) : entrées déclarées dans leur manifeste
+# (windows.fileExplorerContextMenus, Verb Clsid), masquées comme les extensions COM (liste Shell Extensions\Blocked)
+$pkgWhere = @{ '*' = 'fichiers'; 'Directory' = 'dossiers'; 'Directory\Background' = 'fond de dossier'; 'Drive' = 'lecteurs' }
+try {
+    $pk = @($(if ($Sync.CtxSid) { Get-AppxPackage -User $Sync.CtxSid -ErrorAction Stop } else { Get-AppxPackage -ErrorAction Stop }))
+    foreach ($a in $pk) {
+        $mf = Join-Path "$($a.InstallLocation)" 'AppxManifest.xml'
+        if (-not $a.InstallLocation -or -not (Test-Path -LiteralPath $mf)) { continue }
+        $raw = [IO.File]::ReadAllText($mf); if ($raw -notmatch 'fileExplorerContextMenus') { continue }
+        $x = [xml]$raw
+        $dn = "$($x.SelectSingleNode("//*[local-name()='Properties']/*[local-name()='DisplayName']").InnerText)"
+        if (-not $dn -or $dn -like 'ms-resource:*') { $dn = "$($a.Name)" -replace '^[^.]+\.', '' }
+        foreach ($it in @($x.SelectNodes("//*[local-name()='ItemType']"))) {
+            foreach ($vb in @($it.SelectNodes("*[local-name()='Verb']"))) {
+                $id = "{$("$($vb.GetAttribute('Clsid'))".Trim('{}').ToUpper())}"; if ($id -notmatch '^\{[0-9A-F\-]{36}\}$') { continue }
+                $wh = $pkgWhere["$($it.GetAttribute('Type'))"]; if (-not $wh) { $wh = "$($it.GetAttribute('Type'))" }
+                if (-not $h.ContainsKey($id)) {
+                    $h[$id] = [pscustomobject]@{ Kind = 'ext'; Id = $id; Name = ('{0} ({1})' -f $dn, $vb.GetAttribute('Id')); Handler = "$($a.Name)"; File = "$($a.InstallLocation)"; Co = "$($a.Publisher)" -replace '^CN=([^,]+).*$', '$1'; Ms = $false; Off = $blocked.ContainsKey($id); Where = [Collections.Generic.List[string]]::new() }
+                }
+                if (-not $h[$id].Where.Contains($wh)) { $h[$id].Where.Add($wh) }
+            }
+        }
+    }
+} catch { $null = $_ }
 $r.Items = @(@($h.Values | Where-Object { -not $_.Ms }) + @($v.Values)) | Sort-Object Name
 $Sync.Ctx = $r
 '@
