@@ -24,6 +24,19 @@ function Get-FastSize([string]$Path) {
     }
     $total
 }
+# pilotes tiers du magasin de pilotes (Get-WindowsDriver -Online : oem<N>.inf) dont une version plus récente du même pilote
+# (même fichier .inf d'origine, même fournisseur, même classe) est présente : anciennes versions gardées par Windows après
+# chaque mise à jour de pilote. Version la plus récente toujours conservée ; pilote en service refusé par pnputil (sans /force)
+function Get-OldDriver {
+    $all = @(Get-WindowsDriver -Online -ErrorAction Stop | Where-Object { "$($_.Driver)" -like 'oem*.inf' -and $_.OriginalFileName })
+    $old = @()
+    foreach ($g in @($all | Group-Object { '{0}|{1}|{2}' -f [IO.Path]::GetFileName("$($_.OriginalFileName)").ToLower(), $_.ProviderName, $_.ClassName })) {
+        if ($g.Count -lt 2) { continue }
+        $s = @($g.Group | Sort-Object @{ E = { try { [version]"$($_.Version)" } catch { [version]'0.0' } } }, @{ E = { $_.Date } } -Descending)
+        $old += @($s | Select-Object -Skip 1)
+    }
+    $old
+}
 $CleanItems = @(
     [pscustomobject]@{ Id='Temp'; Group='Système'; Label='Fichiers temporaires'
         Tip='%LOCALAPPDATA%\Temp (tous profils), %windir%\Temp. Fichiers verrouillés ignorés.'
@@ -101,6 +114,23 @@ $CleanItems = @(
             Write-TaskLog ('{0} {1}, le plus récent conservé. Libéré : {2}.' -f $n, (Get-Plural $n 'point supprimé' 'points supprimés'), (Format-Size ([math]::Max([double]0, $before - $after)) 'rien')) 'OK'
         } }
 
+    [pscustomobject]@{ Id='OldDrivers'; Group='Composants Windows'; Label='Anciennes versions de pilotes'
+        Tip='Pilotes tiers (oem*.inf) remplacés par une version plus récente du même pilote, gardés par Windows dans le magasin de pilotes (DriverStore). La version la plus récente est toujours conservée ; un pilote encore utilisé par un périphérique est refusé par Windows. pnputil /delete-driver, sans /force.'
+        Targets={ }
+        Size={ $t = [double]0; foreach ($d in @(Get-OldDriver)) { $t += Get-FastSize ([IO.Path]::GetDirectoryName("$($d.OriginalFileName)")) }; $t }
+        Clean={
+            $old = @(Get-OldDriver)
+            if (-not $old.Count) { Write-TaskLog 'Aucune ancienne version de pilote.' 'OK'; return }
+            $n = 0; $freed = [double]0
+            foreach ($d in $old) {
+                if ($Sync.Aborted) { break }
+                $dir = [IO.Path]::GetDirectoryName("$($d.OriginalFileName)"); $sz = Get-FastSize $dir
+                $rc = Invoke-Native "$env:windir\System32\pnputil.exe" @('/delete-driver', "$($d.Driver)")
+                if ($rc -eq 0) { $n++; $freed += $sz; Write-TaskLog ('{0} ({1} {2}, {3}) supprimé.' -f $d.Driver, $d.ProviderName, $d.Version, $d.ClassName) 'OK' }
+                else { Write-TaskLog ('{0} ({1} {2}) conservé : encore utilisé ou refusé par Windows (code {3}).' -f $d.Driver, $d.ProviderName, $d.Version, $rc) 'WARN' }
+            }
+            Write-TaskLog ('{0} / {1} anciennes versions de pilotes supprimées. Libéré : {2}.' -f $n, $old.Count, (Format-Size $freed 'rien')) 'OK'
+        } }
     [pscustomobject]@{ Id='WindowsOld'; Present={ Test-Path -LiteralPath "$env:SystemDrive\Windows.old" }; Group='Composants Windows'; Label='Ancienne version de Windows (Windows.old)'
         Tip='cleanmgr /sagerun (Previous Installations). Rollback impossible ensuite.'
         Targets={ "D:$env:SystemDrive\Windows.old" }

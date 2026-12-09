@@ -79,14 +79,7 @@ function New-SettingsPage {
     $cur = $UiZoom.ToString('0.0', [Globalization.CultureInfo]::InvariantCulture)
     $SetUI.Zoom = Add-SettingsChoice $c.Body 'Taille de l''interface' 'Aussi au clavier et à la souris : Ctrl + molette, Ctrl + / Ctrl -, Ctrl 0 pour revenir à 100 %.' $zo $cur {
         param($s, $e) Set-UiZoom ([double]::Parse("$($s.DataContext)", [Globalization.CultureInfo]::InvariantCulture)) $false }
-    $sysOn = $true; try { $sysOn = [bool][Windows.SystemParameters]::ClientAreaAnimation } catch {}
-    $SetUI.Anim = Add-SettingsChoice $c.Body 'Animations' ("Ouverture des fenêtres, changement d'onglet, dépliage des listes. Windows : animations {0} sur ce poste." -f $(if ($sysOn) { 'activées' } else { 'désactivées' })) ([ordered]@{ On = 'Activées'; Sys = 'Comme Windows'; Off = 'Désactivées' }) $Anim.Mode {
-        param($s, $e)
-        $Anim.Mode = "$($s.DataContext)"
-        try { [IO.File]::WriteAllText($AnimFile, $Anim.Mode) } catch { Write-UiLog "Animations : $($_.Exception.Message)" 'ERROR' }
-        foreach ($b in $SetUI.Anim) { $b.Tag = $(if ($b.DataContext -eq $s.DataContext) { 'on' } else { '' }) }
-        Write-UiLog "Animations : $(@{ On = 'activées'; Sys = 'comme Windows'; Off = 'désactivées' }[$Anim.Mode])." 'APP'
-    }
+    # animations toujours actives (réglage retiré en 1.20.86)
     & $setCell $c 0 0
 
     # Démarrage : comportement à l'ouverture (fenêtre ou réduite, ouverture de session, onglet affiché)
@@ -623,7 +616,7 @@ function Export-PcConfig {
 function Get-AppPref {
     $st = 'Info'; try { if (Test-Path -LiteralPath $StartFile) { $st = [IO.File]::ReadAllText($StartFile).Trim() } } catch { $null = $_ }
     $ord = [ordered]@{}; foreach ($pg in $CardPages.Keys) { $v = @((Get-RegValue $CardRegKey "CartesOrdre_$pg") | Where-Object { $_ }); if ($v.Count) { $ord[$pg] = $v } }
-    [ordered]@{ Theme = "$($Sync.ThemeMode)"; Zoom = $UiZoom; Animations = "$($Anim.Mode)"; Onglet = $st; Positions = [bool]$WinPos.Enabled
+    [ordered]@{ Theme = "$($Sync.ThemeMode)"; Zoom = $UiZoom; Onglet = $st; Positions = [bool]$WinPos.Enabled
         ReduireZone = [bool]$Tray.Min; FermerReduit = [bool]$Tray.Close; DemarrageReduit = [bool]$Tray.StartMin; OuvertureSession = [bool](Get-AutoStartTask)
         Alertes = [bool](Get-AlertOn); MajAuLancement = [bool](Get-UpdAuto); MajLogiciels = [bool](Get-SoftAuto); OrdreCartes = $ord }
 }
@@ -634,7 +627,6 @@ function Get-AppPrefDiff($P) {
     $on = { param($b) $(if ($b) { 'activé' } else { 'désactivé' }) }
     if ($P.Theme -and "$($P.Theme)" -ne $cur.Theme -and $ThemeModes.Contains("$($P.Theme)")) { $l += 'Thème : ' + $ThemeModes["$($P.Theme)"].Label }
     if ($P.Zoom -and [double]$P.Zoom -ne [double]$cur.Zoom) { $l += 'Taille de l''interface : {0:N0} %' -f ([double]$P.Zoom * 100) }
-    if ($P.Animations -and "$($P.Animations)" -ne $cur.Animations -and "$($P.Animations)" -in 'On', 'Sys', 'Off') { $l += 'Animations : ' + @{ On = 'activées'; Sys = 'comme Windows'; Off = 'désactivées' }["$($P.Animations)"] }
     if ($P.Onglet -and "$($P.Onglet)" -ne $cur.Onglet -and $StartPages.Contains("$($P.Onglet)")) { $l += 'Onglet à l''ouverture : ' + $StartPages["$($P.Onglet)"] }
     foreach ($x in @(@('Positions', 'Taille et position des fenêtres mémorisées'), @('ReduireZone', 'Réduire dans la zone de notification'), @('FermerReduit', 'Bouton Fermer : réduire'), @('DemarrageReduit', 'Démarrage réduit'), @('OuvertureSession', 'Ouverture à l''ouverture de session'), @('Alertes', 'Alertes du poste en notification'), @('MajAuLancement', 'Recherche de mise à jour au lancement'), @('MajLogiciels', 'Recherche des mises à jour des logiciels au lancement'))) {
         if ($null -ne $P.($x[0]) -and [bool]$P.($x[0]) -ne [bool]$cur[$x[0]]) { $l += '{0} : {1}' -f $x[1], (& $on $P.($x[0])) }
@@ -647,7 +639,6 @@ function Set-AppPref($P) {
     if (-not $P) { return }
     try { if ($P.Theme -and $ThemeModes.Contains("$($P.Theme)")) { Set-ThemeMode "$($P.Theme)" $true } } catch { Write-Ignored 'Importation : thème' $_ }
     try { if ($P.Zoom) { Set-UiZoom ([double]$P.Zoom) $false } } catch { Write-Ignored 'Importation : taille' $_ }
-    try { if ("$($P.Animations)" -in 'On', 'Sys', 'Off') { $Anim.Mode = "$($P.Animations)"; [IO.File]::WriteAllText($AnimFile, $Anim.Mode) } } catch { Write-Ignored 'Importation : animations' $_ }
     try { if ($P.Onglet -and $StartPages.Contains("$($P.Onglet)")) { [IO.File]::WriteAllText($StartFile, "$($P.Onglet)") } } catch { Write-Ignored 'Importation : onglet' $_ }
     # mémorisation désactivée : positions oubliées, comme le choix fait à la main (avant : gardées et reprises à la réactivation)
     try { if ($null -ne $P.Positions) { $WinPos.Enabled = [bool]$P.Positions; if (-not $WinPos.Enabled) { $WinPos.W = @{} }; Save-WindowPositionStore } } catch { Write-Ignored 'Importation : positions' $_ }
@@ -665,7 +656,7 @@ function Set-AppPref($P) {
     # Paramètres déjà construits : choix actifs remis à jour
     if ($SetUI.Built) {
         $now = Get-AppPref
-        $map = @{ Anim = "$($now.Animations)"; Start = "$($now.Onglet)"; WinPos = $(if ($now.Positions) { 'On' } else { 'Off' }); TrayMin = $(if ($now.ReduireZone) { 'Tray' } else { 'Bar' })
+        $map = @{ Start = "$($now.Onglet)"; WinPos = $(if ($now.Positions) { 'On' } else { 'Off' }); TrayMin = $(if ($now.ReduireZone) { 'Tray' } else { 'Bar' })
                   TrayClose = $(if ($now.FermerReduit) { 'Tray' } else { 'Close' }); StartMin = $(if ($now.DemarrageReduit) { 'Tray' } else { 'Window' }); AutoStart = $(if ($now.OuvertureSession) { 'On' } else { 'Off' })
                   AlertOn = $(if ($now.Alertes) { 'On' } else { 'Off' }); UpdAuto = $(if ($now.MajAuLancement) { 'On' } else { 'Off' }); SoftAuto = $(if ($now.MajLogiciels) { 'On' } else { 'Off' }) }
         foreach ($k in $map.Keys) { foreach ($b in @($SetUI[$k])) { if ($b) { $b.Tag = $(if ("$($b.DataContext)" -eq $map[$k]) { 'on' } else { '' }) } } }

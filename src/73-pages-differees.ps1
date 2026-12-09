@@ -95,7 +95,7 @@ function Invoke-LazyStep {
         }
         'GameMode' { New-GameCard }
         'Startup' { New-StartupCard }
-        'Lang' { try { New-LangCard } catch { Write-Ignored 'Langues et claviers' $_ } }
+        'Lang' { try { New-ScreenCard } catch { Write-Ignored 'Écrans' $_ }; try { New-LangCard } catch { Write-Ignored 'Langues et claviers' $_ } }
         'Debloat' { New-DebloatCard }
         'End' {
             $Lazy.Done = $true

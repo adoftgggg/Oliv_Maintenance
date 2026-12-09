@@ -5,6 +5,9 @@ $Ui.SpaceBtn.Add_Click({
     }
 })
 
+$Ui.DupBtn.Add_Click({
+    try { Show-DupFinder } catch { Write-UiLog "Fichiers en double : $($_.Exception.Message)" 'ERROR'; Show-Info "Ouverture de la recherche de doublons impossible.`n`n$($_.Exception.Message)" 'Error' }
+})
 $Ui.PersoRestore.Add_Click({ Request-Task 'RestorePoint' })
 # redémarrage de l'Explorateur : arrêt puis attente de sa relance par Windows (AutoRestartShell), vérifiée toutes les
 # 250 ms pendant 6 s au plus par un minuteur (l'interface reste utilisable, fin dès que l'Explorateur est revenu)

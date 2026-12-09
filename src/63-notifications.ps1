@@ -68,7 +68,7 @@ $Ui.AutoReboot.Add_Click({ param($s, $e)
     Write-UiLog $(if ($Sync.AutoReboot) { 'Redémarrage automatique en fin de tâche activé (si un redémarrage est nécessaire).' } else { 'Redémarrage automatique en fin de tâche désactivé.' }) 'APP'
 })
 # Alertes du poste en notification Windows (application réduite ou dans la zone de notification) : redémarrage en
-# attente, mises à jour Windows, mises à jour de logiciels, disque presque plein. Une notification par alerte nouvelle
+# attente, mises à jour Windows, mises à jour de logiciels, disque presque plein, disque usé ou chaud. Une notification par alerte nouvelle
 # (rien de répété tant que l'alerte reste la même), contrôle toutes les 60 s. Réglage : Paramètres > Fenêtre et notifications.
 $AlertSeen = @{}
 function Get-AlertOn { $v = Get-RegValue $CardRegKey 'AlertesPoste'; $null -eq $v -or [int]$v -eq 1 }
@@ -82,6 +82,16 @@ function Watch-PcAlert {
         foreach ($v in @($Sync.Vols)) {
             if (-not $v -or -not $v.Total) { continue }
             if ($v.Free / $v.Total -lt 0.1) { $al["disk|$($v.Name)"] = @('Disque presque plein', ('{0} : {1:N1} Go libres sur {2:N0} Go. Cliquer pour nettoyer.' -f $v.Name.TrimEnd('\'), ($v.Free / 1GB), ($v.Total / 1GB)), 'Warning', { Show-Page 'Maint' }) }
+        }
+    } catch { $null = $_ }
+    # disque usé (80 % de l'endurance prévue) ou chaud (60 °C), valeurs de la carte Stockage ; même disque et même palier
+    # (usure par dizaine, température par 5 °C) : notifié une seule fois
+    try {
+        foreach ($d in @($Sync.InfoSlow.Disks)) {
+            if (-not $d) { continue }
+            $nm = ('Disque {0} ({1})' -f $d.Id, "$($d.Name)".Trim())
+            if ($null -ne $d.Wear -and $d.Wear -ge 80) { $al["wear|$($d.Id)|$([math]::Floor($d.Wear / 10))"] = @('Disque usé', ('{0} : {1} % de son endurance prévue consommée. Prévoir son remplacement et une sauvegarde.' -f $nm, $d.Wear), 'Warning', { Show-Page 'Info' }) }
+            if ($null -ne $d.Temp -and $d.Temp -ge 60) { $al["temp|$($d.Id)|$([math]::Floor($d.Temp / 5))"] = @('Disque chaud', ('{0} : {1} °C. Vérifier la ventilation du PC.' -f $nm, $d.Temp), 'Warning', { Show-Page 'Info' }) }
         }
     } catch { $null = $_ }
     # alerte disparue (redémarrage fait, disque nettoyé) : oubliée, de nouveau notifiée si elle revient (avant : jamais

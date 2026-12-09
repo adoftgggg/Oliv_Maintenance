@@ -97,7 +97,7 @@ function Set-TextZoom($Root, [double]$Z) {
     }
 }
 # zone concernée par le zoom : la liste seule (lignes et message de liste vide), ni en-têtes, ni boutons, ni tuiles
-$WinZoomRoots = @{ Logiciels = { @($SoftUI.List, $SoftUI.Hint) }; EspaceDisque = { @($TreeUI.List, $TreeUI.ListHint) }; Moniteur = { @($MonUI.List, $MonUI.Hint) } }
+$WinZoomRoots = @{ Logiciels = { @($SoftUI.List, $SoftUI.Hint) }; EspaceDisque = { @($TreeUI.List, $TreeUI.ListHint) }; Moniteur = { @($MonUI.List, $MonUI.Hint) }; Doublons = { @($DupUI.List, $DupUI.Hint) } }
 # lignes ajoutées après coup : même zoom texte que la liste de leur fenêtre
 function Update-WinTextZoom($W, $Root) { if ($W -and $W.Uid -and $WinZoom.ContainsKey($W.Uid)) { Set-TextZoom $Root $WinZoom[$W.Uid] } }
 function Get-ZoomValue([double]$Z) { [math]::Round([double][math]::Max([double]0.8, [math]::Min([double]1.5, $Z)), [int]1) }

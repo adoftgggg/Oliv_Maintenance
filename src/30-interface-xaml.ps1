@@ -661,6 +661,7 @@
                 <DockPanel><TextBlock Text="&#xE74D;" Style="{StaticResource CardIcon}" DockPanel.Dock="Left"/><TextBlock TextWrapping="Wrap" Text="Nettoyage" Style="{StaticResource Section}"/></DockPanel>
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                   <TextBlock TextWrapping="Wrap" x:Name="CleanScanText" Style="{StaticResource Muted}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                  <Button x:Name="DupBtn" Content="Fichiers en double" Style="{StaticResource ActionBtn}" Padding="12,0" Margin="0,0,6,0" ToolTip="Fichiers au contenu identique sur un lecteur entier ou dans un dossier, à mettre à la corbeille"/>
                   <Button x:Name="SpaceBtn" Content="Analyser l&apos;espace" Style="{StaticResource ActionBtn}" Padding="12,0" Margin="0,0,6,0" ToolTip="Taille des dossiers et fichiers d&apos;un volume ou d&apos;un dossier (vue arborescente)"/>
                   <Button x:Name="CleanRescan" Content="&#xE72C;" Style="{StaticResource IconBtn}" Width="32" Height="30" Margin="2,0,-6,0" ToolTip="Actualiser"/>
                 </StackPanel>

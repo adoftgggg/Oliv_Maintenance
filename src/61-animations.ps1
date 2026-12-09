@@ -4,7 +4,7 @@
 #   - pas de cache bitmap (BitmapCache) : son image, arrondie au pixel, décalait le contenu de 1 à 2 px à la fin de l'effet ;
 #   - mise en page faite AVANT le départ de l'horloge : la 1re image ne mange pas le début de l'animation ;
 #   - travail PowerShell des minuteurs suspendu pendant l'effet (Test-AnimBusy) : le fil d'interface reste libre ;
-#   - réglable dans Paramètres > Apparence : toujours (défaut), suivre Windows, jamais.
+#   - toujours actives.
 # API : Start-Transition (brique de base), Add-WindowAnim (ouverture / fermeture de fenêtre), Show-PageTransition,
 #       Set-Fold (dépliage / repliage).
 # =====================================================================================================================
@@ -12,15 +12,8 @@ $Anim = @{ Until = [DateTime]::MinValue }
 $Anim.EaseOut = [Windows.Media.Animation.CubicEase]::new(); $Anim.EaseOut.EasingMode = 'EaseOut'; $Anim.EaseOut.Freeze()
 $Anim.EaseIn  = [Windows.Media.Animation.CubicEase]::new(); $Anim.EaseIn.EasingMode  = 'EaseIn';  $Anim.EaseIn.Freeze()
 
-# Mode (Paramètres > Apparence, _etat\animations.txt) : On = toujours, Sys = suivre Windows (« Effets d'animation » et
-# « Animer les contrôles et éléments à l'intérieur des fenêtres » des options de performances : SPI_GETCLIENTAREAANIMATION), Off = jamais
-$AnimFile = Join-Path (Get-LogPath 'Etat') 'animations.txt'
+# animations toujours actives (réglage Paramètres > Apparence retiré en 1.20.86)
 $Anim.Mode = 'On'
-try {
-    if (Test-Path -LiteralPath $AnimFile) { $m = [IO.File]::ReadAllText($AnimFile).Trim(); if ($m -in 'On', 'Sys', 'Off') { $Anim.Mode = $m } }
-} catch {
-    Write-Ignored 'Lecture du réglage des animations' $_
-}
 function Test-Anim {
     switch ($Anim.Mode) { 'Off' { return $false } 'Sys' {
         try { return [bool][Windows.SystemParameters]::ClientAreaAnimation } catch { return $true }
