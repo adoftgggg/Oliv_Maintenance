@@ -4,6 +4,14 @@
 # ProgramData, AppData, corbeille, points de restauration, node_modules, .git (supprimer un double à ces endroits casse un
 # logiciel). Suppression : corbeille (opération de l'Explorateur), un fichier de chaque groupe toujours conservé.
 $DupUI = @{}
+$DupTypes = [ordered]@{
+    All   = @{ T = 'Tout'; E = $null }
+    Photo = @{ T = 'Photos'; E = @('.jpg', '.jpeg', '.png', '.gif', '.bmp', '.tif', '.tiff', '.heic', '.heif', '.webp', '.raw', '.cr2', '.cr3', '.nef', '.arw', '.dng', '.orf', '.rw2', '.psd', '.svg', '.ico', '.avif', '.jxl') }
+    Video = @{ T = 'Vidéos'; E = @('.mp4', '.mkv', '.avi', '.mov', '.wmv', '.m4v', '.mpg', '.mpeg', '.webm', '.flv', '.3gp', '.ts', '.m2ts', '.vob') }
+    Music = @{ T = 'Musique'; E = @('.mp3', '.flac', '.wav', '.aac', '.m4a', '.ogg', '.opus', '.wma', '.alac', '.aiff') }
+    Doc   = @{ T = 'Documents'; E = @('.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.odt', '.ods', '.odp', '.txt', '.rtf', '.csv', '.epub', '.md') }
+    Arch  = @{ T = 'Archives et images disque'; E = @('.zip', '.rar', '.7z', '.tar', '.gz', '.bz2', '.xz', '.iso', '.img', '.vhd', '.vhdx', '.cab', '.msi', '.exe') }
+}
 $DupScanScript = @'
 $q = $Sync.Dup
 $skip = '(?i)^[A-Z]:\\(Windows|Program Files|Program Files \(x86\)|ProgramData|\$Recycle\.Bin|System Volume Information|Recovery|\$WinREAgent|\$Windows\.~BT|\$Windows\.~WS|\$SysReset)(\\|$)|\\AppData(\\|$)|\\node_modules(\\|$)|\\\.git(\\|$)'
@@ -19,6 +27,7 @@ while ($st.Count -and -not $q.Cancel) {
             if ($f.Length -lt $q.Min -or ($f.Attributes -band [IO.FileAttributes]::ReparsePoint) -or ($f.Attributes -band [IO.FileAttributes]::Offline)) { continue }
             # fichier OneDrive non téléchargé (attribut « rappel à l'accès ») : jamais lu (le lire le téléchargerait)
             if ([int]$f.Attributes -band 0x400000) { continue }
+            if ($q.Ext -and -not $q.Ext.Contains($f.Extension.ToLower())) { continue }
             $l = $f.Length
             if (-not $bySize.ContainsKey($l)) { $bySize[$l] = [Collections.Generic.List[object]]::new() }
             $bySize[$l].Add(@{ P = $f.FullName; T = $f.LastWriteTime })
@@ -82,6 +91,7 @@ function Show-DupFinder {
     </DockPanel>
     <DockPanel Grid.Row="1" Margin="0,0,0,8">
       <WrapPanel x:Name="Mins" DockPanel.Dock="Right" VerticalAlignment="Center"/>
+      <WrapPanel x:Name="Types" DockPanel.Dock="Bottom" VerticalAlignment="Center" Margin="0,8,0,0"/>
       <TextBlock x:Name="PathText" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" TextWrapping="Wrap"/>
     </DockPanel>
     <Border Grid.Row="2" Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="8" Padding="6">
@@ -101,6 +111,7 @@ function Show-DupFinder {
           <Button x:Name="ZoomIn" Style="{DynamicResource IconBtn}" Width="28" Height="26" FontSize="12" Content="&#xE8A3;" ToolTip="Agrandir le texte"/>
         </StackPanel>
       </Border>
+      <WrapPanel x:Name="Keep" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="0,0,12,0"/>
       <Button x:Name="Del" DockPanel.Dock="Right" Content="Mettre la sélection à la corbeille" Style="{DynamicResource WarnBtn}" Height="30" Padding="12,0" IsEnabled="False"/>
       <TextBlock x:Name="Status" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Margin="0,0,10,0"/>
     </DockPanel>
@@ -113,7 +124,7 @@ function Show-DupFinder {
     Initialize-ChildZoom $w
     if ($AppIcon) { $w.Icon = $AppIcon }
     $DupUI.Clear(); $DupUI.Win = $w
-    foreach ($n in 'Drives', 'Mins', 'Pick', 'Stop', 'Go', 'PathText', 'List', 'Hint', 'Prog', 'Status', 'Del') { $DupUI[$n] = $w.FindName($n) }
+    foreach ($n in 'Drives', 'Mins', 'Types', 'Keep', 'Pick', 'Stop', 'Go', 'PathText', 'List', 'Hint', 'Prog', 'Status', 'Del') { $DupUI[$n] = $w.FindName($n) }
     Register-IdleBar $DupUI.Prog
     $DupUI.Min = 1MB; $DupUI.Sel = @{}
     # lecteurs fixes
@@ -128,6 +139,21 @@ function Show-DupFinder {
         $b = New-Button $m[0]; $b.Height = 28; $b.Padding = New-Thickness 10 0 10 0; $b.Margin = New-Thickness 0 0 6 0; $b.Tag = [double]$m[1]
         $b.Add_Click({ param($s, $e) $DupUI.Min = [double]$s.Tag; Update-DupChoice }); [void]$DupUI.Mins.Children.Add($b); $DupUI.MinBtns += $b
     }
+    # types de fichiers (extensions) : un seul choix, Tout par défaut
+    $DupUI.Type = 'All'; $DupUI.TypeBtns = @()
+    $t = New-Text 'Type' 'Muted'; $t.VerticalAlignment = 'Center'; $t.Margin = New-Thickness 0 0 8 0; [void]$DupUI.Types.Children.Add($t)
+    foreach ($k in $DupTypes.Keys) {
+        $b = New-Button $DupTypes[$k].T; $b.Height = 28; $b.Padding = New-Thickness 10 0 10 0; $b.Margin = New-Thickness 0 0 6 0; $b.Tag = $k
+        $b.ToolTip = $(if ($DupTypes[$k].E) { ($DupTypes[$k].E -join ' ') } else { 'Tous les fichiers' })
+        $b.Add_Click({ param($s, $e) $DupUI.Type = "$($s.Tag)"; Update-DupChoice }); [void]$DupUI.Types.Children.Add($b); $DupUI.TypeBtns += $b
+    }
+    # fichier gardé dans chaque groupe : le plus ancien (défaut) ou le plus récent ; cases recochées en conséquence
+    $DupUI.KeepNew = $false; $DupUI.KeepBtns = @()
+    $t = New-Text 'Garder' 'Muted'; $t.VerticalAlignment = 'Center'; $t.Margin = New-Thickness 0 0 8 0; [void]$DupUI.Keep.Children.Add($t)
+    foreach ($o in @(@($false, 'le plus ancien'), @($true, 'le plus récent'))) {
+        $b = New-Button $o[1]; $b.Height = 28; $b.Padding = New-Thickness 10 0 10 0; $b.Margin = New-Thickness 0 0 6 0; $b.Tag = $o[0]
+        $b.Add_Click({ param($s, $e) $DupUI.KeepNew = [bool]$s.Tag; Update-DupChoice; if (@($DupUI.Groups).Count) { Show-DupGroups } }); [void]$DupUI.Keep.Children.Add($b); $DupUI.KeepBtns += $b
+    }
     Set-DupTarget "$env:SystemDrive\"
     $DupUI.Pick.Add_Click({ $f = Select-Folder 'Dossier où chercher les doublons' $DupUI.Target $DupUI.Win; if ($f) { Set-DupTarget $f } })
     $DupUI.Go.Add_Click({ Start-DupScan })
@@ -140,12 +166,15 @@ function Show-DupFinder {
 }
 function Update-DupChoice {
     foreach ($b in $DupUI.DriveBtns) { $b.Style = $Window.FindResource($(if ("$($b.Tag)" -eq $DupUI.Target) { 'PrimaryBtn' } else { 'ActionBtn' })) }
+    foreach ($b in $DupUI.TypeBtns) { $b.Style = $Window.FindResource($(if ("$($b.Tag)" -eq $DupUI.Type) { 'PrimaryBtn' } else { 'ActionBtn' })) }
+    foreach ($b in $DupUI.KeepBtns) { $b.Style = $Window.FindResource($(if ([bool]$b.Tag -eq [bool]$DupUI.KeepNew) { 'PrimaryBtn' } else { 'ActionBtn' })) }
     foreach ($b in $DupUI.MinBtns) { $b.Style = $Window.FindResource($(if ([double]$b.Tag -eq $DupUI.Min) { 'PrimaryBtn' } else { 'ActionBtn' })) }
 }
 function Set-DupTarget([string]$P) { $DupUI.Target = $P; $DupUI.PathText.Text = $P; Update-DupChoice }
 function Start-DupScan {
     if ($DupUI.Job) { return }
-    $Sync.Dup = [hashtable]::Synchronized(@{ Root = $DupUI.Target; Min = [long]$DupUI.Min; Phase = 'Préparation'; Cancel = $false; Done = $false; Groups = @(); Files = 0 })
+    $ext = $null; if ($DupTypes[$DupUI.Type].E) { $ext = [Collections.Generic.HashSet[string]]::new([string[]]@($DupTypes[$DupUI.Type].E)) }
+    $Sync.Dup = [hashtable]::Synchronized(@{ Root = $DupUI.Target; Min = [long]$DupUI.Min; Ext = $ext; Phase = 'Préparation'; Cancel = $false; Done = $false; Groups = @(); Files = 0 })
     $DupUI.List.Children.Clear(); $DupUI.Sel = @{}; $DupUI.Hint.Visibility = 'Collapsed'; $DupUI.Del.IsEnabled = $false
     $DupUI.Go.Visibility = 'Collapsed'; $DupUI.Stop.Visibility = 'Visible'; $DupUI.Stop.IsEnabled = $true; $DupUI.Pick.IsEnabled = $false; $DupUI.Prog.Visibility = 'Visible'
     $DupUI.T0 = [DateTime]::Now
@@ -166,8 +195,8 @@ function Update-DupScan {
     Write-UiLog ('Fichiers en double : {0:N0} groupes, {1} récupérables ({2:N0} fichiers parcourus{3}).' -f $gs.Count, (Format-SizeUi $waste), $q.Files, $(if ($q.Cancel) { ', recherche annulée' } else { '' })) 'OK'
     Show-DupGroups
 }
-# groupes du plus rentable au moins rentable, 300 au plus à l'écran ; dans chaque groupe le fichier le plus ancien est
-# décoché (gardé), les autres cochés
+# groupes du plus rentable au moins rentable, 300 au plus à l'écran ; dans chaque groupe le fichier gardé (le plus ancien
+# ou le plus récent, au choix) est en tête et décoché, les autres cochés
 function Show-DupGroups {
     $l = $DupUI.List; $l.Children.Clear(); $DupUI.Sel = @{}
     $gs = @($DupUI.Groups)
@@ -176,7 +205,7 @@ function Show-DupGroups {
         $h = New-Text ('{0} fichiers identiques  ·  {1} chacun  ·  {2} récupérables' -f $g.Files.Count, (Format-SizeUi $g.Size), (Format-SizeUi ($g.Size * ($g.Files.Count - 1))))
         $h.FontWeight = [Windows.FontWeights]::SemiBold; $h.Margin = New-Thickness 4 10 4 2; [void]$l.Children.Add($h)
         $first = $true
-        foreach ($f in $g.Files) {
+        foreach ($f in @($g.Files | Sort-Object { $_.T } -Descending:([bool]$DupUI.KeepNew))) {
             $row = [Windows.Controls.Border]::new(); $row.Style = $Window.FindResource('SvcRow'); $row.Padding = New-Thickness 8 2 6 2; $row.Margin = New-Thickness 14 1 4 1
             $dp = [Windows.Controls.DockPanel]::new(); $row.Child = $dp
             $ob = [Windows.Controls.Button]::new(); $ob.Style = $Window.FindResource('IconBtn'); $ob.Content = [string][char]0xE838; $ob.Width = 28; $ob.Height = 24; $ob.ToolTip = 'Ouvrir l''emplacement'; $ob.Tag = $f.P

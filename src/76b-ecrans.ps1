@@ -30,7 +30,7 @@ function Read-ScreenState {
     $l = @()
     foreach ($ln in @([_OlivM.Ecrans]::List())) {
         $p = $ln -split '\|'
-        $l += @{ Dev = $p[0]; Gpu = $p[1]; Name = (Get-ScreenName $p[2] $p[3]); W = [int]$p[4]; H = [int]$p[5]; Hz = [int]$p[6]; Scale = [int]$p[8]; Primary = $p[9] -eq '1'; X = [int]$p[10]; Y = [int]$p[11] }
+        $l += @{ Dev = $p[0]; Gpu = $p[1]; Name = (Get-ScreenName $p[2] $p[3]); W = [int]$p[4]; H = [int]$p[5]; Hz = [int]$p[6]; Scale = [int]$p[8]; Primary = $p[9] -eq '1'; X = [int]$p[10]; Y = [int]$p[11]; O = $(if ($p.Count -gt 12) { [int]$p[12] } else { 0 }) }
     }
     $i = 0; foreach ($s in @($l | Sort-Object { $_.X }, { $_.Y })) { $i++; $s.Num = $i }
     $ScreenUI.Orig = @($l | ForEach-Object { $_.Clone() })
@@ -42,13 +42,28 @@ function Update-ScreenCard {
     $b.Children.Clear()
     try { Read-ScreenState } catch { $t = New-Text "Écrans illisibles : $($_.Exception.Message)" 'Muted'; [void]$b.Children.Add($t); return }
     if (-not @($ScreenUI.Cur).Count) { $t = New-Text 'Aucun écran actif trouvé.' 'Muted'; [void]$b.Children.Add($t); return }
+    # plusieurs écrans branchés : étendre le bureau ou dupliquer (même image partout), appliqué tout de suite avec
+    # confirmation 15 s ; dupliqué = un seul écran vu par Windows, détecté par le nombre d'écrans actifs (WmiMonitorBasicDisplayParams)
+    $act = 0; try { $act = @(Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorBasicDisplayParams -ErrorAction Stop | Where-Object { $_.Active }).Count } catch { $act = 0 }
+    if ($act -gt 1 -or @($ScreenUI.Cur).Count -gt 1) {
+        $clone = @($ScreenUI.Cur).Count -eq 1 -and $act -gt 1
+        $tp = [Windows.Controls.StackPanel]::new(); $tp.Orientation = 'Horizontal'; $tp.Margin = New-Thickness 0 0 0 8
+        $tl = New-Text 'Plusieurs écrans' 'Muted'; $tl.VerticalAlignment = 'Center'; $tl.Margin = New-Thickness 0 0 12 0; [void]$tp.Children.Add($tl)
+        foreach ($o in @(@($false, 'Étendre'), @($true, 'Dupliquer'))) {
+            $tb = New-Button $o[1]; $tb.Height = 30; $tb.Padding = New-Thickness 14 0 14 0; $tb.Margin = New-Thickness 0 0 6 0; $tb.Tag = $o[0]
+            if ($o[0] -eq $clone) { $tb.Style = $Window.FindResource('PrimaryBtn') }
+            $tb.Add_Click({ param($b, $e) Set-ScreenTopology ([bool]$b.Tag) })
+            [void]$tp.Children.Add($tb)
+        }
+        [void]$b.Children.Add($tp)
+    }
     # zone de disposition
     $bd = [Windows.Controls.Border]::new(); $bd.CornerRadius = [Windows.CornerRadius]::new(8); $bd.Height = 220; $bd.Margin = New-Thickness 0 2 0 8; $bd.BorderThickness = New-Thickness 1 1 1 1
     $bd.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'BgBrush'); $bd.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'LineBrush')
     $cv = [Windows.Controls.Canvas]::new(); $cv.ClipToBounds = $true; $bd.Child = $cv; $ScreenUI.Canvas = $cv
     $cv.Add_SizeChanged({ Show-ScreenLayout })
     [void]$b.Children.Add($bd)
-    $hint = New-Text 'Glisser un écran pour changer sa place, cliquer dessus pour le régler.' 'Muted'; $hint.FontSize = 12; $hint.Margin = New-Thickness 2 0 0 8
+    $hint = New-Text 'Glisser un écran pour changer sa place, cliquer dessus pour le régler, clic droit pour dupliquer ou déconnecter.' 'Muted'; $hint.FontSize = 12; $hint.Margin = New-Thickness 2 0 0 8
     [void]$b.Children.Add($hint)
     # réglages de l'écran sélectionné
     $ScreenUI.Detail = [Windows.Controls.StackPanel]::new(); [void]$b.Children.Add($ScreenUI.Detail)
@@ -125,6 +140,8 @@ function Show-ScreenLayout {
             }
             $ScreenUI.SelDev = $d.S.Dev
             Show-ScreenLayout; Show-ScreenDetail; Update-ScreenDirty })
+        # clic droit : dupliquer avec un autre écran, étendre, déconnecter (comme Paramètres > Écran)
+        $r.Add_MouseRightButtonUp({ param($o, $e) $ScreenUI.SelDev = $o.Tag.Dev; Show-ScreenLayout; Show-ScreenDetail; Show-ScreenMenu $o.Tag; $e.Handled = $true })
         $ScreenUI.Rects[$s.Dev] = $r
         [void]$cv.Children.Add($r)
     }
@@ -189,6 +206,52 @@ function Set-ScreenSnap($S) {
 function Resolve-ScreenOverlap {
     foreach ($s in @($ScreenUI.Cur | Sort-Object { -not $_.Primary })) { if (Test-ScreenOverlap $s $s.X $s.Y) { Set-ScreenSnap $s } }
 }
+# liste déroulante au style des menus de l'application (comme Show-ChoiceMenu des réglages) : bouton arrondi avec le choix
+# en cours et une flèche ; menu flottant arrondi avec ombre, coche bleue sur le choix en cours, lignes surlignées au
+# survol, défilement au-delà de 12 lignes. $Items : @{ L = libellé ; V = valeur }. $OnPick : param($Value, $Tag)
+function New-PickBox($Items, $Cur, [scriptblock]$OnPick, $Tag, [double]$Width = 240) {
+    $b = [Windows.Controls.Button]::new(); $b.Style = $Window.FindResource('ActionBtn'); $b.Width = $Width; $b.Height = 30; $b.HorizontalAlignment = 'Left'; $b.Margin = New-Thickness 0 3 0 3
+    $b.HorizontalContentAlignment = 'Stretch'; $b.Padding = New-Thickness 12 0 10 0
+    $dp = [Windows.Controls.DockPanel]::new()
+    $ar = New-Text ([string][char]0xE70D); $ar.FontFamily = [Windows.Media.FontFamily]::new('Segoe MDL2 Assets'); $ar.FontSize = 10; $ar.VerticalAlignment = 'Center'; $ar.Margin = New-Thickness 8 0 0 0
+    [Windows.Controls.DockPanel]::SetDock($ar, 'Right'); [void]$dp.Children.Add($ar)
+    $cl = @($Items | Where-Object { "$($_.V)" -eq "$Cur" })[0]
+    $t = New-Text $(if ($cl) { $cl.L } else { '' }); $t.VerticalAlignment = 'Center'; $t.TextTrimming = 'CharacterEllipsis'; [void]$dp.Children.Add($t)
+    $b.Content = $dp
+    $b.Tag = @{ Items = @($Items); Cur = $Cur; Pick = $OnPick; Tag = $Tag }
+    $b.Add_Click({ param($s, $e) Show-PickMenu $s })
+    $b
+}
+function Show-PickMenu($Btn) {
+    $d = $Btn.Tag
+    $pop = [Windows.Controls.Primitives.Popup]::new(); $pop.StaysOpen = $false; $pop.AllowsTransparency = $true; $pop.PopupAnimation = 'Fade'
+    $pop.PlacementTarget = $Btn; $pop.Placement = 'Bottom'; $pop.VerticalOffset = 4
+    $bd = [Windows.Controls.Border]::new(); $bd.CornerRadius = [Windows.CornerRadius]::new(8); $bd.BorderThickness = New-Thickness 1 1 1 1; $bd.Padding = New-Thickness 4 4 4 4; $bd.Margin = New-Thickness 0 0 12 12
+    $bd.SetResourceReference([Windows.FrameworkElement]::LayoutTransformProperty, 'UiMenuZoom')
+    $bd.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'PanelBrush'); $bd.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'LineBrush')
+    $sh = [Windows.Media.Effects.DropShadowEffect]::new(); $sh.BlurRadius = 16; $sh.ShadowDepth = 3; $sh.Opacity = 0.25; $bd.Effect = $sh
+    $bd.MinWidth = $Btn.ActualWidth
+    $bd.SetValue([Windows.Documents.TextElement]::FontFamilyProperty, [Windows.Media.FontFamily]::new('Segoe UI')); $bd.SetValue([Windows.Documents.TextElement]::FontSizeProperty, [double]13)
+    $sv = [Windows.Controls.ScrollViewer]::new(); $sv.VerticalScrollBarVisibility = 'Auto'; $sv.MaxHeight = 12 * 32
+    $list = [Windows.Controls.StackPanel]::new(); $sv.Content = $list; $bd.Child = $sv
+    $sel = $null
+    foreach ($o in $d.Items) {
+        $on = "$($o.V)" -eq "$($d.Cur)"
+        $it = [Windows.Controls.Border]::new(); $it.CornerRadius = [Windows.CornerRadius]::new(5); $it.Padding = New-Thickness 8 6 14 6; $it.Cursor = [Windows.Input.Cursors]::Hand
+        $it.Background = [Windows.Media.Brushes]::Transparent; $it.Tag = @{ V = $o.V; Pop = $pop; Btn = $Btn }
+        $g = [Windows.Controls.StackPanel]::new(); $g.Orientation = 'Horizontal'
+        $ck = New-Text $(if ($on) { [string][char]0xE73E } else { '' }); $ck.FontFamily = [Windows.Media.FontFamily]::new('Segoe MDL2 Assets'); $ck.FontSize = 12; $ck.Width = 22; $ck.VerticalAlignment = 'Center'
+        $ck.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'AccentBrush')
+        $tx = New-Text "$($o.L)"; $tx.VerticalAlignment = 'Center'; if ($on) { $tx.FontWeight = [Windows.FontWeights]::SemiBold }
+        [void]$g.Children.Add($ck); [void]$g.Children.Add($tx); $it.Child = $g
+        $it.Add_MouseEnter({ param($s, $e) $s.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'HoverBrush') })
+        $it.Add_MouseLeave({ param($s, $e) $s.Background = [Windows.Media.Brushes]::Transparent })
+        $it.Add_MouseLeftButtonUp({ param($s, $e) $t = $s.Tag; $t.Pop.IsOpen = $false; $bt = $t.Btn.Tag; if ("$($t.V)" -ne "$($bt.Cur)") { & $bt.Pick $t.V $bt.Tag } })
+        [void]$list.Children.Add($it); if ($on) { $sel = $it }
+    }
+    $pop.Child = $bd; $pop.IsOpen = $true
+    if ($sel) { $sel.BringIntoView() }
+}
 function Show-ScreenDetail {
     $d = $ScreenUI.Detail; if (-not $d) { return }
     $d.Children.Clear()
@@ -200,28 +263,40 @@ function Show-ScreenDetail {
     $ScreenUI.Modes = $modes
     $g = [Windows.Controls.Grid]::new()
     foreach ($w in 'Auto', '*') { $cd = [Windows.Controls.ColumnDefinition]::new(); $cd.Width = $(if ($w -eq '*') { [Windows.GridLength]::new(1, 'Star') } else { [Windows.GridLength]::Auto }); [void]$g.ColumnDefinitions.Add($cd) }
-    foreach ($i in 0..2) { [void]$g.RowDefinitions.Add([Windows.Controls.RowDefinition]::new()) }
+    foreach ($i in 0..4) { [void]$g.RowDefinitions.Add([Windows.Controls.RowDefinition]::new()) }
     $lab = { param($Txt, $Row) $x = New-Text $Txt 'Muted'; $x.VerticalAlignment = 'Center'; $x.Margin = New-Thickness 0 3 14 3; [Windows.Controls.Grid]::SetRow($x, $Row); [void]$g.Children.Add($x) }
-    & $lab 'Résolution' 0; & $lab 'Fréquence' 1; & $lab 'Écran principal' 2
+    & $lab 'Résolution' 0; & $lab 'Fréquence' 1; & $lab 'Écran principal' 2; & $lab 'Orientation' 3; & $lab 'Mise à l''échelle' 4
+    # orientation : largeur et hauteur permutées au passage paysage / portrait
+    $or = New-PickBox @(@{ L = 'Paysage'; V = 0 }, @{ L = 'Portrait'; V = 1 }, @{ L = 'Paysage (retourné)'; V = 2 }, @{ L = 'Portrait (retourné)'; V = 3 }) ([int]$s.O) { param($V, $s)
+        $n = [int]$V; if (($n % 2) -ne ([int]$s.O % 2)) { $w = $s.W; $s.W = $s.H; $s.H = $w }
+        $s.O = $n; Set-ScreenSnap $s; Resolve-ScreenOverlap; Show-ScreenLayout; Show-ScreenDetail; Update-ScreenDirty } $s
+    [Windows.Controls.Grid]::SetRow($or, 3); [Windows.Controls.Grid]::SetColumn($or, 1); [void]$g.Children.Add($or)
+    # mise à l'échelle : appliquée tout de suite (comme Paramètres > Écran), hors du bouton Appliquer
+    $si = ''; try { $si = [_OlivM.Ecrans]::ScaleInfo($s.Dev) } catch { Write-Ignored 'Mise à l''échelle' $_ }
+    if ($si) {
+        $sp3 = $si -split '\|'
+        $sc = New-PickBox @(@($sp3[2] -split ',') | ForEach-Object { @{ L = '{0} %{1}' -f $_, $(if ($_ -eq $sp3[1]) { '  (recommandée)' } else { '' }); V = [int]$_ } }) ([int]$sp3[0]) { param($V, $s)
+            $v = [int]$V; $rc = -1; try { $rc = [_OlivM.Ecrans]::SetScale($s.Dev, $v) } catch { Write-Ignored 'Mise à l''échelle' $_ }
+            if ($rc -eq 0) { Write-UiLog ('Écran {0} : mise à l''échelle {1} %.' -f $s.Num, $v) 'OK'; Add-SessionEvent 'Réglages' 'Mise à l''échelle' ('écran {0} : {1} %' -f $s.Num, $v) 'ok' }
+            else { Write-UiLog ('Écran {0} : mise à l''échelle {1} % refusée par Windows (code {2}).' -f $s.Num, $v, $rc) 'ERROR'; Show-Info "Mise à l'échelle refusée par Windows (code $rc) : à régler dans Paramètres > Système > Écran." 'Error' }
+            Show-ScreenDetail } $s
+    } else { $sc = New-PickBox @(@{ L = "$($s.Scale) % (illisible)"; V = 0 }) 0 { param($V, $s) } $s; $sc.IsEnabled = $false }
+    [Windows.Controls.Grid]::SetRow($sc, 4); [Windows.Controls.Grid]::SetColumn($sc, 1); [void]$g.Children.Add($sc)
     $max = @($modes | Sort-Object { $_.W * $_.H } -Descending)[0]
-    $res = [Windows.Controls.ComboBox]::new(); $res.Width = 240; $res.HorizontalAlignment = 'Left'; $res.Margin = New-Thickness 0 3 0 3
-    foreach ($m in @($modes | Sort-Object { $_.W * $_.H }, { $_.W } -Descending | Group-Object { "$($_.W) x $($_.H)" } | ForEach-Object { $_.Group[0] })) {
-        $it = [Windows.Controls.ComboBoxItem]::new(); $it.Content = '{0} x {1}{2}' -f $m.W, $m.H, $(if ($max -and $m.W -eq $max.W -and $m.H -eq $max.H) { '  (recommandée)' } else { '' }); $it.Tag = $m
-        [void]$res.Items.Add($it); if ($m.W -eq $s.W -and $m.H -eq $s.H) { $res.SelectedItem = $it }
-    }
-    $res.Tag = $s
-    $res.Add_SelectionChanged({ param($o, $e)
-        $m = $o.SelectedItem.Tag; $s = $o.Tag; if (-not $m) { return }
-        $s.W = $m.W; $s.H = $m.H
+    # dimensions en paysage de l'écran (largeur et hauteur permutées en portrait) pour les comparer aux modes de l'écran
+    $odd = [int]$s.O % 2 -eq 1; $lw = $(if ($odd) { $s.H } else { $s.W }); $lh = $(if ($odd) { $s.W } else { $s.H })
+    $ri = @(foreach ($m in @($modes | Sort-Object { $_.W * $_.H }, { $_.W } -Descending | Group-Object { "$($_.W) x $($_.H)" } | ForEach-Object { $_.Group[0] })) {
+        @{ L = '{0} x {1}{2}' -f $m.W, $m.H, $(if ($max -and $m.W -eq $max.W -and $m.H -eq $max.H) { '  (recommandée)' } else { '' }); V = "$($m.W)x$($m.H)" } })
+    $res = New-PickBox $ri "$($lw)x$($lh)" { param($V, $s)
+        $wh = "$V" -split 'x'; $mw = [int]$wh[0]; $mh = [int]$wh[1]
+        if ([int]$s.O % 2 -eq 1) { $s.W = $mh; $s.H = $mw } else { $s.W = $mw; $s.H = $mh }
         # fréquence gardée si l'écran l'accepte à cette résolution, sinon la plus haute
-        $hz = @($ScreenUI.Modes | Where-Object { $_.W -eq $s.W -and $_.H -eq $s.H } | ForEach-Object { $_.Hz })
+        $hz = @($ScreenUI.Modes | Where-Object { $_.W -eq $mw -and $_.H -eq $mh } | ForEach-Object { $_.Hz })
         if ($hz -notcontains $s.Hz) { $s.Hz = ($hz | Measure-Object -Maximum).Maximum }
-        Set-ScreenSnap $s; Resolve-ScreenOverlap; Show-ScreenLayout; Show-ScreenDetail; Update-ScreenDirty })
+        Set-ScreenSnap $s; Resolve-ScreenOverlap; Show-ScreenLayout; Show-ScreenDetail; Update-ScreenDirty } $s
     [Windows.Controls.Grid]::SetColumn($res, 1); [void]$g.Children.Add($res)
-    $fq = [Windows.Controls.ComboBox]::new(); $fq.Width = 240; $fq.HorizontalAlignment = 'Left'; $fq.Margin = New-Thickness 0 3 0 3; $fq.Tag = $s
-    $hzs = @($modes | Where-Object { $_.W -eq $s.W -and $_.H -eq $s.H } | ForEach-Object { $_.Hz } | Sort-Object -Unique -Descending)
-    foreach ($h in $hzs) { $it = [Windows.Controls.ComboBoxItem]::new(); $it.Content = '{0} Hz{1}' -f $h, $(if ($h -eq $hzs[0]) { '  (maximum)' } else { '' }); $it.Tag = $h; [void]$fq.Items.Add($it); if ($h -eq $s.Hz) { $fq.SelectedItem = $it } }
-    $fq.Add_SelectionChanged({ param($o, $e) if ($o.SelectedItem) { $o.Tag.Hz = [int]$o.SelectedItem.Tag; Update-ScreenDirty } })
+    $hzs = @($modes | Where-Object { $_.W -eq $lw -and $_.H -eq $lh } | ForEach-Object { $_.Hz } | Sort-Object -Unique -Descending)
+    $fq = New-PickBox @($hzs | ForEach-Object { @{ L = '{0} Hz{1}' -f $_, $(if ($_ -eq $hzs[0]) { '  (maximum)' } else { '' }); V = $_ } }) $s.Hz { param($V, $s) $s.Hz = [int]$V; Show-ScreenDetail; Update-ScreenDirty } $s
     [Windows.Controls.Grid]::SetRow($fq, 1); [Windows.Controls.Grid]::SetColumn($fq, 1); [void]$g.Children.Add($fq)
     $pc = [Windows.Controls.CheckBox]::new(); $pc.Style = $Window.FindResource('Toggle'); $pc.IsChecked = $s.Primary; $pc.IsEnabled = -not $s.Primary; $pc.HorizontalAlignment = 'Left'; $pc.Margin = New-Thickness 0 3 0 3; $pc.Tag = $s
     $pc.ToolTip = 'Barre des tâches, icônes du Bureau et nouvelles fenêtres sur cet écran.'
@@ -229,7 +304,7 @@ function Show-ScreenDetail {
     [Windows.Controls.Grid]::SetRow($pc, 2); [Windows.Controls.Grid]::SetColumn($pc, 1); [void]$g.Children.Add($pc)
     [void]$d.Children.Add($g)
 }
-function Get-ScreenSpec($L) { @($L | ForEach-Object { '{0}|{1}|{2}|{3}|{4}|{5}|{6}' -f $_.Dev, $_.W, $_.H, $_.Hz, $_.X, $_.Y, $(if ($_.Primary) { 1 } else { 0 }) }) }
+function Get-ScreenSpec($L) { @($L | ForEach-Object { '{0}|{1}|{2}|{3}|{4}|{5}|{6}|{7}' -f $_.Dev, $_.W, $_.H, $_.Hz, $_.X, $_.Y, $(if ($_.Primary) { 1 } else { 0 }), [int]$_.O }) }
 function Update-ScreenDirty {
     $dirty = ((Get-ScreenSpec $ScreenUI.Cur) -join ';') -ne ((Get-ScreenSpec $ScreenUI.Orig) -join ';')
     if ($ScreenUI.Apply) { $ScreenUI.Apply.IsEnabled = $dirty; $ScreenUI.Undo.IsEnabled = $dirty }
@@ -294,4 +369,50 @@ function Show-ScreenIdentify {
     $tm = [Windows.Threading.DispatcherTimer]::new(); $tm.Interval = [TimeSpan]::FromSeconds(3)
     $tm.Add_Tick({ param($o, $e) $o.Stop(); foreach ($w in @($ScreenUI.IdWins)) { try { $w.Close() } catch { $null = $_ } }; $ScreenUI.IdWins = @() })
     $tm.Start()
+}
+
+function Set-ScreenTopology([bool]$Clone) {
+    $rc = -1; try { $rc = [_OlivM.Ecrans]::Topology($Clone) } catch { Write-Ignored 'Écrans' $_ }
+    $w = $(if ($Clone) { 'dupliqués' } else { 'étendus' })
+    if ($rc -ne 0) { Write-UiLog "Écrans $w : refusé par Windows (code $rc)." 'ERROR'; Show-Info "Windows a refusé ce mode (code $rc)." 'Error'; Update-ScreenCard; return }
+    if (Confirm-ScreenKeep) { Write-UiLog "Écrans $w." 'OK'; Add-SessionEvent 'Réglages' 'Écrans' $w 'ok' }
+    else { try { [void][_OlivM.Ecrans]::Topology(-not $Clone) } catch { Write-Ignored 'Écrans' $_ }; Write-UiLog 'Écrans : mode non confirmé, retour au précédent.' 'WARN' }
+    Update-ScreenCard
+}
+
+function Show-ScreenMenu($S) {
+    $cm = [Windows.Controls.ContextMenu]::new()
+    $add = { param($Txt, $Act, [bool]$On = $true) $mi = [Windows.Controls.MenuItem]::new(); $mi.Header = $Txt; $mi.IsEnabled = $On; $mi.Tag = $Act; $mi.Add_Click({ param($m, $e) Invoke-ScreenAction $m.Tag }); [void]$cm.Items.Add($mi) }
+    foreach ($o in @($ScreenUI.Cur | Where-Object { $_.Dev -ne $S.Dev } | Sort-Object { $_.Num })) {
+        $a = @($S, $o | Sort-Object { $_.Num })
+        & $add ('Dupliquer le Bureau sur {0} et {1}' -f $a[0].Num, $a[1].Num) @{ K = 'Clone'; A = $S; B = $o }
+    }
+    # écran dupliqué ou déconnecté sur le poste (écrans branchés plus nombreux que ceux du bureau) : retour en étendu
+    $act = 0; try { $act = @(Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorBasicDisplayParams -ErrorAction Stop).Count } catch { $act = 0 }
+    & $add 'Étendre le Bureau à cet affichage' @{ K = 'Extend' } ($act -gt @($ScreenUI.Cur).Count)
+    & $add 'Déconnecter cet affichage' @{ K = 'Detach'; A = $S } (@($ScreenUI.Cur).Count -gt 1 -and -not $S.Primary)
+    if ($S.Primary -and @($ScreenUI.Cur).Count -gt 1) { $cm.Items[$cm.Items.Count - 1].ToolTip = 'Écran principal : en choisir un autre comme principal avant de le déconnecter.' }
+    $cm.IsOpen = $true
+}
+# action appliquée tout de suite, confirmation 15 s ; sans confirmation : bureau étendu remis puis ancienne disposition
+function Invoke-ScreenAction($A) {
+    $old = Get-ScreenSpec $ScreenUI.Orig
+    $rc = -1; $what = ''
+    try {
+        switch ($A.K) {
+            'Clone'  { $what = 'écrans {0} et {1} dupliqués' -f $A.A.Num, $A.B.Num; $rc = [_OlivM.Ecrans]::CloneWith($A.A.Dev, $A.B.Dev) }
+            'Extend' { $what = 'bureau étendu à tous les écrans'; $rc = [_OlivM.Ecrans]::Topology($false) }
+            'Detach' { $what = 'écran {0} déconnecté' -f $A.A.Num; $rc = [_OlivM.Ecrans]::Detach($A.A.Dev) }
+        }
+    } catch { Write-Ignored 'Écrans' $_ }
+    if ($rc -ne 0) {
+        $why = $(switch ($rc) { -201 { 'les deux écrans sont branchés sur des cartes graphiques différentes (Windows ne duplique qu''entre écrans d''une même carte)' } -200 { 'écran introuvable' } default { "code $rc" } })
+        Write-UiLog "Écrans : $what refusé par Windows ($why)." 'ERROR'; Show-Info "Windows a refusé : $why." 'Error'; Update-ScreenCard; return
+    }
+    if (Confirm-ScreenKeep) { Write-UiLog "Écrans : $what." 'OK'; Add-SessionEvent 'Réglages' 'Écrans' $what 'ok' }
+    else {
+        try { [void][_OlivM.Ecrans]::Topology($false); Start-Sleep -Milliseconds 800; [void][_OlivM.Ecrans]::Apply($old) } catch { Write-Ignored 'Écrans' $_ }
+        Write-UiLog "Écrans : $what non confirmé, ancienne disposition remise." 'WARN'
+    }
+    Update-ScreenCard
 }

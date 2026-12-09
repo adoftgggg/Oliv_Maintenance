@@ -69,7 +69,7 @@ public static class Ecrans {
             } catch { }
             finally { try { if (old != IntPtr.Zero) SetThreadDpiAwarenessContext(old); } catch { } }
             r.Add(string.Join("|", new string[] { a.DeviceName, a.DeviceString, mid, mname, cur.dmPelsWidth.ToString(), cur.dmPelsHeight.ToString(),
-                cur.dmDisplayFrequency.ToString(), max.ToString(), scale.ToString(), ((a.StateFlags & 4) != 0) ? "1" : "0", cur.dmPositionX.ToString(), cur.dmPositionY.ToString() }));
+                cur.dmDisplayFrequency.ToString(), max.ToString(), scale.ToString(), ((a.StateFlags & 4) != 0) ? "1" : "0", cur.dmPositionX.ToString(), cur.dmPositionY.ToString(), cur.dmDisplayOrientation.ToString() }));
         }
         return r.ToArray();
     }
@@ -101,7 +101,7 @@ public static class Ecrans {
         }
         return r.ToArray();
     }
-    // disposition complète : une entrée « nom|largeur|hauteur|Hz|x|y|principal(1/0) » par écran ; écrite pour chaque écran
+    // disposition complète : une entrée « nom|largeur|hauteur|Hz|x|y|principal(1/0)|orientation(0-3) » par écran ; écrite pour chaque écran
     // sans application (CDS_NORESET), puis appliquée d'un coup. Renvoie 0, 1 (redémarrage demandé) ou le 1er code d'erreur
     public static int Apply(string[] spec) {
         int px = 0, py = 0;
@@ -114,6 +114,7 @@ public static class Ecrans {
             d.dmPelsWidth = int.Parse(p[1]); d.dmPelsHeight = int.Parse(p[2]); d.dmDisplayFrequency = int.Parse(p[3]);
             d.dmPositionX = int.Parse(p[4]) - px; d.dmPositionY = int.Parse(p[5]) - py;
             d.dmFields = 0x80000 | 0x100000 | 0x400000 | 0x20; // largeur, hauteur, fréquence, position
+            if (p.Length > 7) { d.dmDisplayOrientation = int.Parse(p[7]); d.dmFields |= 0x80; } // DM_DISPLAYORIENTATION (largeur et hauteur déjà permutées)
             int fl = 1 | 0x10000000 | (p[6] == "1" ? 0x10 : 0); // CDS_UPDATEREGISTRY | CDS_NORESET (| CDS_SET_PRIMARY)
             int c = ChangeDisplaySettingsEx(p[0], ref d, IntPtr.Zero, fl, IntPtr.Zero);
             if (c != 0 && rc == 0) rc = c;
@@ -121,5 +122,124 @@ public static class Ecrans {
         int a = ChangeDisplaySettingsNull(null, IntPtr.Zero, IntPtr.Zero, 0, IntPtr.Zero);
         return rc != 0 ? rc : a;
     }
+
+    // ---------- étendre / dupliquer (SetDisplayConfig : SDC_APPLY | SDC_TOPOLOGY_CLONE ou EXTEND)
+    [DllImport("user32.dll")] static extern int SetDisplayConfig(uint np, IntPtr paths, uint nm, IntPtr modes, uint flags);
+    public static int Topology(bool clone) { return SetDisplayConfig(0, IntPtr.Zero, 0, IntPtr.Zero, 0x80 | (clone ? 0x2u : 0x4u)); }
+    // ---------- mise à l'échelle par écran : API de Paramètres > Écran (DisplayConfigGet/SetDeviceInfo, types -3 / -4, non
+    // documentés), valeur relative à l'échelle recommandée de l'écran
+    [DllImport("user32.dll")] static extern int GetDisplayConfigBufferSizes(uint flags, out uint np, out uint nm);
+    [DllImport("user32.dll")] static extern int QueryDisplayConfig(uint flags, ref uint np, IntPtr paths, ref uint nm, IntPtr modes, IntPtr topo);
+    [DllImport("user32.dll")] static extern int DisplayConfigGetDeviceInfo(IntPtr p);
+    [DllImport("user32.dll")] static extern int DisplayConfigSetDeviceInfo(IntPtr p);
+    public static readonly int[] Scales = { 100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500 };
+    // source (carte + numéro) de l'écran GDI \\.\DISPLAYn ; false si introuvable
+    static bool FindSource(string gdi, out uint lo, out int hi, out uint id) {
+        lo = 0; hi = 0; id = 0;
+        uint np, nm; if (GetDisplayConfigBufferSizes(2, out np, out nm) != 0) return false;
+        IntPtr pp = Marshal.AllocHGlobal((int)(np * 72)), pm = Marshal.AllocHGlobal((int)(nm * 64));
+        try {
+            if (QueryDisplayConfig(2, ref np, pp, ref nm, pm, IntPtr.Zero) != 0) return false;
+            for (int i = 0; i < np; i++) {
+                IntPtr p = new IntPtr(pp.ToInt64() + i * 72);
+                uint l = (uint)Marshal.ReadInt32(p, 0); int h = Marshal.ReadInt32(p, 4); uint s = (uint)Marshal.ReadInt32(p, 8);
+                IntPtr q = Marshal.AllocHGlobal(84);
+                try {
+                    for (int k = 0; k < 84; k += 4) Marshal.WriteInt32(q, k, 0);
+                    Marshal.WriteInt32(q, 0, 1); Marshal.WriteInt32(q, 4, 84); Marshal.WriteInt32(q, 8, (int)l); Marshal.WriteInt32(q, 12, h); Marshal.WriteInt32(q, 16, (int)s);
+                    if (DisplayConfigGetDeviceInfo(q) == 0) {
+                        string n = Marshal.PtrToStringUni(new IntPtr(q.ToInt64() + 20));
+                        if (string.Equals(n, gdi, StringComparison.OrdinalIgnoreCase)) { lo = l; hi = h; id = s; return true; }
+                    }
+                } finally { Marshal.FreeHGlobal(q); }
+            }
+        } finally { Marshal.FreeHGlobal(pp); Marshal.FreeHGlobal(pm); }
+        return false;
+    }
+    // échelles proposées pour l'écran : « actuelle|recommandée|liste séparée par des virgules » (en %), vide si illisible
+    public static string ScaleInfo(string gdi) {
+        uint lo, id; int hi; if (!FindSource(gdi, out lo, out hi, out id)) return "";
+        IntPtr q = Marshal.AllocHGlobal(32);
+        try {
+            for (int k = 0; k < 32; k += 4) Marshal.WriteInt32(q, k, 0);
+            Marshal.WriteInt32(q, 0, -3); Marshal.WriteInt32(q, 4, 32); Marshal.WriteInt32(q, 8, (int)lo); Marshal.WriteInt32(q, 12, hi); Marshal.WriteInt32(q, 16, (int)id);
+            if (DisplayConfigGetDeviceInfo(q) != 0) return "";
+            int min = Marshal.ReadInt32(q, 20), cur = Marshal.ReadInt32(q, 24), max = Marshal.ReadInt32(q, 28);
+            int rec = Math.Abs(min);
+            List<string> l = new List<string>();
+            for (int i = 0; i <= rec + max && i < Scales.Length; i++) l.Add(Scales[i].ToString());
+            int ci = Math.Max(0, Math.Min(Scales.Length - 1, rec + cur));
+            return Scales[ci] + "|" + Scales[Math.Min(rec, Scales.Length - 1)] + "|" + string.Join(",", l.ToArray());
+        } finally { Marshal.FreeHGlobal(q); }
+    }
+    // échelle en % (une des valeurs de ScaleInfo) ; 0 = appliqué
+    public static int SetScale(string gdi, int pct) {
+        uint lo, id; int hi; if (!FindSource(gdi, out lo, out hi, out id)) return -100;
+        IntPtr q = Marshal.AllocHGlobal(32);
+        try {
+            for (int k = 0; k < 32; k += 4) Marshal.WriteInt32(q, k, 0);
+            Marshal.WriteInt32(q, 0, -3); Marshal.WriteInt32(q, 4, 32); Marshal.WriteInt32(q, 8, (int)lo); Marshal.WriteInt32(q, 12, hi); Marshal.WriteInt32(q, 16, (int)id);
+            if (DisplayConfigGetDeviceInfo(q) != 0) return -101;
+            int rec = Math.Abs(Marshal.ReadInt32(q, 20));
+            int idx = Array.IndexOf(Scales, pct); if (idx < 0) return -102;
+            IntPtr w = Marshal.AllocHGlobal(24);
+            try {
+                Marshal.WriteInt32(w, 0, -4); Marshal.WriteInt32(w, 4, 24); Marshal.WriteInt32(w, 8, (int)lo); Marshal.WriteInt32(w, 12, hi); Marshal.WriteInt32(w, 16, (int)id);
+                Marshal.WriteInt32(w, 20, idx - rec);
+                return DisplayConfigSetDeviceInfo(w);
+            } finally { Marshal.FreeHGlobal(w); }
+        } finally { Marshal.FreeHGlobal(q); }
+    }
+    // ---------- déconnecter un écran (retiré du bureau, comme « Déconnecter cet affichage ») : 0 = appliqué
+    public static int Detach(string dev) {
+        DEVMODE d = NewMode();
+        if (!EnumDisplaySettings(dev, -1, ref d)) return -100;
+        d.dmPelsWidth = 0; d.dmPelsHeight = 0; d.dmPositionX = 0; d.dmPositionY = 0; d.dmFields = 0x80000 | 0x100000 | 0x20;
+        int c = ChangeDisplaySettingsEx(dev, ref d, IntPtr.Zero, 1 | 0x10000000, IntPtr.Zero);
+        int a = ChangeDisplaySettingsNull(null, IntPtr.Zero, IntPtr.Zero, 0, IntPtr.Zero);
+        return c != 0 ? c : a;
+    }
+    // nom GDI (\\.\DISPLAYn) de la source d'un chemin d'affichage
+    static string SourceName(uint lo, int hi, uint id) {
+        IntPtr q = Marshal.AllocHGlobal(84);
+        try {
+            for (int k = 0; k < 84; k += 4) Marshal.WriteInt32(q, k, 0);
+            Marshal.WriteInt32(q, 0, 1); Marshal.WriteInt32(q, 4, 84); Marshal.WriteInt32(q, 8, (int)lo); Marshal.WriteInt32(q, 12, hi); Marshal.WriteInt32(q, 16, (int)id);
+            return DisplayConfigGetDeviceInfo(q) == 0 ? Marshal.PtrToStringUni(new IntPtr(q.ToInt64() + 20)) : "";
+        } finally { Marshal.FreeHGlobal(q); }
+    }
+    // ---------- dupliquer l'écran A sur l'écran B (« Dupliquer le Bureau sur 1 et 2 ») : le chemin de B prend la source de A
+    // (SetDisplayConfig, configuration fournie). Les deux écrans doivent être branchés sur la même carte graphique.
+    // 0 = appliqué ; -200 écran introuvable ; -201 cartes graphiques différentes
+    public static int CloneWith(string a, string b) {
+        uint np, nm; if (GetDisplayConfigBufferSizes(2, out np, out nm) != 0) return -100;
+        IntPtr pp = Marshal.AllocHGlobal((int)(np * 72)), pm = Marshal.AllocHGlobal((int)(nm * 64));
+        try {
+            if (QueryDisplayConfig(2, ref np, pp, ref nm, pm, IntPtr.Zero) != 0) return -101;
+            int ia = -1, ib = -1;
+            for (int i = 0; i < np; i++) {
+                IntPtr p = new IntPtr(pp.ToInt64() + i * 72);
+                string n = SourceName((uint)Marshal.ReadInt32(p, 0), Marshal.ReadInt32(p, 4), (uint)Marshal.ReadInt32(p, 8));
+                if (string.Equals(n, a, StringComparison.OrdinalIgnoreCase) && ia < 0) ia = i;
+                else if (string.Equals(n, b, StringComparison.OrdinalIgnoreCase) && ib < 0) ib = i;
+            }
+            if (ia < 0 || ib < 0) return -200;
+            IntPtr pa = new IntPtr(pp.ToInt64() + ia * 72), pb = new IntPtr(pp.ToInt64() + ib * 72);
+            if (Marshal.ReadInt32(pa, 0) != Marshal.ReadInt32(pb, 0) || Marshal.ReadInt32(pa, 4) != Marshal.ReadInt32(pb, 4)) return -201;
+            Marshal.WriteInt32(pb, 8, Marshal.ReadInt32(pa, 8));    // même source
+            Marshal.WriteInt32(pb, 12, Marshal.ReadInt32(pa, 12));  // même mode de source
+            Marshal.WriteInt32(pb, 32, -1);                          // mode de l'écran choisi par Windows
+            // SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_SAVE_TO_DATABASE | SDC_ALLOW_CHANGES
+            return SetDisplayConfig(np, pp, nm, pm, 0x80 | 0x20 | 0x200 | 0x400);
+        } finally { Marshal.FreeHGlobal(pp); Marshal.FreeHGlobal(pm); }
+    }
+}
+// Mode d'alimentation de Windows 11 (Paramètres > Alimentation : efficacité, équilibré, performances), superposé au plan
+// Utilisation normale ; powrprof.dll
+public static class Alim {
+    [DllImport("powrprof.dll")] static extern uint PowerGetEffectiveOverlayScheme(out Guid g);
+    [DllImport("powrprof.dll")] static extern uint PowerSetActiveOverlayScheme(Guid g);
+    public static string GetOverlay() { Guid g; try { if (PowerGetEffectiveOverlayScheme(out g) == 0) return g.ToString(); } catch { } return ""; }
+    public static uint SetOverlay(string g) { try { return PowerSetActiveOverlayScheme(new Guid(g)); } catch { return 0xFFFFFFFF; } }
 }
 }

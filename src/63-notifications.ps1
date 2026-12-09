@@ -27,6 +27,11 @@ function Initialize-AppNotifier {
         $ma = [System.Windows.Forms.ToolStripMenuItem]::new('Ouvrir à l''ouverture de session'); $ma.Checked = [bool](Get-AutoStartTask)
         $ma.Add_Click({ param($s, $e) try { [void](Switch-AutoStart (-not $s.Checked)) } catch { Write-Ignored 'Ouverture de session (zone de notification)' $_ } })
         [void]$cm.Items.Add($ma); $script:NotifAuto = $ma
+        # plan et mode d'alimentation, relus à chaque ouverture du sous-menu (changés ailleurs entre-temps)
+        $mp = [System.Windows.Forms.ToolStripMenuItem]::new('Alimentation')
+        [void]$mp.DropDownItems.Add('...')
+        $mp.Add_DropDownOpening({ param($s, $e) try { Update-TrayPowerMenu $s } catch { Write-Ignored 'Menu Alimentation (zone de notification)' $_ } })
+        [void]$cm.Items.Add($mp)
         [void]$cm.Items.Add([System.Windows.Forms.ToolStripSeparator]::new())
         $mq = $cm.Items.Add('Quitter'); $mq.Add_Click({ try { Exit-FromTray } catch { Write-Ignored 'Quitter depuis la zone de notification' $_; try { $Tray.Quit = $true; $Window.Close() } catch { [Environment]::Exit(0) } } })
         $ni.ContextMenuStrip = $cm
@@ -101,5 +106,35 @@ function Watch-PcAlert {
         if ($AlertSeen.ContainsKey($k)) { continue }
         # une bulle par contrôle (une bulle chasse la précédente) ; alerte marquée vue seulement une fois affichée
         $a = $al[$k]; Send-AppNotification $a[0] $a[1] $a[2] $null $a[3]; if ($script:NotifShown) { $AlertSeen[$k] = 1; break }
+    }
+}
+
+# ---------- Alimentation depuis la zone de notification : plans installés (powercfg /list, actif coché) et, sur le plan
+# Utilisation normale, modes de Windows 11 (efficacité / équilibré / performances, superposition _OlivM.Alim)
+$PowerOverlays = [ordered]@{ '961cc777-2547-4f9d-8174-7d86181b8a7a' = 'Meilleure efficacité énergétique'; '00000000-0000-0000-0000-000000000000' = 'Équilibré'; 'ded574b5-45a0-4f42-8737-46345c09c238' = 'Meilleures performances' }
+function Update-TrayPowerMenu($Item) {
+    $Item.DropDownItems.Clear()
+    $out = & "$env:windir\System32\powercfg.exe" /list 2>$null
+    $plans = @(foreach ($l in @($out)) { if ("$l" -match '([0-9a-fA-F-]{36})\s+\((.+?)\)(\s*\*)?') { @{ G = $Matches[1].ToLower(); N = $Matches[2]; On = [bool]$Matches[3] } } })
+    $h = $Item.DropDownItems.Add('Plan'); $h.Enabled = $false
+    foreach ($p in $plans) {
+        $mi = [System.Windows.Forms.ToolStripMenuItem]::new($p.N); $mi.Checked = $p.On; $mi.Tag = $p
+        $mi.Add_Click({ param($s, $e)
+            $p = $s.Tag; & "$env:windir\System32\powercfg.exe" /setactive $p.G 2>&1 | Out-Null
+            if ($LASTEXITCODE -eq 0) { Write-UiLog "Alimentation : plan « $($p.N) » activé (zone de notification)." 'OK' } else { Write-UiLog "Alimentation : activation du plan « $($p.N) » refusée (code $LASTEXITCODE)." 'ERROR' } })
+        [void]$Item.DropDownItems.Add($mi)
+    }
+    $act = @($plans | Where-Object { $_.On })[0]
+    $ov = ''; try { $ov = [_OlivM.Alim]::GetOverlay() } catch { $ov = '' }
+    if ($act -and $act.G -eq '381b4222-f694-41f0-9685-ff5bb260df2e' -and $ov) {
+        [void]$Item.DropDownItems.Add([System.Windows.Forms.ToolStripSeparator]::new())
+        $h = $Item.DropDownItems.Add('Mode'); $h.Enabled = $false
+        foreach ($g in $PowerOverlays.Keys) {
+            $mi = [System.Windows.Forms.ToolStripMenuItem]::new($PowerOverlays[$g]); $mi.Checked = $ov -eq $g; $mi.Tag = $g
+            $mi.Add_Click({ param($s, $e)
+                $rc = [_OlivM.Alim]::SetOverlay("$($s.Tag)")
+                if ($rc -eq 0) { Write-UiLog "Alimentation : mode « $($s.Text) » (zone de notification)." 'OK' } else { Write-UiLog "Alimentation : mode « $($s.Text) » refusé (code $rc)." 'ERROR' } })
+            [void]$Item.DropDownItems.Add($mi)
+        }
     }
 }
