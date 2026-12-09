@@ -700,6 +700,9 @@ function Show-WuPending {
                     Update-WuInstallButton
                 }
                 $cb.Tag = $x.Id; $cb.IsChecked = [bool]$InfoUI.WuSel[$x.Id]; [void]$InfoUI.WuChecks.Add($cb)
+                # clic droit : masquer (Windows Update ne la propose plus, ni ici ni dans Paramètres)
+                $cm = [Windows.Controls.ContextMenu]::new(); $mi = [Windows.Controls.MenuItem]::new(); $mi.Header = 'Masquer cette mise à jour'; $mi.Tag = @{ Id = $x.Id; T = $x.Title }
+                $mi.Add_Click({ param($m, $e) Start-WuHide $m.Tag.Id $m.Tag.T $true }); [void]$cm.Items.Add($mi); $cb.ContextMenu = $cm
             } else {
                 $v = Add-KV $dst $(if ($x.KB) { $x.KB } else { 'Mise à jour' }) (Get-WuShortTitle $x)
                 $v.ToolTip = $tip
@@ -707,7 +710,12 @@ function Show-WuPending {
             }
         }
         Add-FoldMore $InfoUI.WuPanel $more $all.Count 'Wu'
+        $hn = New-Text 'Clic droit sur une mise à jour pour la masquer (pilote qui pose problème...).' 'Muted'; $hn.FontSize = 12; $hn.Margin = New-Thickness 46 4 10 0; [void]$InfoUI.WuPanel.Children.Add($hn)
     }
+    # mises à jour masquées : liste lue à la demande, réaffichage
+    $hb = New-Button $(if ($BgJobs.ContainsKey('WuHide')) { 'Mises à jour masquées...' } else { 'Mises à jour masquées' }); $hb.Height = 28; $hb.Padding = New-Thickness 10 0 10 0; $hb.Margin = New-Thickness 46 6 10 0; $hb.HorizontalAlignment = 'Left'
+    $hb.ToolTip = 'Mises à jour masquées sur ce poste (ici ou par l''outil de Microsoft), à réafficher'
+    $hb.Add_Click({ param($s, $e) $InfoUI.WuHiddenBtn = $s; Start-WuHide $null $null $false }); [void]$InfoUI.WuPanel.Children.Add($hb)
     $InfoUI.WuBtn.Visibility = $(if ($n -gt 0) { 'Visible' } else { 'Collapsed' })
     Update-WuInstallButton
     Update-WuAge
@@ -769,4 +777,44 @@ function Switch-WuPause {
         Write-UiLog ('Mises à jour Windows : suspension enregistrée jusqu''au {0:dd/MM/yyyy à HH:mm} (appliquée par Windows Update à sa prochaine vérification).' -f $e) 'OK'; Add-SessionEvent 'Windows Update' 'Suspension des mises à jour' ('jusqu''au {0:dd/MM/yyyy}' -f $e) 'warn'
     } catch { Write-UiLog "Suspension des mises à jour Windows impossible : $($_.Exception.Message)" 'ERROR'; Show-Info "Suspension impossible.`n`n$($_.Exception.Message)" 'Error' }
     Update-WuPauseButton
+}
+
+# ---------- Masquer / réafficher une mise à jour (IUpdate.IsHidden), recherche dans le cache local de Windows Update ;
+# Id vide et Hide faux : liste des mises à jour masquées (menu sous le bouton « Mises à jour masquées »)
+$WuHideScript = @'
+$q = $Sync.WuHideReq; $q.Ok = $false; $q.List = @()
+try {
+    $s = (New-Object -ComObject Microsoft.Update.Session).CreateUpdateSearcher(); $s.Online = $false
+    if ($q.Id) {
+        $r = $s.Search("UpdateID='$($q.Id)'")
+        foreach ($u in @($r.Updates)) { $u.IsHidden = [bool]$q.Hide }
+        $q.Ok = @($r.Updates).Count -gt 0; if (-not $q.Ok) { $q.Msg = 'mise à jour introuvable dans Windows Update' }
+    } else {
+        $r = $s.Search('IsInstalled=0 and IsHidden=1')
+        $q.List = @(foreach ($u in @($r.Updates)) { @{ Id = "$($u.Identity.UpdateID)"; T = "$($u.Title)" } }); $q.Ok = $true
+    }
+} catch { $q.Msg = $_.Exception.Message }
+'@
+function Start-WuHide([string]$Id, [string]$Title, [bool]$Hide) {
+    if ($BgJobs.ContainsKey('WuHide')) { return }
+    if ($Id -and $Hide -and -not (Confirm-Action "Masquer cette mise à jour ?`n`n$Title`n`nWindows Update ne la proposera plus (ni ici, ni dans Paramètres) ; réaffichage possible avec le bouton « Mises à jour masquées ».")) { return }
+    $Sync.WuHideReq = [hashtable]::Synchronized(@{ Id = $Id; T = $Title; Hide = $Hide; Ok = $false; Msg = ''; List = @() })
+    Start-BgJob 'WuHide' $WuHideScript
+}
+$BgJobDone['WuHide'] = {
+    $q = $Sync.WuHideReq; if (-not $q) { return }
+    if (-not $q.Id) {
+        if (-not $q.Ok) { Show-Info "Lecture des mises à jour masquées impossible : $($q.Msg)" 'Error'; return }
+        $l = @($q.List | Where-Object { $_ })
+        if (-not $l.Count) { Show-Info 'Aucune mise à jour masquée sur ce poste.'; return }
+        $cm = [Windows.Controls.ContextMenu]::new()
+        foreach ($u in $l) { $mi = [Windows.Controls.MenuItem]::new(); $ht = [Windows.Controls.TextBlock]::new(); $ht.Text = 'Réafficher : ' + $u.T; $mi.Header = $ht; $mi.Tag = $u; $mi.Add_Click({ param($m, $e) Start-WuHide $m.Tag.Id $m.Tag.T $false }); [void]$cm.Items.Add($mi) }
+        if ($InfoUI.WuHiddenBtn) { $cm.PlacementTarget = $InfoUI.WuHiddenBtn; $cm.Placement = 'Bottom' }
+        $cm.IsOpen = $true; return
+    }
+    $w = $(if ($q.Hide) { 'masquée' } else { 'réaffichée' })
+    if ($q.Ok) {
+        Write-UiLog "Windows Update : « $($q.T) » $w." 'OK'; Add-SessionEvent 'Mises à jour' 'Windows Update' "$($q.T) $w" 'ok'
+        if ($q.Hide -and $Sync.WuPending) { $Sync.WuPending.Items = @($Sync.WuPending.Items | Where-Object { $_ -and $_.Id -ne $q.Id }); $Sync.WuShown = $null; Show-WuPending }
+    } else { Write-UiLog "Windows Update : « $($q.T) » non $w ($($q.Msg))." 'ERROR'; Show-Info "Opération impossible : $($q.Msg)" 'Error' }
 }

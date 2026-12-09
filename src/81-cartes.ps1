@@ -2,7 +2,7 @@
 # Clé Page|Titre enregistrée dans HKCU\Software\Oliv_Maintenance\Affichage\CartesMasquees (hors réglages vidés à la
 # 1re installation : le choix survit même à une réinitialisation). Carte masquée : repliée (hauteur maximale 0, sans marge) en plus de
 # Collapsed, pour qu'un affichage décidé ailleurs (carte qui se montre quand elle a du contenu) ne la fasse pas revenir.
-$CardPages = [ordered]@{ Info = 'Accueil'; Maint = 'Maintenance'; Perf = 'Système'; Secu = 'Sécurité'; Perso = 'Personnalisation'; Tools = 'Outils' }
+$CardPages = [ordered]@{ Info = 'Accueil'; Maint = 'Maintenance'; Perf = 'Système'; Secu = 'Sécurité'; Perso = 'Personnalisation'; Hw = 'Périphériques'; Tools = 'Outils' }
 $CardRegKey = 'HKCU\Software\Oliv_Maintenance\Affichage'
 $HiddenCards = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 try { foreach ($x in @((Get-RegValue $CardRegKey 'CartesMasquees'))) { if ($x) { [void]$HiddenCards.Add("$x") } } } catch { Write-Ignored 'Cartes masquées' $_ }
@@ -453,7 +453,7 @@ function Update-CardCount {
 
 # Onglets masqués (Paramètres > Onglets et cartes affichés) : HKCU\Software\Oliv_Maintenance\Affichage\OngletsMasques,
 # conservés d'une version à l'autre. Accueil et Paramètres toujours accessibles ; onglet affiché masqué = retour à l'Accueil.
-$TabLabels = [ordered]@{ Maint = 'Maintenance'; Perf = 'Performances'; Secu = 'Sécurité'; Perso = 'Personnalisation'; Apps = 'Applications'; Svc = 'Services et tâches'; Tools = 'Outils'; Net = 'Réseau'; Log = 'Journal' }
+$TabLabels = [ordered]@{ Maint = 'Maintenance'; Perf = 'Performances'; Secu = 'Sécurité'; Perso = 'Personnalisation'; Hw = 'Périphériques'; Apps = 'Applications'; Svc = 'Services et tâches'; Tools = 'Outils'; Net = 'Réseau'; Log = 'Journal' }
 $HiddenTabs = [Collections.Generic.HashSet[string]]::new()
 try { foreach ($x in @((Get-RegValue $CardRegKey 'OngletsMasques'))) { if ($x) { [void]$HiddenTabs.Add("$x") } } } catch { Write-Ignored 'Onglets masqués' $_ }
 function Save-HiddenTab {

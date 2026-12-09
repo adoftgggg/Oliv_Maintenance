@@ -208,7 +208,9 @@ foreach ($f in $extra) {
 # aucun fichier texte du projet (sources, lanceur, outils, tests, README). CLAUDE.md (consignes locales, jamais publié, exclu
 # par .gitignore) n'est pas contrôlé : citer la règle ne doit pas bloquer le livrable
 $perso = '(?i)4\s?sys|dat{2}o'
-foreach ($chk in @(@('script', $code), @('lanceur', [IO.File]::ReadAllText((Join-Path $root 'launcher\Lanceur.cs'), $utf8)))) {
+# DLL native embarquée (base64) exclue du contrôle : suite de caractères aléatoire où une mention interdite pouvait apparaître par hasard
+$codeTxt = [regex]::Replace($code, "(?m)^(\`$NativeDll\s*=\s*)'[A-Za-z0-9+/=]+'", '$1''(dll)''')
+foreach ($chk in @(@('script', $codeTxt), @('lanceur', [IO.File]::ReadAllText((Join-Path $root 'launcher\Lanceur.cs'), $utf8)))) {
     if ($chk[1] -match $perso) { $errors.Add("Édition personnelle : mention « $($Matches[0]) » trouvée dans le $($chk[0]) (interdit).") }
 }
 # tous les fichiers de l'arborescence, quelle que soit leur extension, cachés compris (-Force : .gitignore, VERSION,

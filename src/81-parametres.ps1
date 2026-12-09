@@ -1,5 +1,5 @@
 # Page Paramètres (roue crantée) : thème, onglet d'ouverture, instantanés des réglages, à propos
-$StartPages = [ordered]@{ Info = 'Accueil'; Maint = 'Maintenance'; Perf = 'Système'; Secu = 'Sécurité'; Perso = 'Personnalisation'; Apps = 'Applications'; Svc = 'Services et tâches'; Tools = 'Outils'; Net = 'Réseau'; Log = 'Journal' }
+$StartPages = [ordered]@{ Info = 'Accueil'; Maint = 'Maintenance'; Perf = 'Système'; Secu = 'Sécurité'; Perso = 'Personnalisation'; Hw = 'Périphériques'; Apps = 'Applications'; Svc = 'Services et tâches'; Tools = 'Outils'; Net = 'Réseau'; Log = 'Journal' }
 function Add-SettingsChoice($Body, [string]$Label, [string]$Desc, $Options, [string]$Current, [scriptblock]$OnPick) {
     # option aérée : retrait de 46 px sous le titre de la carte, 12 px entre options, filet de séparation sous chaque option
     $hb = [Windows.Controls.Border]::new(); $hb.Style = $Window.FindResource('HoverPlain'); $hb.Margin = New-Thickness 46 4 16 12; $hb.Uid = 'setchoice'

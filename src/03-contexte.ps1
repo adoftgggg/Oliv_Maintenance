@@ -23,7 +23,7 @@ function New-AppSyncObject([string]$Name, [switch]$Signal) {
         foreach ($s in $sids) { $sec.AddAccessRule([Security.AccessControl.MutexAccessRule]::new($s, [Security.AccessControl.MutexRights]::FullControl, [Security.AccessControl.AccessControlType]::Allow)) }
         [Threading.Mutex]::new($false, $Name, [ref]$created, $sec)
     } catch [UnauthorizedAccessException] {
-        [void](New-Object -ComObject WScript.Shell).Popup("Oliv_Maintenance ne peut pas démarrer : l'objet système « $Name » a été créé par un autre programme avec des droits qui l'en excluent.`n`nRedémarrer la session Windows puis relancer l'application.", 0, 'Oliv_Maintenance', 16)
+        [void](New-Object -ComObject WScript.Shell).Popup("Oliv_Maintenance ne peut pas démarrer : l'objet système « $Name » a été créé par un autre programme avec des droits qui l'en excluent.`n`nRedémarrer la session Windows puis relancer l'application.", 0, 'Oliv_Maintenance', 16 + 0x40000 + 0x10000)
         [Environment]::Exit(1)
     }
 }
@@ -43,7 +43,9 @@ if (-not $owned) {
     if ($ov -eq $AppVersion) { [void]$AppShowEvent.Set(); [Environment]::Exit(0) }
     $sh = New-Object -ComObject WScript.Shell
     $q = 'Oliv_Maintenance {0} est déjà ouvert.{1}{1}Le fermer et ouvrir la version {2} ?{1}{1}Non : la fenêtre déjà ouverte est affichée.' -f $(if ($ov) { $ov } else { '(version antérieure)' }), [Environment]::NewLine, $AppVersion
-    if ($sh.Popup($q, 0, 'Oliv_Maintenance', 4 + 32) -ne 6) { [void]$AppShowEvent.Set(); [Environment]::Exit(0) }
+    # au premier plan, au-dessus de toutes les fenêtres (MB_TOPMOST 0x40000, MB_SETFOREGROUND 0x10000) : avant, ouverte
+    # derrière les autres fenêtres, invisible, le lancement semblait ne rien faire
+    if ($sh.Popup($q, 0, 'Oliv_Maintenance', 4 + 32 + 0x40000 + 0x10000) -ne 6) { [void]$AppShowEvent.Set(); [Environment]::Exit(0) }
     [void]$AppQuitEvent.Set()
     $owned = Get-MutexOwned 30000
     if (-not $owned -and -not $ov) {
@@ -56,7 +58,7 @@ if (-not $owned) {
         } catch { $null = $_ }
         $owned = Get-MutexOwned 10000
     }
-    if (-not $owned) { [void]$sh.Popup('L''autre fenêtre d''Oliv_Maintenance ne s''est pas fermée (tâche en cours ?). Réessayer une fois fermée.', 0, 'Oliv_Maintenance', 48); [Environment]::Exit(0) }
+    if (-not $owned) { [void]$sh.Popup('L''autre fenêtre d''Oliv_Maintenance ne s''est pas fermée (tâche en cours ?). Réessayer une fois fermée.', 0, 'Oliv_Maintenance', 48 + 0x40000 + 0x10000); [Environment]::Exit(0) }
 }
 try { [IO.File]::WriteAllText($AppInstFile, "$AppVersion|$PID") } catch { $null = $_ }
 $Build = [int](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').CurrentBuild

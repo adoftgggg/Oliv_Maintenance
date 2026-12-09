@@ -89,7 +89,9 @@ function Get-KlidName([string]$Klid) {
 # clavier proposé au retrait : plus d'un clavier sur le poste, et jamais le dernier de la langue principale (indice 0)
 function Test-KeyboardRemovable([int]$LangIndex, [int]$LangKb, [int]$TotalKb) { $TotalKb -gt 1 -and -not ($LangIndex -eq 0 -and $LangKb -le 1) }
 function New-LangCard {
-    $c = New-Card 'Langues et claviers' '' ([string][char]0xE775)
+    # « Langues » : dispositions de clavier rattachées à chaque langue ; réglages du clavier lui-même (répétition,
+    # touches rémanentes) dans la carte Périphériques
+    $c = New-Card 'Langues' 'Langues, dispositions de clavier et formats' ([string][char]0xE775)
     $LangUI.Body = [Windows.Controls.StackPanel]::new(); $LangUI.Body.Margin = New-Thickness 38 0 10 8
     [void]$c.Body.Children.Add($LangUI.Body)
     [void]$Ui.PersoLeft.Children.Add($c.Card)

@@ -1,4 +1,4 @@
-# ---------- Écrans (Personnalisation), comme Paramètres > Système > Écran : disposition des écrans à la souris (glisser un
+# ---------- Écrans (onglet Périphériques), comme Paramètres > Système > Écran : disposition des écrans à la souris (glisser un
 # écran, collé au bord de l'écran le plus proche), écran principal, résolution et fréquence de l'écran sélectionné.
 # Appliqué d'un coup (code natif _OlivM.Ecrans : ChangeDisplaySettingsEx, enregistré pour le compte), puis 15 s pour
 # confirmer : sans réponse (écran noir, mode refusé), l'ancienne disposition revient seule.
@@ -8,7 +8,7 @@ function New-ScreenCard {
     $ScreenUI.Body = [Windows.Controls.StackPanel]::new(); $ScreenUI.Body.Margin = New-Thickness 38 0 10 10
     [void]$c.Body.Children.Add($ScreenUI.Body)
     [void](Add-CardIcon $c 0xE72C 'Actualiser' { Update-ScreenCard })
-    [void]$Ui.PersoLeft.Children.Add($c.Card)
+    [void]$Ui.HwLeft.Children.Add($c.Card)
     Update-ScreenCard
 }
 function Get-ScreenName([string]$Mid, [string]$Fallback) {
@@ -40,6 +40,7 @@ function Read-ScreenState {
 function Update-ScreenCard {
     $b = $ScreenUI.Body; if (-not $b) { return }
     $b.Children.Clear()
+    $ScreenUI.Info = @{}; if (-not $ScreenUI.Bright) { $ScreenUI.Bright = @{} }
     try { Read-ScreenState } catch { $t = New-Text "Écrans illisibles : $($_.Exception.Message)" 'Muted'; [void]$b.Children.Add($t); return }
     if (-not @($ScreenUI.Cur).Count) { $t = New-Text 'Aucun écran actif trouvé.' 'Muted'; [void]$b.Children.Add($t); return }
     # plusieurs écrans branchés : étendre le bureau ou dupliquer (même image partout), appliqué tout de suite avec
@@ -76,7 +77,14 @@ function Update-ScreenCard {
     $ScreenUI.Undo = New-Button 'Annuler les changements'; $ScreenUI.Undo.Height = 30; $ScreenUI.Undo.Padding = New-Thickness 12 0 12 0; $ScreenUI.Undo.Margin = New-Thickness 6 0 0 0
     $ScreenUI.Undo.Add_Click({ Update-ScreenCard }); [void]$bar.Children.Add($ScreenUI.Undo)
     [void]$b.Children.Add($bar)
+    # éclairage nocturne : fenêtre de l'application (76d-eclairage-nocturne.ps1)
+    $nl = [Windows.Controls.StackPanel]::new(); $nl.Orientation = 'Horizontal'; $nl.Margin = New-Thickness 0 12 0 0
+    $nt = New-Text 'Éclairage nocturne (activation, intensité, horaires)' 'Muted'; $nt.VerticalAlignment = 'Center'; $nt.Margin = New-Thickness 0 0 12 0; [void]$nl.Children.Add($nt)
+    $nb = New-Button 'Régler'; $nb.Height = 30; $nb.Padding = New-Thickness 12 0 12 0; $nb.ToolTip = 'Activation, intensité et horaires de l''éclairage nocturne'
+    $nb.Add_Click({ Show-NightLightWindow }); [void]$nl.Children.Add($nb)
+    [void]$b.Children.Add($nl)
     Show-ScreenLayout; Show-ScreenDetail; Update-ScreenDirty
+    Start-ScreenBrightRead
 }
 # rectangles à l'échelle de l'ensemble des écrans, centrés dans la zone
 function Show-ScreenLayout {
@@ -259,11 +267,12 @@ function Show-ScreenDetail {
     $t = New-Text ('Écran {0}  ·  {1}' -f $s.Num, $s.Name); $t.FontWeight = [Windows.FontWeights]::SemiBold; $t.Margin = New-Thickness 0 0 0 6
     $t.ToolTip = "$($s.Dev)  ·  carte graphique : $($s.Gpu)  ·  échelle $($s.Scale) % (réglage dans Paramètres > Système > Écran)"
     [void]$d.Children.Add($t)
-    $modes = @(); try { $modes = @([_OlivM.Ecrans]::Modes($s.Dev) | ForEach-Object { $p = $_ -split '\|'; @{ W = [int]$p[0]; H = [int]$p[1]; Hz = [int]$p[2] } }) } catch { Write-Ignored 'Modes de l''écran' $_ }
+    # infos de l'écran gardées en mémoire (modes, échelles, HDR) : lues une fois, sélection d'un écran instantanée
+    $inf = Get-ScreenInfo $s; $modes = @($inf.Modes)
     $ScreenUI.Modes = $modes
     $g = [Windows.Controls.Grid]::new()
     foreach ($w in 'Auto', '*') { $cd = [Windows.Controls.ColumnDefinition]::new(); $cd.Width = $(if ($w -eq '*') { [Windows.GridLength]::new(1, 'Star') } else { [Windows.GridLength]::Auto }); [void]$g.ColumnDefinitions.Add($cd) }
-    foreach ($i in 0..4) { [void]$g.RowDefinitions.Add([Windows.Controls.RowDefinition]::new()) }
+    foreach ($i in 0..6) { [void]$g.RowDefinitions.Add([Windows.Controls.RowDefinition]::new()) }
     $lab = { param($Txt, $Row) $x = New-Text $Txt 'Muted'; $x.VerticalAlignment = 'Center'; $x.Margin = New-Thickness 0 3 14 3; [Windows.Controls.Grid]::SetRow($x, $Row); [void]$g.Children.Add($x) }
     & $lab 'Résolution' 0; & $lab 'Fréquence' 1; & $lab 'Écran principal' 2; & $lab 'Orientation' 3; & $lab 'Mise à l''échelle' 4
     # orientation : largeur et hauteur permutées au passage paysage / portrait
@@ -272,16 +281,41 @@ function Show-ScreenDetail {
         $s.O = $n; Set-ScreenSnap $s; Resolve-ScreenOverlap; Show-ScreenLayout; Show-ScreenDetail; Update-ScreenDirty } $s
     [Windows.Controls.Grid]::SetRow($or, 3); [Windows.Controls.Grid]::SetColumn($or, 1); [void]$g.Children.Add($or)
     # mise à l'échelle : appliquée tout de suite (comme Paramètres > Écran), hors du bouton Appliquer
-    $si = ''; try { $si = [_OlivM.Ecrans]::ScaleInfo($s.Dev) } catch { Write-Ignored 'Mise à l''échelle' $_ }
+    $si = $inf.Si
     if ($si) {
         $sp3 = $si -split '\|'
         $sc = New-PickBox @(@($sp3[2] -split ',') | ForEach-Object { @{ L = '{0} %{1}' -f $_, $(if ($_ -eq $sp3[1]) { '  (recommandée)' } else { '' }); V = [int]$_ } }) ([int]$sp3[0]) { param($V, $s)
             $v = [int]$V; $rc = -1; try { $rc = [_OlivM.Ecrans]::SetScale($s.Dev, $v) } catch { Write-Ignored 'Mise à l''échelle' $_ }
+            if ($ScreenUI.Info.ContainsKey($s.Dev)) { $ScreenUI.Info.Remove($s.Dev) }
             if ($rc -eq 0) { Write-UiLog ('Écran {0} : mise à l''échelle {1} %.' -f $s.Num, $v) 'OK'; Add-SessionEvent 'Réglages' 'Mise à l''échelle' ('écran {0} : {1} %' -f $s.Num, $v) 'ok' }
             else { Write-UiLog ('Écran {0} : mise à l''échelle {1} % refusée par Windows (code {2}).' -f $s.Num, $v, $rc) 'ERROR'; Show-Info "Mise à l'échelle refusée par Windows (code $rc) : à régler dans Paramètres > Système > Écran." 'Error' }
             Show-ScreenDetail } $s
     } else { $sc = New-PickBox @(@{ L = "$($s.Scale) % (illisible)"; V = 0 }) 0 { param($V, $s) } $s; $sc.IsEnabled = $false }
     [Windows.Controls.Grid]::SetRow($sc, 4); [Windows.Controls.Grid]::SetColumn($sc, 1); [void]$g.Children.Add($sc)
+    # HDR : interrupteur si l'écran le prend en charge (appliqué tout de suite)
+    $hi = $inf.Hi
+    if ($hi -and $hi.StartsWith('1')) {
+        & $lab 'HDR' 5
+        $ht = [Windows.Controls.CheckBox]::new(); $ht.Style = $Window.FindResource('Toggle'); $ht.IsChecked = $hi.EndsWith('|1'); $ht.HorizontalAlignment = 'Left'; $ht.Margin = New-Thickness 0 3 0 3; $ht.Tag = $s
+        $ht.ToolTip = 'Couleurs et luminosité étendues (jeux, vidéos HDR). Peut ternir le Bureau sur un écran peu lumineux.'
+        $ht.Add_Click({ param($o, $e) $rc = -1; try { $rc = [_OlivM.Ecrans]::SetHdr($o.Tag.Dev, [bool]$o.IsChecked) } catch { Write-Ignored 'HDR' $_ }
+            if ($rc -eq 0) { Write-UiLog ('Écran {0} : HDR {1}.' -f $o.Tag.Num, $(if ($o.IsChecked) { 'activé' } else { 'désactivé' })) 'OK' } else { Write-UiLog "Écran $($o.Tag.Num) : HDR refusé (code $rc)." 'ERROR'; Show-Info "Windows a refusé de changer le HDR (code $rc)." 'Error' }
+            Show-ScreenDetail })
+        [Windows.Controls.Grid]::SetRow($ht, 5); [Windows.Controls.Grid]::SetColumn($ht, 1); [void]$g.Children.Add($ht)
+    }
+    # luminosité : écran externe par DDC/CI, écran intégré (portable) par WMI ; ligne absente si l'écran ne la donne pas
+    # luminosité lue en arrière-plan pour tous les écrans (DDC/CI : jusqu'à 1 s par écran), ligne ajoutée à l'arrivée
+    $bx = $ScreenUI.Bright[$s.Dev]; $br = $(if ($bx) { $bx.V } else { $null }); $int = [bool]($bx -and $bx.Int)
+    if ($null -ne $br) {
+        & $lab 'Luminosité' 6
+        $sl = [Windows.Controls.Slider]::new(); $sl.Minimum = 0; $sl.Maximum = 100; $sl.Value = $br; $sl.Width = 240; $sl.HorizontalAlignment = 'Left'; $sl.Margin = New-Thickness 0 5 0 5
+        $sl.IsSnapToTickEnabled = $true; $sl.TickFrequency = 5; $sl.IsMoveToPointEnabled = $true; $sl.Tag = @{ S = $s; Int = $int }
+        $sl.ToolTip = $(if ($int) { 'Luminosité de l''écran intégré.' } else { 'Luminosité réglée dans l''écran par son câble (DDC/CI) : à activer dans le menu de l''écran si rien ne change.' })
+        # appliquée au relâchement (DDC/CI lent : une commande par cran figeait la fenêtre)
+        $sl.Add_PreviewMouseLeftButtonUp({ param($o, $e) Set-ScreenBrightness $o.Tag ([int]$o.Value) })
+        $sl.Add_KeyUp({ param($o, $e) Set-ScreenBrightness $o.Tag ([int]$o.Value) })
+        [Windows.Controls.Grid]::SetRow($sl, 6); [Windows.Controls.Grid]::SetColumn($sl, 1); [void]$g.Children.Add($sl)
+    }
     $max = @($modes | Sort-Object { $_.W * $_.H } -Descending)[0]
     # dimensions en paysage de l'écran (largeur et hauteur permutées en portrait) pour les comparer aux modes de l'écran
     $odd = [int]$s.O % 2 -eq 1; $lw = $(if ($odd) { $s.H } else { $s.W }); $lh = $(if ($odd) { $s.W } else { $s.H })
@@ -416,3 +450,36 @@ function Invoke-ScreenAction($A) {
     }
     Update-ScreenCard
 }
+
+function Set-ScreenBrightness($T, [int]$V) {
+    $ok = $false
+    try {
+        if ($T.Int) { Invoke-CimMethod -Namespace root\wmi -ClassName WmiMonitorBrightnessMethods -MethodName WmiSetBrightness -Arguments @{ Timeout = [uint32]1; Brightness = [byte]$V } -ErrorAction Stop | Out-Null; $ok = $true }
+        else { $ok = [_OlivM.Ecrans]::SetBrightness($T.S.Dev, $V) }
+    } catch { Write-Ignored 'Luminosité' $_ }
+    if ($ok) { if ($ScreenUI.Bright[$T.S.Dev]) { $ScreenUI.Bright[$T.S.Dev].V = $V }; Write-UiLog ('Écran {0} : luminosité {1} %.' -f $T.S.Num, $V) 'OK' } else { Write-UiLog "Écran $($T.S.Num) : luminosité refusée par l'écran." 'WARN' }
+}
+
+function Get-ScreenInfo($S) {
+    if (-not $ScreenUI.Info) { $ScreenUI.Info = @{} }
+    $i = $ScreenUI.Info[$S.Dev]; if ($i) { return $i }
+    $i = @{ Modes = @(); Si = ''; Hi = '' }
+    try { $i.Modes = @([_OlivM.Ecrans]::Modes($S.Dev) | ForEach-Object { $p = $_ -split '\|'; @{ W = [int]$p[0]; H = [int]$p[1]; Hz = [int]$p[2] } }) } catch { Write-Ignored 'Modes de l''écran' $_ }
+    try { $i.Si = [_OlivM.Ecrans]::ScaleInfo($S.Dev) } catch { Write-Ignored 'Mise à l''échelle' $_ }
+    try { $i.Hi = [_OlivM.Ecrans]::HdrInfo($S.Dev) } catch { Write-Ignored 'HDR' $_ }
+    $ScreenUI.Info[$S.Dev] = $i; $i
+}
+$ScrBrightScript = @'
+$r = @{}
+foreach ($s in @($Sync.ScrBrightReq)) {
+    try { $bi = [_OlivM.Ecrans]::Brightness($s.Dev); if ($bi) { $q = $bi -split '\|'; $r[$s.Dev] = @{ V = [int][math]::Round(100 * ([int]$q[1] - [int]$q[0]) / [math]::Max(1, [int]$q[2] - [int]$q[0])); Int = $false } } } catch { $null = $_ }
+    if (-not $r.ContainsKey($s.Dev) -and $s.Primary) { try { $w = Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorBrightness -ErrorAction Stop | Select-Object -First 1; if ($w) { $r[$s.Dev] = @{ V = [int]$w.CurrentBrightness; Int = $true } } } catch { $null = $_ } }
+}
+$Sync.ScrBright = $r
+'@
+function Start-ScreenBrightRead {
+    if ($BgJobs.ContainsKey('ScrBright')) { return }
+    $Sync.ScrBrightReq = @($ScreenUI.Cur | ForEach-Object { @{ Dev = $_.Dev; Primary = $_.Primary } })
+    Start-BgJob 'ScrBright' $ScrBrightScript
+}
+$BgJobDone['ScrBright'] = { $ScreenUI.Bright = $(if ($Sync.ScrBright) { $Sync.ScrBright } else { @{} }); if ($ScreenUI.Detail) { Show-ScreenDetail } }

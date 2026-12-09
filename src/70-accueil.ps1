@@ -284,6 +284,11 @@ function Initialize-InfoPage {
     $f['Fabricant'].Parent.Parent.Visibility = 'Collapsed'; $f['Fabricant'].Tag = 'data'
     $f['Carte graphique'].Parent.Parent.Visibility = 'Collapsed'
     $f['Batterie'].Parent.Parent.Visibility = 'Collapsed'
+    # températures (processeur, carte graphique) : relevées toutes les 5 s quand l'Accueil est affiché, ligne masquée si le
+    # matériel n'en fournit aucune (même relevé que le moniteur d'activité)
+    $InfoUI.TempTimer = [Windows.Threading.DispatcherTimer]::new(); $InfoUI.TempTimer.Interval = [TimeSpan]::FromSeconds(5)
+    $InfoUI.TempTimer.Add_Tick({ if ($Sync.CurPage -eq 'Info' -and $Window.WindowState -ne 'Minimized' -and $Window.IsVisible -and -not $BgJobs.ContainsKey('MonTemp')) { Start-BgJob 'MonTemp' $MonTempScript } })
+    $InfoUI.TempTimer.Start(); Start-BgJob 'MonTemp' $MonTempScript
     Add-InfoCard $c $Ui.InfoLeft
 
 
@@ -445,7 +450,12 @@ function Set-InfoStatic {
     try { $bd = '  ({0:dd/MM/yyyy})' -f [DateTime]::ParseExact("$($bios.BIOSReleaseDate)", 'MM/dd/yyyy', [Globalization.CultureInfo]::InvariantCulture) } catch {}
     $f['BIOS / UEFI'].Text = "$($bios.BIOSVersion)$bd"
     $InfoUI.CpuName = "$((Get-ItemProperty 'HKLM:\HARDWARE\DESCRIPTION\System\CentralProcessor\0' -ErrorAction SilentlyContinue).ProcessorNameString)".Trim() -replace '\s{2,}', ' '
-    $f['Processeur'].Text = $InfoUI.CpuName
+    # nom court : mentions redondantes avec le nombre de cœurs affiché après (« 8-Core Processor », « with Radeon Graphics »,
+    # « CPU @ 3.60GHz », (R), (TM)) retirées ; nom complet au survol
+    $InfoUI.CpuFull = $InfoUI.CpuName
+    $InfoUI.CpuName = ($InfoUI.CpuName -replace '\((R|TM|tm|r)\)', '' -replace '(?i)\s+\d+-Core Processor\b', '' -replace '(?i)\s+(Processor|CPU)\b', '' -replace '(?i)\s+(with|w/) Radeon.*$', '' -replace '\s+@\s+[\d.]+\s*GHz', '' -replace '\s{2,}', ' ').Trim()
+    if (-not $InfoUI.CpuName) { $InfoUI.CpuName = $InfoUI.CpuFull }
+    $f['Processeur'].Text = $InfoUI.CpuName; $f['Processeur'].Parent.ToolTip = $InfoUI.CpuFull
     # installée (barrettes, lecture différée) puis utilisable par Windows (moins la mémoire réservée : vidéo intégrée, firmware)
     $InfoUI.RamUse = ''
     try {

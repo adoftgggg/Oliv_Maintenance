@@ -65,6 +65,7 @@ $NavInfo = [ordered]@{
     Perf  = @('Système', 'Système', 0xE770)
     Secu  = @('Sécurité', 'Sécurité', 0xE72E)
     Perso = @('Personnalisation', 'Perso.', 0xE771)
+    Hw    = @('Périphériques', 'Périph.', 0xE772)
     Apps  = @('Applications', 'Apps', 0xE71D)
     Svc   = @('Services et tâches', 'Services', 0xE912)
     Tools = @('Outils', 'Outils', 0xEC7A)
@@ -245,6 +246,7 @@ function Update-Responsive {
         Set-TwoCol $Ui.PageMaint $Ui.MaintLeft $Ui.MaintRight 0 $one $true
         Set-TwoCol $Ui.PerfLeft.Parent $Ui.PerfLeft $Ui.PerfRight 0 $one $false
         Set-TwoCol $Ui.PersoLeft.Parent $Ui.PersoLeft $Ui.PersoRight 0 $one $false
+        Set-TwoCol $Ui.HwLeft.Parent $Ui.HwLeft $Ui.HwRight 0 $one $false
         Set-TwoCol $Ui.ToolsLeft.Parent $Ui.ToolsLeft $Ui.ToolsRight 0 $one $false
     }
     # Sécurité : 3 colonnes sur grand écran (tout visible sans défiler), 2 puis 1 en dessous

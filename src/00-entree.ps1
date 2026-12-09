@@ -54,7 +54,7 @@ if ('é'.Length -ne 1) {
         if ([Text.Encoding]::Default.GetString($b) -cne $a.Extent.Text) {
             # texte lu en ANSI ici : lettres accentuées écrites par leur code
             $m = 'Oliv_Maintenance : le fichier a {0}t{0} modifi{0} depuis son lancement, ex{0}cution refus{0}e. Relancer l''application.' -f [char]0xE9
-            try { [void](New-Object -ComObject WScript.Shell).Popup($m, 0, 'Oliv_Maintenance', 16) } catch { $null = $_ }
+            try { [void](New-Object -ComObject WScript.Shell).Popup($m, 0, 'Oliv_Maintenance', 16 + 0x40000 + 0x10000) } catch { $null = $_ }
             return
         }
         $global:_OlivMScriptPath = $SelfPath; Invoke-Expression ([Text.Encoding]::UTF8.GetString($b).TrimStart([char]65279))
@@ -90,7 +90,7 @@ trap {
             $f.Controls.Add($bClose); $f.AcceptButton = $bClose
             [void]$f.ShowDialog(); $f.Dispose(); $shown = $true
         } catch { $shown = $false }
-        if (-not $shown) { try { [void](New-Object -ComObject WScript.Shell).Popup(($msg.Substring(0, [math]::Min(1500, $msg.Length)) + "`r`n`r`nDétail : $env:ProgramData\Oliv_Maintenance\Maintenance\Erreurs\crash.log"), 0, 'Oliv_Maintenance - erreur fatale', 16) } catch {} }
+        if (-not $shown) { try { [void](New-Object -ComObject WScript.Shell).Popup(($msg.Substring(0, [math]::Min(1500, $msg.Length)) + "`r`n`r`nDétail : $env:ProgramData\Oliv_Maintenance\Maintenance\Erreurs\crash.log"), 0, 'Oliv_Maintenance - erreur fatale', 16 + 0x40000 + 0x10000) } catch {} }
     } else {
         Write-Host $msg -ForegroundColor Red
         Write-Host "Détail enregistré dans $env:ProgramData\Oliv_Maintenance\Maintenance\Erreurs\crash.log" -ForegroundColor Yellow

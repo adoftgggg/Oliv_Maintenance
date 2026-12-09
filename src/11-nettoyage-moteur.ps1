@@ -37,6 +37,12 @@ function Get-OldDriver {
     }
     $old
 }
+function Stop-ExplorerForClean {
+    $v = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' -Name AutoRestartShell -ErrorAction SilentlyContinue
+    if ($v -and "$($v.AutoRestartShell)" -eq '0') { Write-TaskLog 'Relance automatique de l''Explorateur désactivée : Explorateur laissé ouvert, fichiers en cours d''utilisation conservés.' 'WARN'; return }
+    Get-Process -Name explorer -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 800
+}
 $CleanItems = @(
     [pscustomobject]@{ Id='Temp'; Group='Système'; Label='Fichiers temporaires'
         Tip='%LOCALAPPDATA%\Temp (tous profils), %windir%\Temp. Fichiers verrouillés ignorés.'
@@ -78,9 +84,21 @@ $CleanItems = @(
     [pscustomobject]@{ Id='DirectX'; Group='Système'; Label='Cache DirectX'
         Tip='%LOCALAPPDATA%\D3DSCache (tous profils).'
         Targets={ UP 'D' 'AppData\Local\D3DSCache' } }
-    [pscustomobject]@{ Id='Thumbs'; Group='Système'; Label='Miniatures'
-        Tip='%LOCALAPPDATA%\Microsoft\Windows\Explorer\thumbcache_*.db (tous profils).'
-        Targets={ UP 'F' 'AppData\Local\Microsoft\Windows\Explorer\thumbcache_*.db' } }
+    # caches de l'Explorateur (miniatures, icônes) : ouverts par l'Explorateur, qui est arrêté le temps de la suppression
+    # (relancé seul par Windows, AutoRestartShell ; jamais arrêté si la relance automatique est désactivée)
+    [pscustomobject]@{ Id='Thumbs'; Group='Système'; Label='Cache des miniatures'
+        Tip='%LOCALAPPDATA%\Microsoft\Windows\Explorer\thumbcache_*.db (tous profils). L''Explorateur (barre des tâches, fenêtres de dossiers) est fermé quelques secondes puis relancé par Windows : sans cela, ces fichiers restent ouverts et ne sont pas supprimés. Miniatures recréées à l''ouverture des dossiers.'
+        Targets={ UP 'F' 'AppData\Local\Microsoft\Windows\Explorer\thumbcache_*.db' }
+        Pre={ Stop-ExplorerForClean }; Post={ Start-Sleep -Milliseconds 500 } }
+    [pscustomobject]@{ Id='IconCache'; Group='Système'; Label='Cache des icônes'
+        Tip='%LOCALAPPDATA%\IconCache.db et %LOCALAPPDATA%\Microsoft\Windows\Explorer\iconcache_*.db (tous profils) : icônes blanches, mauvaises ou anciennes après une mise à jour de logiciel. L''Explorateur est fermé quelques secondes puis relancé par Windows ; icônes recréées à l''affichage.'
+        Targets={ @(UP 'F' 'AppData\Local\IconCache.db') + @(UP 'F' 'AppData\Local\Microsoft\Windows\Explorer\iconcache_*.db') }
+        Pre={ Stop-ExplorerForClean }; Post={ Start-Sleep -Milliseconds 500 } }
+    [pscustomobject]@{ Id='FontCache'; Group='Système'; Label='Cache des polices'
+        Tip='%windir%\ServiceProfiles\LocalService\AppData\Local\FontCache (*.dat) et %windir%\System32\FNTCACHE.DAT : polices mal affichées ou manquantes. Service « Cache de police Windows » arrêté pendant la suppression puis relancé ; cache recréé par Windows (FNTCACHE.DAT au prochain redémarrage).'
+        Targets={ "F:$env:windir\ServiceProfiles\LocalService\AppData\Local\FontCache\*.dat"; "F:$env:windir\System32\FNTCACHE.DAT" }
+        Pre={ $Sync.FontWas = @(Get-Service -Name FontCache, FontCache3.0.0.0 -ErrorAction SilentlyContinue | Where-Object Status -EQ 'Running' | ForEach-Object Name); Stop-Service -Name FontCache, FontCache3.0.0.0 -Force -ErrorAction SilentlyContinue }
+        Post={ foreach ($n in @($Sync.FontWas)) { Start-Service -Name $n -ErrorAction SilentlyContinue } } }
     [pscustomobject]@{ Id='Prefetch'; Group='Système'; Label='Préchargement (Prefetch)'
         Tip='%windir%\Prefetch.'
         Targets={ "D:$env:windir\Prefetch" } }

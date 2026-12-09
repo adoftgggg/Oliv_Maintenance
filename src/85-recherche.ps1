@@ -38,7 +38,7 @@ function Get-UiText($El, $Acc) {
         foreach ($c in [Windows.LogicalTreeHelper]::GetChildren($El)) { Get-UiText $c $Acc }
     }
 }
-$SearchPageNames = @{ Info = 'Accueil'; Maint = 'Maintenance'; Perf = 'Système'; Secu = 'Sécurité'; Perso = 'Personnalisation'; Apps = 'Applications'; Svc = 'Services et tâches'; Tools = 'Outils'; Net = 'Réseau'; Log = 'Journal'; Settings = 'Paramètres' }
+$SearchPageNames = @{ Info = 'Accueil'; Maint = 'Maintenance'; Perf = 'Système'; Secu = 'Sécurité'; Perso = 'Personnalisation'; Hw = 'Périphériques'; Apps = 'Applications'; Svc = 'Services et tâches'; Tools = 'Outils'; Net = 'Réseau'; Log = 'Journal'; Settings = 'Paramètres' }
 # parcours des pages : cartes (Tag « card:... » ou titre de section) et lignes (styles de ligne, lignes clé / valeur)
 function Add-SearchUnit($Root, [string]$Page, [string]$Card, $List) {
     if ($null -eq $Root -or $Root -isnot [Windows.DependencyObject]) { return }

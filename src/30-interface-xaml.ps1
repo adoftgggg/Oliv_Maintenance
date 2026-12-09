@@ -617,6 +617,9 @@
           <Button x:Name="NavPerso" Style="{StaticResource TabBtn}">
             <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE771;" FontFamily="Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center" Margin="0,0,8,0"/><TextBlock TextWrapping="Wrap" Text="Personnalisation" VerticalAlignment="Center"/></StackPanel>
           </Button>
+          <Button x:Name="NavHw" Style="{StaticResource TabBtn}">
+            <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE772;" FontFamily="Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center" Margin="0,0,8,0"/><TextBlock TextWrapping="Wrap" Text="Périphériques" VerticalAlignment="Center"/></StackPanel>
+          </Button>
           <Button x:Name="NavApps" Style="{StaticResource TabBtn}">
             <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE71D;" FontFamily="Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center" Margin="0,0,8,0"/><TextBlock TextWrapping="Wrap" Text="Applications" VerticalAlignment="Center"/></StackPanel>
           </Button>
@@ -1006,6 +1009,21 @@
               </Grid.ColumnDefinitions>
               <StackPanel x:Name="PersoLeft" Grid.Column="0"/>
               <StackPanel x:Name="PersoRight" Grid.Column="2"/>
+            </Grid>
+          </ScrollViewer>
+        </Grid>
+
+        <!-- Périphériques : écrans, souris, clavier, Bluetooth (cartes construites à la 1re ouverture de l'onglet) -->
+        <Grid x:Name="PageHw" Visibility="Collapsed">
+          <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="12"/>
+                <ColumnDefinition Width="*"/>
+              </Grid.ColumnDefinitions>
+              <StackPanel x:Name="HwLeft" Grid.Column="0"/>
+              <StackPanel x:Name="HwRight" Grid.Column="2"/>
             </Grid>
           </ScrollViewer>
         </Grid>

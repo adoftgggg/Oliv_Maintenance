@@ -4,7 +4,7 @@ $verTop = if ($cvTop.DisplayVersion) { $cvTop.DisplayVersion } else { $cvTop.Rel
 $Ui.AppInfo.Text = ('Oliv_Maintenance v{0}   ·   Poste {1}   ·   {2} {3} (build {4}.{5})   ·   Utilisateur ciblé : {6}' -f `
     $AppVersion, $env:COMPUTERNAME, $OsCaption, $verTop, $cvTop.CurrentBuild, $cvTop.UBR, $UserName)
 
-$PageNames = 'Info', 'Maint', 'Perf', 'Secu', 'Perso', 'Apps', 'Svc', 'Tools', 'Net', 'Log'
+$PageNames = 'Info', 'Maint', 'Perf', 'Secu', 'Perso', 'Hw', 'Apps', 'Svc', 'Tools', 'Net', 'Log'
 # Trait sous l'onglet actif : glisse d'un onglet à l'autre (animation de Canvas.Left, 260 ms, décélération)
 function Move-TabIndicator([string]$Name, [bool]$Animate = $true) {
     $b = $Ui["Nav$Name"]; $ind = $Ui.TabIndicator; $cv = $Ui.TabCanvas
@@ -50,6 +50,7 @@ function Show-PageContent([string]$Name) {
     if ($Name -eq 'Settings' -and -not $SetUI.Built) { New-SettingsPage }
     if ($Name -eq 'Svc' -and -not $SvcUI.Fresh -and -not $SvcUI.Reading) { Start-SvcRead }
     if ($Name -eq 'Tools' -and -not $ToolsUI.Built) { New-ToolsPage }
+    if ($Name -eq 'Hw' -and -not $HwUI.Built) { New-HwPage }
     if ($Name -eq 'Net') { New-NetPage }
     # Applications : ouverture sur les applications installées (Mes applications)
     if ($Name -eq 'Apps' -and -not $AppsUI.Mode) { Set-AppsMode 'Mine' }

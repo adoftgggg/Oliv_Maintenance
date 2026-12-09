@@ -1,0 +1,80 @@
+// Température des cartes graphiques comme le Gestionnaire des tâches : données de performance de l'adaptateur fournies par
+// le pilote (D3DKMTQueryAdapterInfo, KMTQAITYPE_ADAPTERPERFDATA, Windows 10 20H1 et plus), en dixièmes de degré.
+// NVIDIA, AMD et Intel quand leur pilote la fournit. Syntaxe C# 5.
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+namespace _OlivM {
+public static class GpuTemp {
+    [DllImport("gdi32.dll")] static extern int D3DKMTEnumAdapters2(IntPtr p);
+    [DllImport("gdi32.dll")] static extern int D3DKMTQueryAdapterInfo(IntPtr p);
+    [DllImport("gdi32.dll")] static extern int D3DKMTCloseAdapter(IntPtr p);
+    public static string Diag = "";
+    // températures en °C des adaptateurs qui en donnent une (0 et valeurs aberrantes écartées)
+    public static int[] Read() {
+        Diag = "";
+        List<int> r = new List<int>();
+        IntPtr e = Marshal.AllocHGlobal(16);
+        try {
+            Marshal.WriteInt64(e, 0, 0); Marshal.WriteInt64(e, 8, 0);
+            int rc0 = D3DKMTEnumAdapters2(e); if (rc0 != 0) { Diag = "enum 0x" + rc0.ToString("X"); return r.ToArray(); }
+            int n = Marshal.ReadInt32(e, 0); Diag = n + " adaptateur(s)"; if (n <= 0 || n > 32) return r.ToArray();
+            IntPtr a = Marshal.AllocHGlobal(n * 20);
+            try {
+                Marshal.WriteIntPtr(e, 8, a);
+                if (D3DKMTEnumAdapters2(e) != 0) return r.ToArray();
+                n = Marshal.ReadInt32(e, 0);
+                for (int i = 0; i < n; i++) {
+                    int h = Marshal.ReadInt32(a, i * 20);
+                    // KMTQAITYPE_ADAPTERPERFDATA : 61 d'après la liste de la documentation Microsoft (énumération sans valeurs
+                    // explicites) ; 62 essayé ensuite par sécurité (structure de capacités : température lue à 0, écartée)
+                    foreach (int ty in new int[] { 61, 62 }) {
+                        IntPtr pd = Marshal.AllocHGlobal(64), q = Marshal.AllocHGlobal(24); bool got = false;
+                        try {
+                            for (int k = 0; k < 64; k += 4) Marshal.WriteInt32(pd, k, 0);
+                            Marshal.WriteInt32(q, 0, h); Marshal.WriteInt32(q, 4, ty); Marshal.WriteIntPtr(q, 8, pd); Marshal.WriteInt32(q, 16, 64);
+                            int qr = D3DKMTQueryAdapterInfo(q); int t = qr == 0 ? Marshal.ReadInt32(pd, 56) : -1;
+                            Diag += " ; " + i + "/" + ty + ":" + (qr == 0 ? "t=" + t : "0x" + qr.ToString("X"));
+                            if (t > 50 && t < 1250) { r.Add((t + 5) / 10); got = true; }
+                        } finally { Marshal.FreeHGlobal(pd); Marshal.FreeHGlobal(q); }
+                        if (got) break;
+                    }
+                    IntPtr c = Marshal.AllocHGlobal(4); try { Marshal.WriteInt32(c, 0, h); D3DKMTCloseAdapter(c); } finally { Marshal.FreeHGlobal(c); }
+                }
+            } finally { Marshal.FreeHGlobal(a); }
+        } catch { } finally { Marshal.FreeHGlobal(e); }
+        return r.ToArray();
+    }
+}
+// Température NVIDIA par NVAPI (nvapi64.dll, installée avec tout pilote NVIDIA) : NvAPI_Initialize, NvAPI_EnumPhysicalGPUs,
+// NvAPI_GPU_GetThermalSettings (identifiants publics de nvapi_interface.h), structure NV_GPU_THERMAL_SETTINGS version 2
+public static class NvTemp {
+    [DllImport("nvapi64.dll", EntryPoint = "nvapi_QueryInterface", CallingConvention = CallingConvention.Cdecl)] static extern IntPtr QI(uint id);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int FInit();
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int FEnum([Out] IntPtr[] h, out int n);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int FTherm(IntPtr h, int sensor, IntPtr s);
+    public static string Diag = "";
+    public static int[] Read() {
+        List<int> r = new List<int>(); Diag = "";
+        try {
+            IntPtr pi = QI(0x0150E828), pe = QI(0xE5AC921F), pt = QI(0xE3640A56);
+            if (pi == IntPtr.Zero || pe == IntPtr.Zero || pt == IntPtr.Zero) { Diag = "fonctions absentes"; return r.ToArray(); }
+            int rc = ((FInit)Marshal.GetDelegateForFunctionPointer(pi, typeof(FInit)))(); if (rc != 0) { Diag = "init " + rc; return r.ToArray(); }
+            IntPtr[] h = new IntPtr[64]; int n;
+            rc = ((FEnum)Marshal.GetDelegateForFunctionPointer(pe, typeof(FEnum)))(h, out n); if (rc != 0) { Diag = "enum " + rc; return r.ToArray(); }
+            FTherm th = (FTherm)Marshal.GetDelegateForFunctionPointer(pt, typeof(FTherm));
+            for (int i = 0; i < n; i++) {
+                IntPtr s = Marshal.AllocHGlobal(68);
+                try {
+                    for (int k = 0; k < 68; k += 4) Marshal.WriteInt32(s, k, 0);
+                    Marshal.WriteInt32(s, 0, 68 | (2 << 16));
+                    rc = th(h[i], 15, s);
+                    Diag += " ; gpu" + i + ":" + rc;
+                    if (rc == 0 && Marshal.ReadInt32(s, 4) > 0) { int t = Marshal.ReadInt32(s, 8 + 12); if (t > 5 && t < 125) r.Add(t); }
+                } finally { Marshal.FreeHGlobal(s); }
+            }
+        } catch (DllNotFoundException) { Diag = "pas de pilote NVIDIA"; } catch (Exception x) { Diag = x.Message; }
+        return r.ToArray();
+    }
+}
+}

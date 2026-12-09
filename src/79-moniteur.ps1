@@ -39,6 +39,8 @@ $MonXaml = @'
         <TextBlock x:Name="Count" FontSize="16" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" Margin="10,0,0,0"/>
         <!-- vitesse d'actualisation (comme le Gestionnaire des tâches), mémorisée -->
         <Button x:Name="RateBtn" Style="{DynamicResource ActionBtn}" Height="30" Padding="12,0" Margin="16,0,0,0" VerticalAlignment="Center"/>
+        <!-- températures (processeur, carte graphique) quand le matériel les fournit -->
+        <TextBlock x:Name="Temps" FontSize="13" VerticalAlignment="Center" Margin="16,0,0,0"/>
       </StackPanel>
     </DockPanel>
     <Border Grid.Row="1" Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="6">
@@ -117,7 +119,7 @@ function Show-ResourceMonitor([string]$Tab = 'Cpu') {
     Set-ChildWindow $w 'Moniteur'
     Initialize-ChildZoom $w
     if ($AppIcon) { $w.Icon = $AppIcon }
-    foreach ($n in 'FindBox', 'Find', 'FindHint', 'EndTask', 'Head', 'Scroll', 'List', 'Hint', 'Count', 'RateBtn') { $MonUI[$n] = $w.FindName($n) }
+    foreach ($n in 'FindBox', 'Find', 'FindHint', 'EndTask', 'Head', 'Scroll', 'List', 'Hint', 'Count', 'RateBtn', 'Temps') { $MonUI[$n] = $w.FindName($n) }
     $MonUI.Win = $w; $MonUI.Groups = @{}; $MonUI.Kids = @{}; $MonUI.Sel = $null; $MonUI.NetPrev = $null; $MonUI.Order = ''; $MonUI.Data = $null
     # filtre appliqué 200 ms après la dernière frappe (avant : liste entière refaite à chaque touche)
     $MonUI.FindTimer = [Windows.Threading.DispatcherTimer]::new(); $MonUI.FindTimer.Interval = [TimeSpan]::FromMilliseconds(200)
@@ -133,7 +135,7 @@ function Show-ResourceMonitor([string]$Tab = 'Cpu') {
     $tm.Add_Tick({ if ($MonUI.Win -and $MonUI.Win.WindowState -ne 'Minimized') { Invoke-TickStep 'moniteur de ressources' { Update-MonData } } })
     $MonUI.Timer = $tm
     $w.Add_Closed({
-            $MonUI.Timer.Stop(); $MonUI.FindTimer.Stop(); $MonUI.Win = $null; $MonUI.Groups = @{}; $MonUI.Kids = @{}; $MonUI.Data = $null; $MonUI.Sel = $null
+            $MonUI.Timer.Stop(); $MonUI.FindTimer.Stop(); if ($MonUI.TempTimer) { $MonUI.TempTimer.Stop() } $MonUI.Win = $null; $MonUI.Groups = @{}; $MonUI.Kids = @{}; $MonUI.Data = $null; $MonUI.Sel = $null
             try { [_OlivM.ProcMon]::Reset(); [_OlivM.DiskMon]::Close() } catch { Write-Ignored 'Moniteur de ressources (arrêt)' $_ }
         })
     try { [_OlivM.ProcMon]::Reset() } catch { Write-Ignored 'Moniteur de ressources' $_ }
@@ -143,6 +145,70 @@ function Show-ResourceMonitor([string]$Tab = 'Cpu') {
     Update-MonData
     $w.Show()
     if ($MonUI.Rate -gt 0) { $tm.Start() }
+    # températures relevées en arrière-plan toutes les 3 s (WMI et nvidia-smi : jusqu'à 1 s chacun)
+    $MonUI.TempTimer = [Windows.Threading.DispatcherTimer]::new(); $MonUI.TempTimer.Interval = [TimeSpan]::FromSeconds(3)
+    $MonUI.TempTimer.Add_Tick({ if ($MonUI.Win -and $MonUI.Win.WindowState -ne 'Minimized' -and -not $BgJobs.ContainsKey('MonTemp')) { Start-BgJob 'MonTemp' $MonTempScript } })
+    $MonUI.TempTimer.Start(); Start-BgJob 'MonTemp' $MonTempScript
+}
+# Températures : processeur = zone thermique la plus chaude de l'ACPI (compteur « Zone thermique », dixièmes de kelvin ;
+# sur beaucoup de PC c'est la sonde de la carte mère ou du processeur, pas chaque cœur) ; carte graphique NVIDIA =
+# nvidia-smi (pilote NVIDIA). AMD et Intel : pas de relevé accessible sans pilote spécifique, rien affiché
+$MonTempScript = @'
+$r = @{ Cpu = $null; Gpu = @() }
+try {
+    $z = @(Get-CimInstance Win32_PerfFormattedData_Counters_ThermalZoneInformation -ErrorAction Stop | ForEach-Object { [double]$_.HighPrecisionTemperature / 10 - 273.15 } | Where-Object { $_ -gt 5 -and $_ -lt 125 })
+    if (-not $z.Count) { $z = @(Get-CimInstance -Namespace root\wmi -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction Stop | ForEach-Object { [double]$_.CurrentTemperature / 10 - 273.15 } | Where-Object { $_ -gt 5 -and $_ -lt 125 }) }
+    if ($z.Count) { $r.Cpu = [int][math]::Round(($z | Measure-Object -Maximum).Maximum) }
+} catch { $null = $_ }
+# nvidia-smi : System32 (pilotes récents), dossier NVSMI (anciens), sinon magasin de pilotes (nv_dispi.inf_*)
+$cand = @("$env:windir\System32\nvidia-smi.exe", "$env:ProgramFiles\NVIDIA Corporation\NVSMI\nvidia-smi.exe")
+# chemin trouvé gardé pour la session (recherche dans le magasin de pilotes faite une seule fois)
+if ($Sync.SmiPath) { $cand = @($Sync.SmiPath) + $cand }
+elseif ($null -eq $Sync.SmiPath -and -not (@($cand | Where-Object { Test-Path -LiteralPath $_ }).Count)) {
+    $Sync.SmiPath = ''
+    try { $x = @(Get-ChildItem -Path "$env:windir\System32\DriverStore\FileRepository" -Directory -Filter 'nv*' -ErrorAction SilentlyContinue | ForEach-Object { Join-Path $_.FullName 'nvidia-smi.exe' } | Where-Object { Test-Path -LiteralPath $_ }); if ($x.Count) { $Sync.SmiPath = $x[0]; $cand += $x[0] } } catch { $null = $_ }
+}
+$r.Smi = ''
+foreach ($p in $cand) {
+    if (Test-Path -LiteralPath $p) {
+        $r.Smi = $p
+        try { $r.Gpu = @(& $p --query-gpu=name,temperature.gpu --format=csv,noheader,nounits 2>$null | ForEach-Object { $a = "$_" -split ','; if ($a.Count -ge 2 -and "$($a[1])".Trim() -match '^\d+$') { @{ N = $a[0].Trim(); T = [int]$a[1].Trim() } } }) } catch { $null = $_ }
+        break
+    }
+}
+# carte graphique sans nvidia-smi (AMD, Intel, NVIDIA sans l'outil) : données de performance du pilote, comme le
+# Gestionnaire des tâches (_OlivM.GpuTemp)
+if (-not @($r.Gpu).Count) { try { $r.Gpu = @([_OlivM.NvTemp]::Read() | ForEach-Object { @{ N = 'carte graphique NVIDIA'; T = [int]$_ } }) } catch { $null = $_ }; $r.NvDiag = "$([_OlivM.NvTemp]::Diag)" }
+if (-not @($r.Gpu).Count) { try { $r.Gpu = @([_OlivM.GpuTemp]::Read() | ForEach-Object { @{ N = 'carte graphique'; T = [int]$_ } }) } catch { $null = $_ }; $r.KmtDiag = "$([_OlivM.GpuTemp]::Diag)" }
+$Sync.MonTemp = $r
+'@
+$BgJobDone['MonTemp'] = {
+    $r = $Sync.MonTemp; if (-not $r) { return }
+    # 1er relevé de la session : résultat au journal (diagnostic quand rien ne s'affiche)
+    if (-not $script:TempLogged) { $script:TempLogged = $true; Write-FileLog ('Températures : processeur {0}, carte graphique {1} (nvidia-smi : {2}).' -f $(if ($null -ne $r.Cpu) { "$($r.Cpu) °C" } else { 'non fournie' }), $(if (@($r.Gpu).Count) { (@($r.Gpu | ForEach-Object { "$($_.N) $($_.T) °C" }) -join ', ') } else { 'non fournie' }), $(if ($r.Smi) { $r.Smi } else { 'introuvable' })) 'APP'; Write-FileLog ('Températures, détail : NVAPI {0} ; pilote graphique {1}.' -f $r.NvDiag, $r.KmtDiag) 'APP' }
+    # Accueil, carte Matériel : température en fin de ligne Processeur et Carte graphique (« ·  53 °C »), retirée puis
+    # remise à chaque relevé (le texte de la ligne peut être réécrit par la collecte entre-temps)
+    try {
+        $fx = { param($Kv, $T)
+            if (-not $Kv) { return }
+            $base = "$($Kv.Text)" -replace '\s+·\s+\d+ °C$', ''
+            $Kv.Text = $(if ($null -ne $T -and $base) { '{0}  ·  {1} °C' -f $base, $T } else { $base })
+            $Kv.ToolTip = $(if ($null -ne $T) { 'Température relevée toutes les 5 s (processeur : sonde de la carte mère ; carte graphique NVIDIA : nvidia-smi).' } else { $null }) }
+        if ($InfoUI.F) {
+            & $fx $InfoUI.F['Processeur'] $r.Cpu
+            & $fx $InfoUI.F['Carte graphique'] $(if (@($r.Gpu).Count) { @($r.Gpu)[0].T } else { $null })
+        }
+    } catch { Write-Ignored 'Températures (Accueil)' $_ }
+    $t = $MonUI.Temps; if (-not $t) { return }
+    $t.Inlines.Clear(); $tip = @()
+    $add = { param($Lab, $V)
+        if ($t.Inlines.Count) { $t.Inlines.Add([Windows.Documents.Run]::new('   ')) }
+        $l = [Windows.Documents.Run]::new("$Lab "); $l.SetResourceReference([Windows.Documents.TextElement]::ForegroundProperty, 'MutedBrush'); $t.Inlines.Add($l)
+        $v = [Windows.Documents.Run]::new("$V °C"); $v.FontWeight = [Windows.FontWeights]::SemiBold
+        $v.SetResourceReference([Windows.Documents.TextElement]::ForegroundProperty, $(if ($V -ge 90) { 'ErrFgBrush' } elseif ($V -ge 75) { 'WarnFgBrush' } else { 'OkFgBrush' })); $t.Inlines.Add($v) }
+    if ($null -ne $r.Cpu) { & $add 'Processeur' $r.Cpu; $tip += 'Processeur : zone thermique la plus chaude signalée par la carte mère (ACPI).' }
+    foreach ($g in @($r.Gpu)) { & $add 'Carte graphique' $g.T; $tip += "Carte graphique : $($g.N) (pilote NVIDIA)." }
+    $t.ToolTip = $(if ($tip.Count) { ($tip + 'Orange dès 75 °C, rouge dès 90 °C.') -join "`n" } else { $null })
 }
 # en-tête : Nom puis, par colonne, total du poste (grand, teinté) et libellé ; clic = tri (nouveau clic : sens inverse)
 function New-MonHead {

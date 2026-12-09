@@ -233,6 +233,89 @@ public static class Ecrans {
             return SetDisplayConfig(np, pp, nm, pm, 0x80 | 0x20 | 0x200 | 0x400);
         } finally { Marshal.FreeHGlobal(pp); Marshal.FreeHGlobal(pm); }
     }
+    // ---------- HDR (couleur avancée) de l'écran relié à la source GDI : « pris en charge|activé » (1/0), vide si illisible
+    static bool FindTarget(string gdi, out uint lo, out int hi, out uint id) {
+        lo = 0; hi = 0; id = 0;
+        uint np, nm; if (GetDisplayConfigBufferSizes(2, out np, out nm) != 0) return false;
+        IntPtr pp = Marshal.AllocHGlobal((int)(np * 72)), pm = Marshal.AllocHGlobal((int)(nm * 64));
+        try {
+            if (QueryDisplayConfig(2, ref np, pp, ref nm, pm, IntPtr.Zero) != 0) return false;
+            for (int i = 0; i < np; i++) {
+                IntPtr p = new IntPtr(pp.ToInt64() + i * 72);
+                if (string.Equals(SourceName((uint)Marshal.ReadInt32(p, 0), Marshal.ReadInt32(p, 4), (uint)Marshal.ReadInt32(p, 8)), gdi, StringComparison.OrdinalIgnoreCase)) {
+                    lo = (uint)Marshal.ReadInt32(p, 20); hi = Marshal.ReadInt32(p, 24); id = (uint)Marshal.ReadInt32(p, 28); return true;
+                }
+            }
+        } finally { Marshal.FreeHGlobal(pp); Marshal.FreeHGlobal(pm); }
+        return false;
+    }
+    // « HDR pris en charge|HDR activé » (1/0) ; Windows 11 24H2 et plus : GET_ADVANCED_COLOR_INFO_2 (type 15, bit 4 =
+    // HDR pris en charge, bit 5 = activé ; la couleur avancée seule peut être la gestion automatique des couleurs d'un
+    // écran SDR) ; versions antérieures : GET_ADVANCED_COLOR_INFO (type 9, bit 0 = pris en charge, bit 1 = activé)
+    public static string HdrInfo(string gdi) {
+        uint lo, id; int hi; if (!FindTarget(gdi, out lo, out hi, out id)) return "";
+        IntPtr q = Marshal.AllocHGlobal(40);
+        try {
+            for (int k = 0; k < 40; k += 4) Marshal.WriteInt32(q, k, 0);
+            Marshal.WriteInt32(q, 0, 15); Marshal.WriteInt32(q, 4, 36); Marshal.WriteInt32(q, 8, (int)lo); Marshal.WriteInt32(q, 12, hi); Marshal.WriteInt32(q, 16, (int)id);
+            if (DisplayConfigGetDeviceInfo(q) == 0) { int v2 = Marshal.ReadInt32(q, 20); HdrNew = true; return ((v2 & 0x10) != 0 ? "1" : "0") + "|" + ((v2 & 0x20) != 0 ? "1" : "0"); }
+            for (int k = 0; k < 40; k += 4) Marshal.WriteInt32(q, k, 0);
+            Marshal.WriteInt32(q, 0, 9); Marshal.WriteInt32(q, 4, 32); Marshal.WriteInt32(q, 8, (int)lo); Marshal.WriteInt32(q, 12, hi); Marshal.WriteInt32(q, 16, (int)id);
+            if (DisplayConfigGetDeviceInfo(q) != 0) return "";
+            int v = Marshal.ReadInt32(q, 20); HdrNew = false;
+            return ((v & 1) != 0 ? "1" : "0") + "|" + ((v & 2) != 0 ? "1" : "0");
+        } finally { Marshal.FreeHGlobal(q); }
+    }
+    static bool HdrNew;
+    public static int SetHdr(string gdi, bool on) {
+        uint lo, id; int hi; if (!FindTarget(gdi, out lo, out hi, out id)) return -200;
+        IntPtr q = Marshal.AllocHGlobal(24);
+        try {
+            // SET_HDR_STATE (24H2 et plus) ou SET_ADVANCED_COLOR_STATE
+            Marshal.WriteInt32(q, 0, HdrNew ? 16 : 10); Marshal.WriteInt32(q, 4, 24); Marshal.WriteInt32(q, 8, (int)lo); Marshal.WriteInt32(q, 12, hi); Marshal.WriteInt32(q, 16, (int)id);
+            Marshal.WriteInt32(q, 20, on ? 1 : 0);
+            return DisplayConfigSetDeviceInfo(q);
+        } finally { Marshal.FreeHGlobal(q); }
+    }
+    // ---------- luminosité d'un écran externe par DDC/CI (dxva2) : « min|actuelle|max », vide si l'écran ne répond pas
+    [DllImport("user32.dll")] static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr clip, MonEnum cb, IntPtr data);
+    delegate bool MonEnum(IntPtr h, IntPtr dc, IntPtr r, IntPtr d);
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct MONITORINFOEX { public int cb; public int l, t, r, b, wl, wt, wr, wb; public int flags; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dev; }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool GetMonitorInfo(IntPtr h, ref MONITORINFOEX mi);
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct PHYS { public IntPtr h; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string d; }
+    [DllImport("dxva2.dll")] static extern bool GetNumberOfPhysicalMonitorsFromHMONITOR(IntPtr h, out uint n);
+    [DllImport("dxva2.dll")] static extern bool GetPhysicalMonitorsFromHMONITOR(IntPtr h, uint n, [Out] PHYS[] a);
+    [DllImport("dxva2.dll")] static extern bool DestroyPhysicalMonitors(uint n, PHYS[] a);
+    [DllImport("dxva2.dll")] static extern bool GetMonitorBrightness(IntPtr h, out uint min, out uint cur, out uint max);
+    [DllImport("dxva2.dll")] static extern bool SetMonitorBrightness(IntPtr h, uint v);
+    [DllImport("dxva2.dll")] static extern bool GetMonitorCapabilities(IntPtr h, out uint caps, out uint temps);
+    static IntPtr HMon(string gdi) {
+        IntPtr found = IntPtr.Zero;
+        EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, delegate(IntPtr h, IntPtr dc, IntPtr r, IntPtr d) {
+            MONITORINFOEX mi = new MONITORINFOEX(); mi.cb = Marshal.SizeOf(mi);
+            if (GetMonitorInfo(h, ref mi) && string.Equals(mi.dev, gdi, StringComparison.OrdinalIgnoreCase)) { found = h; return false; }
+            return true; }, IntPtr.Zero);
+        return found;
+    }
+    public static string Brightness(string gdi) {
+        IntPtr hm = HMon(gdi); if (hm == IntPtr.Zero) return "";
+        uint n; if (!GetNumberOfPhysicalMonitorsFromHMONITOR(hm, out n) || n == 0) return "";
+        PHYS[] a = new PHYS[n];
+        try {
+            if (!GetPhysicalMonitorsFromHMONITOR(hm, n, a)) return "";
+            // l'écran doit annoncer la luminosité dans ses capacités DDC/CI (MC_CAPS_BRIGHTNESS) et la renvoyer avec un maximum > 0
+            uint caps, tc; if (!GetMonitorCapabilities(a[0].h, out caps, out tc) || (caps & 0x2) == 0) return "";
+            uint mn, cu, mx; if (!GetMonitorBrightness(a[0].h, out mn, out cu, out mx) || mx <= mn) return ""; return mn + "|" + cu + "|" + mx;
+        }
+        finally { try { DestroyPhysicalMonitors(n, a); } catch { } }
+    }
+    public static bool SetBrightness(string gdi, int v) {
+        IntPtr hm = HMon(gdi); if (hm == IntPtr.Zero) return false;
+        uint n; if (!GetNumberOfPhysicalMonitorsFromHMONITOR(hm, out n) || n == 0) return false;
+        PHYS[] a = new PHYS[n];
+        try { if (!GetPhysicalMonitorsFromHMONITOR(hm, n, a)) return false; bool ok = true; for (int i = 0; i < n; i++) ok &= SetMonitorBrightness(a[i].h, (uint)v); return ok; }
+        finally { try { DestroyPhysicalMonitors(n, a); } catch { } }
+    }
 }
 // Mode d'alimentation de Windows 11 (Paramètres > Alimentation : efficacité, équilibré, performances), superposé au plan
 // Utilisation normale ; powrprof.dll
