@@ -1,6 +1,6 @@
 // Code natif de Oliv_Maintenance : compilé par build.ps1 dans une seule DLL embarquée dans le script (chargée en mémoire
 // au démarrage, aucune compilation sur le poste, aucun fichier DLL écrit). Syntaxe C# 5 (compilateur du .NET Framework).
-// Analyse d'espace disque : arbre des dossiers (FindFirstFileEx, parallèle sur SSD), suppression
+// Analyse d'espace disque : arbre des dossiers (énumération par handle, liens physiques comptés une fois, parallèle sur SSD), suppression
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
@@ -25,6 +25,17 @@ public static class DirScan {
     static extern bool FindNextFileW(IntPtr h, out FindData d);
     [DllImport("kernel32.dll")]
     static extern bool FindClose(IntPtr h);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern IntPtr CreateFileW(string p, uint access, uint share, IntPtr sa, uint disp, uint flags, IntPtr tpl);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool GetFileInformationByHandleEx(IntPtr h, int cls, IntPtr buf, uint size);
+    [DllImport("kernel32.dll")]
+    static extern bool CloseHandle(IntPtr h);
+    // fichiers déjà comptés (identifiant NTFS) : liens physiques comptés une seule fois. Windows relie la plupart des fichiers de
+    // WinSxS à System32, Program Files... : comptés à chaque nom, l'analyse annonçait plus d'octets lus que d'occupés
+    // (321 Go lus pour 285 Go occupés) et la progression restait bloquée à 99 %
+    static HashSet<long> Seen = new HashSet<long>();
+    public static long HardLinks;
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     struct FileOp { public IntPtr Hwnd; public uint Func; public string From; public string To; public ushort Flags; [MarshalAs(UnmanagedType.Bool)] public bool Aborted; public IntPtr Mappings; public string Title; }
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
@@ -47,6 +58,7 @@ public static class DirScan {
     // Cancel remis à zéro par l'appelant avant le lancement (Start-TreeScan) et non plus ici : une annulation demandée pendant
     // la préparation (lecture du type de disque, 1 à 3 s) était effacée et l'analyse complète tournait quand même
     public static DirNode Scan(string root, int degree) {
+        lock (Seen) Seen.Clear(); HardLinks = 0;
         Scanned = 0; Bytes = 0; Denied = 0; Cloud = 0; Degree = Math.Max(1, degree); TopTotal = 0; TopDone = 0;
         DirNode n = new DirNode(); n.Root = root; n.Name = root; n.IsDir = true;
         Walk(n, 0);
@@ -69,33 +81,47 @@ public static class DirScan {
         if (Cancel) return;
         string basePath = node.Path; if (!basePath.EndsWith("\\")) basePath += "\\";
         Current = basePath;
-        FindData d;
-        IntPtr h = FindFirstFileExW(LongPath(basePath) + "*", 1, out d, 0, IntPtr.Zero, 2);
-        // racine de volume ou partage vide (aucune entrée « . » / « .. ») : ERROR_FILE_NOT_FOUND (2) ou ERROR_NO_MORE_FILES (18),
-        // dossier vide et non « accès refusé »
-        if (h == new IntPtr(-1)) { int e = Marshal.GetLastWin32Error(); if (e == 2 || e == 18) return; node.Denied = true; Interlocked.Increment(ref Denied); return; }
         List<DirNode> files = new List<DirNode>();
         long fb = 0, fc = 0, cl = 0;
+        // énumération par handle (FileIdBothDirectoryInfo) : mêmes informations que FindFirstFileEx plus l'identifiant du
+        // fichier, pour ne compter qu'une fois un fichier à plusieurs noms (liens physiques)
+        IntPtr hd = CreateFileW(LongPath(basePath), 1, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
+        if (hd == new IntPtr(-1)) { node.Denied = true; Interlocked.Increment(ref Denied); return; }
+        IntPtr buf = Marshal.AllocHGlobal(65536);
         try {
-            do {
-                string name = d.Name;
-                if (name == "." || name == "..") continue;
-                if ((d.Attr & 0x10) != 0) {
-                    // point d'analyse : seuls les liens (balise « de substitution de nom », bit 29 de dwReserved0 : jonctions
-                    // IO_REPARSE_TAG_MOUNT_POINT, liens symboliques IO_REPARSE_TAG_SYMLINK) sont sautés (sinon comptés deux fois ou en
-                    // boucle). Avant : tout dossier avec l'attribut, dont les dossiers OneDrive (IO_REPARSE_TAG_CLOUD_*), absents de
-                    // l'analyse. Les dossiers cloud sont seulement énumérés : aucun fichier ouvert, rien de téléchargé
-                    if ((d.Attr & 0x400) != 0 && IsLinkTag(d.R0)) continue;
-                    DirNode c = new DirNode(); c.Name = name; c.Parent = node; c.IsDir = true;
-                    node.Children.Add(c);
-                } else {
-                    long sz = ((long)d.SizeHigh << 32) | d.SizeLow;
-                    if ((d.Attr & 0x400000) != 0 || (d.Attr & 0x1000) != 0) { cl++; sz = 0; }
-                    DirNode f = new DirNode(); f.Name = name; f.Parent = node; f.Size = sz; f.Files = 1;
-                    files.Add(f); fc++; fb += sz;
+            while (!Cancel && GetFileInformationByHandleEx(hd, 10, buf, 65536)) {
+                int off = 0;
+                while (true) {
+                    IntPtr e = new IntPtr(buf.ToInt64() + off);
+                    int next = Marshal.ReadInt32(e, 0);
+                    uint attr = (uint)Marshal.ReadInt32(e, 56);
+                    int nlen = Marshal.ReadInt32(e, 60);
+                    uint tag = (uint)Marshal.ReadInt32(e, 64);
+                    string name = Marshal.PtrToStringUni(new IntPtr(e.ToInt64() + 104), nlen / 2);
+                    if (name != "." && name != "..") {
+                        if ((attr & 0x10) != 0) {
+                            // point d'analyse : seuls les liens (jonctions, liens symboliques) sont sautés ; dossiers OneDrive gardés
+                            if (!((attr & 0x400) != 0 && IsLinkTag(tag))) {
+                                DirNode c = new DirNode(); c.Name = name; c.Parent = node; c.IsDir = true;
+                                node.Children.Add(c);
+                            }
+                        } else {
+                            long sz = Marshal.ReadInt64(e, 40);
+                            if ((attr & 0x400000) != 0 || (attr & 0x1000) != 0) { cl++; sz = 0; }
+                            else {
+                                long id = Marshal.ReadInt64(e, 96);
+                                bool dup; lock (Seen) dup = !Seen.Add(id);
+                                if (dup) { sz = 0; Interlocked.Increment(ref HardLinks); }
+                            }
+                            DirNode f = new DirNode(); f.Name = name; f.Parent = node; f.Size = sz; f.Files = 1;
+                            files.Add(f); fc++; fb += sz;
+                        }
+                    }
+                    if (next == 0) break;
+                    off += next;
                 }
-            } while (!Cancel && FindNextFileW(h, out d));
-        } finally { FindClose(h); }
+            }
+        } finally { Marshal.FreeHGlobal(buf); CloseHandle(hd); }
         Interlocked.Add(ref Scanned, fc); Interlocked.Add(ref Bytes, fb); if (cl > 0) Interlocked.Add(ref Cloud, cl);
         DirNode[] subs = node.Children.ToArray();
         if (depth == 0) TopTotal = subs.Length;
