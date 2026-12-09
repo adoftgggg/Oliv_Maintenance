@@ -1,11 +1,9 @@
 $RepairButtons = 'SmartBtn', 'BatteryBtn', 'OptimizeBtn', 'PersoRestore', 'WuResetBtn', 'NetResetBtn', 'SpoolResetBtn', 'TimeSyncBtn', 'StoreResetBtn', 'GpuResetBtn', 'NetCheckBtn', 'GpForceBtn', 'AadResetBtn'
 function Set-Busy([bool]$Busy) {
     $Ui.StopBtn.IsEnabled = $Busy
-    foreach ($b in $RepairButtons) { $Ui[$b].IsEnabled = -not $Busy }
-    foreach ($c in $CleanUI.Values) { $c.Check.IsEnabled = -not $Busy }
-    foreach ($g in $GroupUI.Values) { $g.Check.IsEnabled = -not $Busy }
+    # pendant une tâche : dépannage, rapports, réparation et nettoyage restent utilisables, mis en file d'attente (avant :
+    # boutons et cases grisés, rien ne pouvait être programmé)
     $Ui.CleanRescan.IsEnabled = -not $Busy
-    foreach ($c in @($RepDism, $RepSfc, $RepChk)) { $c.IsEnabled = -not $Busy }
     Update-RepairButton
     # installation Windows Update possible pendant une tâche : mise en file d'attente (96-file-attente.ps1)
     Update-WuInstallButton

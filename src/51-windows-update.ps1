@@ -26,9 +26,21 @@ function Invoke-WuSearch($Searcher, [string]$Criteria, [string]$CancelKey = 'WuC
         $job = $Searcher.BeginSearch($Criteria, [_OlivM.WuSearchCb]::new(), $null)
     } catch { $job = $null }
     if (-not $job) { return $Searcher.Search($Criteria) }
-    $asked = $false
+    $asked = $false; $t0 = [DateTime]::Now; $chk = [DateTime]::Now; $key = $(if ($CancelKey -eq 'WuCancel') { 'Wu' } else { 'Oem' }); $base = $null
     while (-not $job.IsCompleted) {
         if ($Sync[$CancelKey] -and -not $asked) { try { $job.RequestAbort() } catch {}; $asked = $true }
+        # recherche longue (plus de 30 s) : Windows Update ne répond qu'une fois libre ; cause affichée si l'agent est occupé
+        # (installation ou maintenance de composants en cours : TiWorker / TrustedInstaller, mise à jour lancée par Paramètres
+        # ou par une autre recherche), contrôlée toutes les 10 s. Avant : « lecture locale » plusieurs minutes sans explication
+        if (([DateTime]::Now - $t0).TotalSeconds -ge 30 -and ([DateTime]::Now - $chk).TotalSeconds -ge 10) {
+            $chk = [DateTime]::Now
+            $st = $Sync["${key}Step"]; if ($st -and $null -eq $base) { $base = "$($st.Label)" }
+            $busy = @(Get-Process -Name 'TiWorker', 'TrustedInstaller', 'MoUsoCoreWorker', 'wuauclt' -ErrorAction SilentlyContinue | ForEach-Object { $_.ProcessName } | Select-Object -Unique)
+            $why = $(if ($busy -contains 'TiWorker' -or $busy -contains 'TrustedInstaller') { 'Windows installe ou finalise une mise à jour (TiWorker), la recherche attend qu''il ait fini' }
+                     elseif ($busy -contains 'MoUsoCoreWorker' -or $busy -contains 'wuauclt') { 'Windows Update travaille déjà de son côté (Paramètres ou tâche automatique), la recherche attend son tour' }
+                     else { 'Windows Update répond lentement' })
+            if ($st -and $base) { Set-JobStep $key $st.Step $st.Steps ('{0}  ·  {1}' -f $base, $why) }
+        }
         Start-Sleep -Milliseconds 250
     }
     $r = $Searcher.EndSearch($job)

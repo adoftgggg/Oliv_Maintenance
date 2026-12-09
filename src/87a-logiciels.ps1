@@ -314,6 +314,9 @@ function Start-SoftSearch([switch]$ListOnly) {
     $Sync.WgUser = @{ Sid = $UserSid; Name = $UserName; Other = ($HkuSidOk -and $UserSid -and $UserSid -ne $me); Catalog = $cat }
     Write-UiLog $(if ($ListOnly -and $Sync.WgPrev) { 'Actualisation de la liste des applications installées (winget), liste enregistrée affichée en attendant.' } elseif ($ListOnly) { 'Lecture des applications installées (winget).' } else { 'Recherche des logiciels et de leurs mises à jour (winget).' })
     Start-BgJob 'Soft' $SoftScript
+    # recherche des mises à jour : analyse des logiciels hors winget et Microsoft Store lancée en même temps, sur la liste
+    # déjà connue (logiciels nouveaux repris à la fin de la recherche, BgJobDone Soft)
+    if (-not $ListOnly -and $Sync.WgPrev) { try { Start-SoftExtra } catch { Write-Ignored 'Analyse des logiciels hors winget' $_ } }
     Update-SoftCard; Update-SoftView
 }
 function Stop-SoftSearch {

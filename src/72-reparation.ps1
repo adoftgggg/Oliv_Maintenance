@@ -1,8 +1,8 @@
 $RepairFile = Join-Path (Get-LogPath 'Etat') 'reparation.json'
 function Update-RepairButton {
     $n = @($RepDism, $RepSfc, $RepChk | Where-Object { $_.IsChecked }).Count
-    $Ui.RepairScanBtn.IsEnabled = ($n -gt 0) -and -not $Sync.Running
-    $Ui.RepairFixBtn.IsEnabled  = ($n -gt 0) -and -not $Sync.Running
+    $Ui.RepairScanBtn.IsEnabled = $n -gt 0
+    $Ui.RepairFixBtn.IsEnabled  = $n -gt 0
     $t = $null; $sfx = ''
     if (Test-Path -LiteralPath $RepairFile) {
         try {

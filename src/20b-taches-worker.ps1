@@ -42,17 +42,46 @@ function Invoke-Task_WindowsOld {
     Start-CleanMgr -Id 778 -Include @('Previous Installations')
     if (Test-Path -LiteralPath "$SysDrive\Windows.old") { Write-TaskLog 'Windows.old toujours présent après cleanmgr.' 'WARN' } else { Write-TaskLog 'Windows.old supprimé.' 'OK' }
 }
+# arrêt d'un service, 60 s au plus ; bloqué en cours d'arrêt (wuauserv après une grosse mise à jour) : son processus est
+# arrêté de force s'il n'héberge que lui (jamais un svchost partagé avec d'autres services). Renvoie vrai si arrêté.
 function Stop-ServiceWait([string[]]$Names) {
+    $all = $true
     foreach ($n in $Names) {
         $s = Get-Service -Name $n -ErrorAction SilentlyContinue
         if (-not $s -or $s.Status -eq 'Stopped') { continue }
         try { $s.Stop() } catch {}
-        try { $s.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(60)); Write-TaskLog "Service $n arrêté." }
-        catch { Write-TaskLog "Service $n : arrêt non confirmé après 60 s." 'WARN' }
+        try { $s.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(60)); Write-TaskLog "Service $n arrêté."; continue } catch { $null = $_ }
+        $ok = $false
+        try {
+            $w = Get-CimInstance Win32_Service -Filter "Name='$n'" -ErrorAction Stop
+            $sp = [int]$w.ProcessId
+            if ($sp -gt 0) {
+                $co = @(Get-CimInstance Win32_Service -Filter "ProcessId=$sp" -ErrorAction Stop)
+                if ($co.Count -eq 1) {
+                    Write-TaskLog "Service $n bloqué en cours d'arrêt depuis 60 s : processus $sp (svchost dédié) arrêté de force." 'WARN'
+                    Stop-Process -Id $sp -Force -ErrorAction Stop
+                    $s.Refresh(); try { $s.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(15)); $ok = $true } catch { $null = $_ }
+                } else { Write-TaskLog ("Service $n bloqué : son processus $sp héberge aussi {0}, non arrêté de force." -f ((@($co | Where-Object { $_.Name -ne $n } | ForEach-Object { $_.Name })) -join ', ')) 'WARN' }
+            }
+        } catch { Write-TaskLog "Service $n : arrêt forcé impossible ($($_.Exception.Message))." 'WARN' }
+        if ($ok) { Write-TaskLog "Service $n arrêté." } else { Write-TaskLog "Service $n : arrêt non confirmé." 'WARN'; $all = $false }
     }
+    $all
+}
+# cause d'un échec de démarrage : code Win32 du service et dernier événement 7000 / 7001 / 7023 / 7024 / 7031 du journal Système
+function Get-ServiceFailText([string]$Name) {
+    $t = @()
+    try { $w = Get-CimInstance Win32_Service -Filter "Name='$Name'" -ErrorAction Stop; $t += 'état {0}, code de sortie {1}{2}, démarrage {3}' -f $w.State, $w.ExitCode, $(if ($w.ServiceSpecificExitCode) { " / spécifique $($w.ServiceSpecificExitCode)" } else { '' }), $w.StartMode } catch { $null = $_ }
+    try {
+        $e = Get-WinEvent -LogName System -FilterXPath "*[System[Provider[@Name='Service Control Manager'] and (EventID=7000 or EventID=7001 or EventID=7023 or EventID=7024 or EventID=7031) and TimeCreated[timediff(@SystemTime) <= 600000]]]" -MaxEvents 5 -ErrorAction Stop | Where-Object { "$($_.Message)" -match 'wuauserv|Windows Update' } | Select-Object -First 1
+        if ($e) { $t += ('événement {0} : {1}' -f $e.Id, (("$($e.Message)" -split "`r?`n")[0])) }
+    } catch { $null = $_ }
+    $t -join ' ; '
 }
 function Invoke-Task_WuReset {
-    Stop-ServiceWait 'bits', 'wuauserv', 'cryptsvc'
+    $ko = 0
+    # Orchestrateur de mises à jour (UsoSvc) arrêté aussi : il relançait wuauserv pendant le renommage (DataStore refusé)
+    if (-not (Stop-ServiceWait 'bits', 'usosvc', 'wuauserv', 'cryptsvc')) { $ko++ }
     foreach ($f in @(Get-ChildItem -LiteralPath "$env:ProgramData\Microsoft\Network\Downloader" -Filter 'qmgr*.dat' -File -Force -ErrorAction SilentlyContinue)) {
         try {
             Remove-Item -LiteralPath $f.FullName -Force -ErrorAction Stop
@@ -63,26 +92,42 @@ function Invoke-Task_WuReset {
     foreach ($p in "$env:windir\SoftwareDistribution\DataStore", "$env:windir\SoftwareDistribution\Download", "$env:windir\System32\catroot2") {
         if (-not (Test-Path -LiteralPath $p)) { continue }
         $new = '{0}.bak_{1}' -f (Split-Path $p -Leaf), $stamp
-        try { Rename-Item -LiteralPath $p -NewName $new -ErrorAction Stop; Write-TaskLog "Renommé : $p -> $new" }
-        catch { Write-TaskLog "$p non renommé (service relancé par Windows ?) : $($_.Exception.Message)" 'WARN' }
+        $done = $false
+        for ($k = 0; $k -lt 2 -and -not $done; $k++) {
+            try { Rename-Item -LiteralPath $p -NewName $new -ErrorAction Stop; Write-TaskLog "Renommé : $p -> $new"; $done = $true }
+            catch {
+                # 1er refus : service relancé entre-temps par Windows, nouvel arrêt puis 2e essai
+                if ($k -eq 0) { Write-TaskLog "$p verrouillé : nouvel arrêt des services et 2e essai." 'WARN'; [void](Stop-ServiceWait 'usosvc', 'wuauserv', 'cryptsvc'); Start-Sleep -Seconds 2 }
+                else { Write-TaskLog "$p non renommé : $($_.Exception.Message)" 'ERROR'; $ko++ }
+            }
+        }
     }
-    foreach ($n in 'cryptsvc', 'bits', 'wuauserv') {
+    foreach ($n in 'cryptsvc', 'bits', 'wuauserv', 'usosvc') {
         try {
             Start-Service -Name $n -ErrorAction Stop
             Write-TaskLog "Service $n démarré."
-        } catch { Write-TaskLog "Service $n : $($_.Exception.Message)" 'WARN' }
-    }
-    # sauvegardes des réinitialisations précédentes (.bak_<date>, parfois plusieurs Go, jamais retirées avant) supprimées ;
-    # celle de cette réinitialisation est gardée (retour arrière possible)
-    $freed = [double]0
-    foreach ($d in "$env:windir\SoftwareDistribution", "$env:windir\System32") {
-        foreach ($b in @(Get-ChildItem -LiteralPath $d -Directory -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(DataStore|Download|catroot2)\.bak_\d{8}-\d{6}$' -and -not $_.Name.EndsWith($stamp) })) {
-            $sz = Get-DirSize $b.FullName; Remove-TreeSafe $b.FullName
-            if (-not (Test-Path -LiteralPath $b.FullName)) { $freed += $sz; Write-TaskLog "Ancienne sauvegarde supprimée : $($b.FullName)" }
+        } catch {
+            # usosvc démarre à la demande : refus sans conséquence
+            if ($n -eq 'usosvc') { Write-TaskLog "Service $n : démarré à la demande par Windows." ; continue }
+            $ko++; Write-TaskLog ("Service $n : $($_.Exception.Message)" + $(if ($t = Get-ServiceFailText $n) { " ($t)" } else { '' })) 'ERROR'
         }
     }
-    if ($freed -gt 0) { Write-TaskLog ('Anciennes sauvegardes de Windows Update supprimées : {0} libérés.' -f (Format-Size $freed)) }
-    Write-TaskLog 'Composants Windows Update réinitialisés. L''historique affiché dans Paramètres repart de zéro ; lancer une recherche de mises à jour.' 'OK'
+    # sauvegardes des réinitialisations précédentes supprimées seulement si celle-ci a réussi (avant : supprimées même après
+    # un échec, la seule copie saine pouvait partir) ; celle de cette réinitialisation est gardée (retour arrière possible)
+    if (-not $ko) {
+        $freed = [double]0
+        foreach ($d in "$env:windir\SoftwareDistribution", "$env:windir\System32") {
+            foreach ($b in @(Get-ChildItem -LiteralPath $d -Directory -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(DataStore|Download|catroot2)\.bak_\d{8}-\d{6}$' -and -not $_.Name.EndsWith($stamp) })) {
+                $sz = Get-DirSize $b.FullName; Remove-TreeSafe $b.FullName
+                if (-not (Test-Path -LiteralPath $b.FullName)) { $freed += $sz; Write-TaskLog "Ancienne sauvegarde supprimée : $($b.FullName)" }
+            }
+        }
+        if ($freed -gt 0) { Write-TaskLog ('Anciennes sauvegardes de Windows Update supprimées : {0} libérés.' -f (Format-Size $freed)) }
+        Write-TaskLog 'Composants Windows Update réinitialisés. L''historique affiché dans Paramètres repart de zéro ; lancer une recherche de mises à jour.' 'OK'
+    } else {
+        # avant : « réinitialisés » en OK même quand wuauserv ne s'arrêtait ni ne redémarrait
+        Write-TaskLog ('Réinitialisation incomplète ({0} étape(s) en échec, anciennes sauvegardes gardées). Redémarrer le poste puis relancer la réinitialisation ; si Windows Update ne démarre toujours pas : Réparation > DISM puis SFC.' -f $ko) 'ERROR'
+    }
 }
 # échec d'installation qui justifie un nouveau téléchargement : codes liés aux fichiers de la mise à jour seulement
 # (0x80246007 non téléchargée, 0x8024200D nouveau téléchargement nécessaire, 0x80070002 fichier introuvable). Avant :
@@ -146,17 +191,25 @@ function Invoke-Task_WuInstall {
                 try { $job = $d.BeginDownload($null, $null, $null) } catch {}
                 if ($job) {
                     # taille réelle pour ce poste = TotalBytesToDownload calculé par Windows (fichiers express / différentiels)
-                    $tot = [double]0
+                    $tot = [double]0; $t0 = [DateTime]::Now; $lastLog = [DateTime]::Now; $lastPc = -1
+                    Write-TaskLog '   Téléchargement...'
                     while (-not $job.IsCompleted) {
                         if ($Sync.Cancel) { $job.RequestAbort() }
+                        $pc = -1
                         try {
                             $pg = $job.GetProgress()
                             $tot = [double]$pg.TotalBytesToDownload
                             $done = [double]$pg.TotalBytesDownloaded
+                            $pc = [int]$pg.PercentComplete
                         } catch { $done = 0 }
-                        if ($tot -gt 0) {
-                            $Sync.Status = 'Mise à jour {0}/{1}  {2}  -  téléchargement {3:N1} / {4:N1} Mo' -f $i, $n, $(if ($kb) { $kb } else { 'en cours' }), ($done / 1MB), ($tot / 1MB)
-                            $Sync.TaskPct = 100 * ($i - 1 + 0.5 * $done / $tot) / $n
+                        # état toujours affiché (avant : rien tant que Windows ne donnait pas la taille, impression de blocage) :
+                        # Mo reçus si la taille est connue, sinon pourcentage de Windows Update, temps écoulé dans tous les cas
+                        $el = [DateTime]::Now - $t0
+                        $Sync.Status = 'Mise à jour {0}/{1}  {2}  -  téléchargement {3}  ·  {4:mm\:ss}' -f $i, $n, $(if ($kb) { $kb } else { '' }), $(if ($tot -gt 0) { '{0:N1} / {1:N1} Mo ({2:N0} %)' -f ($done / 1MB), ($tot / 1MB), (100 * $done / $tot) } elseif ($pc -ge 0) { "$pc %" } else { 'en préparation' }), $el
+                        if ($tot -gt 0) { $Sync.TaskPct = 100 * ($i - 1 + 0.5 * $done / $tot) / $n } elseif ($pc -ge 0) { $Sync.TaskPct = 100 * ($i - 1 + 0.5 * $pc / 100) / $n }
+                        $cp = $(if ($tot -gt 0) { [int](100 * $done / $tot) } else { $pc })
+                        if (($cp -ge 0 -and [math]::Floor($cp / 10) -ne [math]::Floor($lastPc / 10)) -or ([DateTime]::Now - $lastLog).TotalMinutes -ge 2) {
+                            Write-TaskLog ('   Téléchargement : {0}{1:mm\:ss} écoulées.' -f $(if ($cp -ge 0) { "$cp %, " } else { '' }), $el); $lastPc = $cp; $lastLog = [DateTime]::Now
                         }
                         Start-Sleep -Milliseconds 500
                     }
@@ -167,6 +220,28 @@ function Invoke-Task_WuInstall {
                     if ($tot -gt 0) { Write-TaskLog ('   Taille réelle téléchargée sur ce poste : {0:N1} Mo' -f ($tot / 1MB)) }
                 } else { $dr = $d.Download() }
                 $dr
+            }
+            # installation suivie (BeginInstall) : pourcentage de la mise à jour donné par Windows Update et temps écoulé, affichés
+            # dans l'état de la tâche et dans la barre (2e moitié de la part de cette mise à jour) ; Windows ne donne rien :
+            # installation classique (Install), temps écoulé seul. Avant : Install() sans aucun avancement pendant de longues minutes
+            $insRun = {
+                param([string]$Tag)
+                $ins = $s.CreateUpdateInstaller(); $ins.Updates = $c
+                $job = $null; try { $job = $ins.BeginInstall($null, $null, $null) } catch { $job = $null }
+                $t0 = [DateTime]::Now; $lastPct = -1; $lastLog = [DateTime]::Now
+                if (-not $job) { $Sync.Status = 'Mise à jour {0}/{1}  {2}  -  installation{3}' -f $i, $n, $(if ($kb) { $kb } else { '' }), $Tag; return $ins.Install() }
+                while (-not $job.IsCompleted) {
+                    $pc = -1; try { $pc = [int]$job.GetProgress().CurrentUpdatePercentComplete } catch { $pc = -1 }
+                    $el = [DateTime]::Now - $t0
+                    $Sync.Status = 'Mise à jour {0}/{1}  {2}  -  installation{3} {4}  ·  {5:mm\:ss}' -f $i, $n, $(if ($kb) { $kb } else { '' }), $Tag, $(if ($pc -ge 0) { "$pc %" } else { '' }), $el
+                    if ($pc -ge 0) { $Sync.TaskPct = 100 * ($i - 0.5 + 0.5 * $pc / 100) / $n }
+                    # ligne au Journal à chaque palier de 10 % et au moins toutes les 2 min : preuve que l'installation avance
+                    if (($pc -ge 0 -and [math]::Floor($pc / 10) -ne [math]::Floor($lastPct / 10)) -or ([DateTime]::Now - $lastLog).TotalMinutes -ge 2) {
+                        Write-TaskLog ('   Installation : {0}{1:mm\:ss} écoulées.' -f $(if ($pc -ge 0) { "$pc %, " } else { '' }), $el); $lastPct = $pc; $lastLog = [DateTime]::Now
+                    }
+                    Start-Sleep -Milliseconds 500
+                }
+                $ins.EndInstall($job)
             }
             # arrêt demandé pendant le téléchargement (ResultCode 5 = abandonné) : interruption, pas un échec
             $dlStop = { param($R) $Sync.Cancel -or $R.ResultCode -eq 5 }
@@ -183,8 +258,7 @@ function Invoke-Task_WuInstall {
             } else { Write-TaskLog '   Fichiers déjà présents sur ce poste (téléchargement précédent) : installation directe.' }
             $Sync.Status = 'Mise à jour {0}/{1}  {2}  -  installation' -f $i, $n, $(if ($kb) { $kb } else { '' })
             $Sync.TaskPct = 100 * ($i - 0.5) / $n
-            $ins = $s.CreateUpdateInstaller(); $ins.Updates = $c
-            $ir = $ins.Install()
+            $ir = & $insRun ''
             $hc = & $codeOf $ir
             # échec dû aux fichiers de la mise à jour seulement (Test-WuRefetchCode) : nouveau téléchargement forcé puis 2e et
             # dernier essai. Windows n'a rien retéléchargé (fichiers qu'il croit présents) : pas de 2e essai identique, renvoi
@@ -197,8 +271,7 @@ function Invoke-Task_WuInstall {
                     Write-TaskLog '   Fichiers non retéléchargés par Windows Update (déjà présents pour lui) : pas de 2e essai.' 'WARN'
                 } elseif ($dr.ResultCode -in 2, 3) {
                     $Sync.Status = 'Mise à jour {0}/{1}  {2}  -  installation (2e essai)' -f $i, $n, $(if ($kb) { $kb } else { '' })
-                    $ins = $s.CreateUpdateInstaller(); $ins.Updates = $c
-                    $ir = $ins.Install(); $hc = & $codeOf $ir
+                    $ir = & $insRun ' (2e essai)'; $hc = & $codeOf $ir
                 } else { Write-TaskLog ('   Nouveau téléchargement en échec (code {0}, 0x{1:X8}).' -f $dr.ResultCode, (& $codeOf $dr)) 'ERROR' }
             }
             if ($ir.ResultCode -in 2, 3) {
@@ -236,7 +309,7 @@ function Invoke-Task_SpoolReset {
     $reg = "$((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Print\Printers' -ErrorAction SilentlyContinue).DefaultSpoolDirectory)"
     $dir = Get-SpoolDir $reg $def
     if ($reg -and $dir -ne $reg.TrimEnd('\')) { Write-TaskLog "Dossier de la file d'impression du registre ignoré ($reg) : $dir utilisé." 'WARN' }
-    Stop-ServiceWait 'Spooler'
+    [void](Stop-ServiceWait 'Spooler')
     $n = 0
     # seuls les travaux d'impression (.SPL, .SHD, .TMP), supprimés par handle sous le dossier vérifié
     foreach ($f in @(Get-ChildItem -LiteralPath $dir -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.spl', '.shd', '.tmp' })) {

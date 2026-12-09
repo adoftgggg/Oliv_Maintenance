@@ -256,7 +256,9 @@ function Update-Footer {
     # installation constructeur (hors worker) : même pied de page qu'une tâche, avancement au même endroit
     $oem = [bool]$Sync.OemInstalling -and -not $Sync.Running
     $run = [bool]$Sync.Running -or $oem
-    $sel = (-not $run) -and [int]$Sync.SelCount -gt 0 -and $Sync.CurPage -notin 'Info', 'Settings'
+    # sélection présente : bouton Appliquer gardé pendant une tâche (réglages appliqués tout de suite, nettoyage et
+    # désinstallation mis en file d'attente ; avant : bouton masqué, rien ne pouvait être ajouté à la file)
+    $sel = [int]$Sync.SelCount -gt 0 -and $Sync.CurPage -notin 'Info', 'Settings'
     $keep = (-not $run) -and [bool]$Sync.FooterKeep
     $set = { param($el, [bool]$on) $v = $(if ($on) { 'Visible' } else { 'Collapsed' }); if ("$($el.Visibility)" -ne $v) { $el.Visibility = $v } }
     # onglets de réglages : pied de page toujours là pour « Appliquer les recommandations », même sans sélection

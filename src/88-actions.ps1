@@ -5,7 +5,7 @@ $Ui.SpaceBtn.Add_Click({
     }
 })
 
-$Ui.PersoRestore.Add_Click({ [void](Start-Worker @('RestorePoint')) })
+$Ui.PersoRestore.Add_Click({ Request-Task 'RestorePoint' })
 # redémarrage de l'Explorateur : arrêt puis attente de sa relance par Windows (AutoRestartShell), vérifiée toutes les
 # 250 ms pendant 6 s au plus par un minuteur (l'interface reste utilisable, fin dès que l'Explorateur est revenu)
 $ExplorerWait = @{ Timer = $null; Start = $null; Old = @() }

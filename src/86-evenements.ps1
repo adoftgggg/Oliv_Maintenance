@@ -38,8 +38,7 @@ $Ui.RepairScanBtn.Add_Click({
     if ($RepChk.IsChecked)  { $ids += 'ChkState';  $tools += 'CHKDSK' }
     if (-not $ids) { return }
     if (-not (Confirm-Repair "l'analyse" $tools)) { return }
-    $Sync.RepairRun = @{ Mode = 'Analyse'; Tools = ($tools -join ', ') }
-    [void](Start-Worker $ids)
+    [void](Request-Run @{ Kind = 'Worker'; Ids = $ids; Params = @{}; Repair = @{ Mode = 'Analyse'; Tools = ($tools -join ', ') }; Label = 'Analyse : ' + ($tools -join ', ') })
 })
 $Ui.RepairFixBtn.Add_Click({
     $ids = @(); $tools = @()
@@ -48,8 +47,7 @@ $Ui.RepairFixBtn.Add_Click({
     if ($RepChk.IsChecked)  { $ids += 'ChkBoot';     $tools += 'CHKDSK' }
     if (-not $ids) { return }
     if (-not (Confirm-Repair 'la réparation' $tools)) { return }
-    $Sync.RepairRun = @{ Mode = 'Réparation'; Tools = ($tools -join ', ') }
-    [void](Start-Worker $ids)
+    [void](Request-Run @{ Kind = 'Worker'; Ids = $ids; Params = @{}; Repair = @{ Mode = 'Réparation'; Tools = ($tools -join ', ') }; Label = 'Réparation : ' + ($tools -join ', ') })
 })
 
 $Ui.RunBtn.Add_Click({
@@ -125,7 +123,7 @@ function Confirm-RecentReport([string]$Btn, [string]$What) {
     if ("$r" -eq 'No') { Start-Process explorer.exe -ArgumentList ('"{0}"' -f $path) }
     "$r" -eq 'Yes'
 }
-$Ui.SmartBtn.Add_Click({ if (Confirm-RecentReport 'SmartOpenBtn' 'rapport SMART') { [void](Start-Worker @('Smart')) } })
+$Ui.SmartBtn.Add_Click({ if (Confirm-RecentReport 'SmartOpenBtn' 'rapport SMART') { Request-Task 'Smart' } })
 # poste fixe : pas de rapport de batterie ni de batterie dans le titre de la carte. Capot présent = portable, décidé tout
 # de suite ; sinon décision à l'arrivée de la détection d'arrière-plan (type de châssis), sans requête WMI au premier plan
 function Update-BatteryCard {
@@ -136,49 +134,49 @@ function Update-BatteryCard {
     if (-not (Test-IsLaptop)) { $Ui.BatteryBtn.Parent.Parent.Parent.Visibility = 'Collapsed'; $Window.FindName('DiskCardTitle').Text = 'Disques' }
 }
 Update-BatteryCard
-$Ui.BatteryBtn.Add_Click({ if (Confirm-RecentReport 'BatteryOpenBtn' 'rapport de batterie') { [void](Start-Worker @('Battery')) } })
+$Ui.BatteryBtn.Add_Click({ if (Confirm-RecentReport 'BatteryOpenBtn' 'rapport de batterie') { Request-Task 'Battery' } })
 $Ui.SmartOpenBtn.Add_Click({ if ($Ui.SmartOpenBtn.Tag) { Start-Process explorer.exe -ArgumentList ('"{0}"' -f $Ui.SmartOpenBtn.Tag) } })
 $Ui.BatteryOpenBtn.Add_Click({ if ($Ui.BatteryOpenBtn.Tag) { Start-Process explorer.exe -ArgumentList ('"{0}"' -f $Ui.BatteryOpenBtn.Tag) } })
-$Ui.OptimizeBtn.Add_Click({ [void](Start-Worker @('Optimize')) })
+$Ui.OptimizeBtn.Add_Click({ Request-Task 'Optimize' })
 $Ui.WuResetBtn.Add_Click({
     if (Confirm-Action "Réinitialiser les composants Windows Update ?`n`n- Arrêt des services BITS, Windows Update et Services de chiffrement`n- Suppression des files BITS (qmgr*.dat)`n- Renommage de SoftwareDistribution\DataStore, SoftwareDistribution\Download et catroot2 en .bak_<date>`n`nL'historique Windows Update est remis à zéro, les mises à jour installées ne sont pas affectées.") {
-        [void](Start-Worker @('WuReset'))
+        Request-Task 'WuReset'
     }
 })
-$Ui.NetCheckBtn.Add_Click({ [void](Start-Worker @('NetCheck')) })
+$Ui.NetCheckBtn.Add_Click({ Request-Task 'NetCheck' })
 $Ui.GpForceBtn.Add_Click({
     if (Confirm-Action "Réappliquer toutes les stratégies de groupe (gpupdate /force) ?`n`nPeut prendre plusieurs minutes sur un poste du domaine. Si une stratégie demande une déconnexion ou un redémarrage, l'application répond non : à faire ensuite manuellement.") {
-        [void](Start-Worker @('GpForce'))
+        Request-Task 'GpForce'
     }
 })
 $Ui.AadResetBtn.Add_Click({
     if (Confirm-Action "Réinitialiser la connexion Microsoft 365 de $UserName ?`n`nOutlook, Teams et les applications Office sont fermés (enregistrer le travail avant). Les caches de comptes et de jetons sont supprimés : il faudra se reconnecter au compte professionnel à la prochaine ouverture d'Outlook ou de Teams. Les courriels, fichiers et paramètres ne sont pas touchés.") {
-        [void](Start-Worker @('AadReset'))
+        Request-Task 'AadReset'
     }
 })
 $Ui.StoreResetBtn.Add_Click({
     if (Confirm-Action "Vider le cache du Microsoft Store de $UserName ?`n`nLe Store est fermé s'il est ouvert. Les applications installées et le compte Microsoft ne sont pas affectés.") {
-        [void](Start-Worker @('StoreReset'))
+        Request-Task 'StoreReset'
     }
 })
 $Ui.GpuResetBtn.Add_Click({
     if (Confirm-Action "Redémarrer le pilote graphique ?`n`nL'écran s'éteint quelques secondes. Les jeux, applications 3D et visioconférences en cours peuvent se fermer : enregistrer le travail au préalable.") {
-        [void](Start-Worker @('GpuReset'))
+        Request-Task 'GpuReset'
     }
 })
 $Ui.NetResetBtn.Add_Click({
     if (Confirm-Action "Réinitialiser le réseau ?`n`n- Vidage du cache DNS (ipconfig /flushdns)`n- Réinitialisation du catalogue Winsock (netsh winsock reset)`n`nUn redémarrage du poste sera nécessaire. Certains VPN, antivirus ou proxys peuvent devoir être réparés ensuite.") {
-        [void](Start-Worker @('NetReset'))
+        Request-Task 'NetReset'
     }
 })
 $Ui.SpoolResetBtn.Add_Click({
     if (Confirm-Action "Purger le spouleur d'impression ?`n`nTous les travaux en attente sur le poste sont supprimés, puis le service est redémarré.") {
-        [void](Start-Worker @('SpoolReset'))
+        Request-Task 'SpoolReset'
     }
 })
 $Ui.TimeSyncBtn.Add_Click({
         if (Confirm-Action "Synchroniser l'heure du poste ?`n`n- Poste du domaine : sur le contrôleur de domaine`n- Autre poste : sur sa source de temps, ou time.windows.com s'il n'en a aucune`n`nL'horloge est corrigée immédiatement.") {
-            [void](Start-Worker @('TimeSync'))
+            Request-Task 'TimeSync'
         }
     })
 $Ui.CleanRescan.Add_Click({ Start-CleanScan })

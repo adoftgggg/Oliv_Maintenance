@@ -317,7 +317,12 @@ function Show-CardPicker {
     $sv = [Windows.Controls.ScrollViewer]::new(); $sv.VerticalScrollBarVisibility = 'Auto'; $sv.MaxHeight = 540; $sv.Content = $wrap
     # « Ordre par défaut » seulement si l'ordre d'au moins un onglet a été changé
     $chg = @($CardPages.Keys | Where-Object { @((Get-RegValue $CardRegKey "CartesOrdre_$_") | Where-Object { $_ }).Count }).Count
-    $btns = @($(if ($chg) { @{ T = 'Ordre par défaut'; V = 'order' } }) + @(@{ T = 'Tout réafficher'; V = 'all' }, @{ T = 'Fermer'; V = 'ok'; C = $true }) | Where-Object { $_ })
+    # tableau construit élément par élément (avant : table de hachage + tableau = erreur « ajouter une table de hachage qu'à une
+    # autre table de hachage » dès qu'un ordre avait été changé)
+    $btns = [Collections.Generic.List[object]]::new()
+    if ($chg) { $btns.Add(@{ T = 'Ordre par défaut'; V = 'order' }) }
+    $btns.Add(@{ T = 'Tout réafficher'; V = 'all' }); $btns.Add(@{ T = 'Fermer'; V = 'ok'; C = $true })
+    $btns = @($btns)
     $v = Show-Dialog "Onglets et cartes`n`nCase d'un onglet : onglet affiché dans la barre ou masqué. Case d'une carte : carte affichée ou masquée dans son onglet. Glisser une carte par sa ligne pour la déplacer : la liste se réorganise en direct, l'onglet suit au lâcher. Tout est appliqué tout de suite." 'Info' $btns $null $null 1040 $sv
     if ($sv.Parent) { $sv.Parent.Content = $null }
     if ($v -eq 'all') { Show-AllCard; Show-CardPicker }

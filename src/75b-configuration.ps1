@@ -225,8 +225,8 @@ function Show-CfgDialog([string]$Mode, $Man, [string]$Title, [string]$Intro) {
                 $ex.Content = $og; [void]$bs.Children.Add($ex)
                 Update-CfgOtherHead
                 # vraie recherche dans les catalogues winget et Microsoft Store (sauvegarde, déploiement)
-                # analyse déjà faite avec l'inventaire : lue ici ; encore en cours (PC tout juste lancé) : avancement affiché
-                if ($Mode -ne 'Restore') { $u.Comp = 0; Update-CfgOtherRow; if ($BgJobs.ContainsKey('SoftExtra')) { Start-CfgProgress } else { Start-SoftExtra } }
+                # analyse faite avec la recherche des mises à jour des logiciels : lue ici ; encore en cours : avancement affiché
+                if ($Mode -ne 'Restore') { $u.Comp = 0; Update-CfgOtherRow; if ($BgJobs.ContainsKey('SoftExtra')) { Start-CfgProgress } }
             }
             [void]$u.Body.Children.Add($box)
         }
@@ -485,7 +485,7 @@ function Update-CfgManualRow($M) {
         'file'  { 'Installeur joint à la sauvegarde ({0}) : {1}' -f $(if ($M.How) { $M.How } else { 'choisi' }), $M.File }
         'saved' { 'Installeur dans la sauvegarde : ' + [IO.Path]::GetFileName($M.Fichier) + ' (installé en un clic)' }
         'url'   { 'Lien public de l''éditeur, téléchargé et installé à la restauration : ' + $M.Url }
-        default { $(if (-not $M.Searched) { 'analyse en cours...' } else { 'Ni installeur sur ce PC ni lien public : listé dans le fichier affiché après la restauration' + $(if ($M.Site) { ' (site de l''éditeur : ' + $M.Site + ')' } else { '' }) }) }
+        default { $(if (-not $M.Searched) { $(if ($BgJobs.ContainsKey('SoftExtra')) { 'analyse en cours...' } else { 'pas encore analysé : fait avec la prochaine recherche des mises à jour des logiciels' }) } else { 'Ni installeur sur ce PC ni lien public : listé dans le fichier affiché après la restauration' + $(if ($M.Site) { ' (site de l''éditeur : ' + $M.Site + ')' } else { '' }) }) }
     }
     $M.Cb.IsEnabled = [bool]$M.Src; $M.Cb.IsChecked = [bool]$M.Src
     Update-CfgOtherHead; Update-CfgSum

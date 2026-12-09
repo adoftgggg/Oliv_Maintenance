@@ -58,6 +58,8 @@ function Request-Run([hashtable]$Item) {
     Update-QueueInfo
     $true
 }
+# tâche simple du worker (dépannage, rapports...) : lancée tout de suite, ou mise en file d'attente pendant une autre tâche
+function Request-Task([string]$Id) { [void](Request-Run @{ Kind = 'Worker'; Ids = @($Id); Params = @{}; Label = "$($TaskLabels[$Id])" }) }
 function Start-RunItem([hashtable]$Item) {
     $RunCur.Sig = Get-RunSignature $Item
     if ($Item.Kind -eq 'Oem') {
@@ -65,6 +67,8 @@ function Start-RunItem([hashtable]$Item) {
         Start-OemInstall @($Item.Ids); return [bool]$Sync.OemInstalling
     }
     $Sync.Params = $(if ($Item.Params) { $Item.Params } else { @{} })
+    # suivi de la dernière analyse / réparation (DISM, SFC, CHKDSK) porté par l'élément de la file
+    $Sync.RepairRun = $(if ($Item.Repair) { $Item.Repair } else { $null })
     if ($Item.ContainsKey('WuSel')) { $Sync.WuSel = @($Item.WuSel) }
     Start-Worker @($Item.Ids) -Queued
 }
@@ -139,8 +143,84 @@ function Update-QueueInfo {
     if (-not $RunQueue.Count) { Remove-BgActivity 'Queue'; return }
     $txt = "File d'attente : " + (@($RunQueue | ForEach-Object { $_.Label }) -join '  >  ')
     if (-not (Test-RunBusy) -and (Test-QueueBlocked $Sync.RebootAt ([DateTime]::Now))) { $txt += '  ·  en attente : redémarrage programmé à {0:HH:mm}, l''annuler pour continuer' -f $Sync.RebootAt }
-    Set-BgActivity 'Queue' $txt 0 'Actions lancées automatiquement, dans cet ordre, à la fin de ce qui est en cours (jamais pendant un redémarrage programmé).' { if (Confirm-Action "Vider la file d'attente ?`n`nLes actions en attente ne seront pas lancées.") { Clear-RunQueue 'à la demande' } }
-    $Activities['Queue'].Btn.Content = 'Vider la file'
+    Set-BgActivity 'Queue' $txt 0 'Clic : voir la file, retirer ou réordonner les actions. Lancées automatiquement, dans cet ordre, à la fin de ce qui est en cours (jamais pendant un redémarrage programmé).' { Show-QueueWindow }
+    $a = $Activities['Queue']; $a.Btn.Content = 'Gérer la file'
+    if (-not $a.Click) { $a.Click = $true; $a.Row.Cursor = [Windows.Input.Cursors]::Hand; $a.Row.Add_MouseLeftButtonUp({ param($s, $e) if ($e.OriginalSource -isnot [Windows.Controls.Button]) { Show-QueueWindow } }) }
+    if ($QueueUI.Win) { Update-QueueWindow }
+}
+# Fenêtre de la file d'attente : action en cours (non modifiable), puis actions en attente dans leur ordre de lancement,
+# chacune montée / descendue / retirée à la volée ; Vider la file. Mise à jour en direct (élément lancé, ajouté).
+$QueueUI = @{ Win = $null; Sig = '' }
+function Show-QueueWindow {
+    if ($QueueUI.Win) { $QueueUI.Win.Activate(); return }
+    $sp = [Windows.Controls.StackPanel]::new(); $QueueUI.Body = $sp
+    $QueueUI.Sig = ''; Update-QueueWindow
+    $t = [Windows.Threading.DispatcherTimer]::new(); $t.Interval = [TimeSpan]::FromSeconds(1); $t.Add_Tick({ Update-QueueWindow }); $QueueUI.Timer = $t; $t.Start()
+    [void](Show-Dialog "File d'attente`n`nActions lancées l'une après l'autre, dans cet ordre, à la fin de ce qui est en cours." 'Info' @(@{ T = 'Vider la file'; V = 'clear'; S = 'WarnBtn'; K = 'QClear' }, @{ T = 'Fermer'; V = 'x'; C = $true }) $null $null 680 $sp { param($w, $b) $QueueUI.Win = $w; foreach ($c in $b.Children) { if ($c.Name -eq 'QClear') { $c.IsCancel = $false; $c.Tag = @{ V = 'clear'; R = @{ V = $null }; W = ([pscustomobject]@{} | Add-Member -MemberType ScriptMethod -Name Close -Value { } -PassThru) }; $c.Add_Click({ param($s, $e) if ($RunQueue.Count -and (Confirm-Action "Vider la file d'attente ?`n`nLes actions en attente ne seront pas lancées.")) { Clear-RunQueue 'à la demande' } }) } } })
+    $t.Stop(); $QueueUI.Win = $null; $QueueUI.Timer = $null
+    if ($sp.Parent) { $sp.Parent.Content = $null }
+}
+function Update-QueueWindow {
+    $b = $QueueUI.Body; if (-not $b) { return }
+    $cur = $(if ($Sync.Running) { (@($Sync.Selected) | ForEach-Object { $Sync.Labels[$_] }) -join ', ' } elseif ($Sync.OemInstalling) { 'Mises à jour constructeur' } else { '' })
+    $sig = $cur + '|' + (@($RunQueue | ForEach-Object { Get-RunSignature $_ }) -join '|')
+    if ($sig -eq $QueueUI.Sig) { return }
+    $QueueUI.Sig = $sig; $b.Children.Clear()
+    $h = New-Text $(if ($cur) { "En cours : $cur" } else { 'Rien en cours' }); $h.FontWeight = [Windows.FontWeights]::SemiBold; $h.Margin = New-Thickness 0 0 0 10; $h.TextWrapping = 'Wrap'; [void]$b.Children.Add($h)
+    if (-not $RunQueue.Count) { $e = New-Text 'File d''attente vide.' 'Muted'; [void]$b.Children.Add($e); return }
+    for ($i = 0; $i -lt $RunQueue.Count; $i++) {
+        $it = $RunQueue[$i]
+        # ligne glissable (poignée à gauche, toute la ligne déplaçable) ; dépôt sur une autre ligne = prend sa place
+        $bd = [Windows.Controls.Border]::new(); $bd.Padding = New-Thickness 8 6 6 6; $bd.Margin = New-Thickness 0 2 0 2; $bd.CornerRadius = [Windows.CornerRadius]::new(6); $bd.BorderThickness = New-Thickness 1 1 1 1
+        $bd.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'PanelBrush'); $bd.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'LineBrush')
+        $bd.AllowDrop = $true; $bd.Tag = $i; $bd.Cursor = [Windows.Input.Cursors]::SizeAll; $bd.ToolTip = 'Faire glisser pour changer l''ordre'
+        $row = [Windows.Controls.DockPanel]::new(); $bd.Child = $row
+        $bp = [Windows.Controls.StackPanel]::new(); $bp.Orientation = 'Horizontal'; $bp.VerticalAlignment = 'Center'; [Windows.Controls.DockPanel]::SetDock($bp, 'Right')
+        foreach ($x in @(@(0xE70E, 'Monter', -1, ($i -gt 0)), @(0xE70D, 'Descendre', 1, ($i -lt $RunQueue.Count - 1)), @(0xE711, 'Retirer de la file', 0, $true))) {
+            $bt = [Windows.Controls.Button]::new(); $bt.Content = [string][char]$x[0]; $bt.Style = $Window.FindResource($(if ($x[2] -eq 0) { 'CloseBtn' } else { 'IconBtn' })); $bt.Width = 36; $bt.Height = 32; $bt.Margin = New-Thickness 4 0 0 0; $bt.ToolTip = $x[1]; $bt.IsEnabled = $x[3]; $bt.Cursor = [Windows.Input.Cursors]::Arrow
+            $bt.Tag = @{ I = $i; D = $x[2] }
+            $bt.Add_Click({ param($s, $e) Edit-RunQueue $s.Tag.I $s.Tag.D })
+            [void]$bp.Children.Add($bt)
+        }
+        $gr = New-Text ([string][char]0xE76F); $gr.FontFamily = [Windows.Media.FontFamily]::new('Segoe MDL2 Assets'); $gr.VerticalAlignment = 'Center'; $gr.Margin = New-Thickness 0 0 10 0; $gr.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush'); [Windows.Controls.DockPanel]::SetDock($gr, 'Left')
+        $tx = New-Text ('{0}.  {1}' -f ($i + 1), $it.Label); $tx.VerticalAlignment = 'Center'; $tx.TextWrapping = 'Wrap'
+        [void]$row.Children.Add($bp); [void]$row.Children.Add($gr); [void]$row.Children.Add($tx)
+        $bd.Add_PreviewMouseLeftButtonDown({ param($s, $e) $QueueUI.DragFrom = [int]$s.Tag; $QueueUI.DragPt = $e.GetPosition($s) })
+        $bd.Add_PreviewMouseMove({ param($s, $e)
+            if ($e.LeftButton -ne 'Pressed' -or $null -eq $QueueUI.DragFrom -or $e.OriginalSource -is [Windows.Controls.Button]) { return }
+            $p = $e.GetPosition($s); if ([math]::Abs($p.Y - $QueueUI.DragPt.Y) -lt 4 -and [math]::Abs($p.X - $QueueUI.DragPt.X) -lt 4) { return }
+            $s.Opacity = 0.5
+            try { [void][Windows.DragDrop]::DoDragDrop($s, [string]$QueueUI.DragFrom, [Windows.DragDropEffects]::Move) } finally { $s.Opacity = 1; $QueueUI.DragFrom = $null }
+        })
+        $bd.Add_DragOver({ param($s, $e) $e.Effects = [Windows.DragDropEffects]::Move; $s.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'AccentBrush'); $e.Handled = $true })
+        $bd.Add_DragLeave({ param($s, $e) $s.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'LineBrush') })
+        $bd.Add_Drop({ param($s, $e)
+            $s.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'LineBrush')
+            $from = -1; if (-not [int]::TryParse("$($e.Data.GetData([string]))", [ref]$from)) { return }
+            Move-RunQueueItem $from ([int]$s.Tag)
+        })
+        [void]$b.Children.Add($bd)
+    }
+}
+function Move-RunQueueItem([int]$From, [int]$To) {
+    if ($From -eq $To -or $From -lt 0 -or $To -lt 0 -or $From -ge $RunQueue.Count -or $To -ge $RunQueue.Count) { return }
+    $it = $RunQueue[$From]; $RunQueue.RemoveAt($From); $RunQueue.Insert($To, $it)
+    Write-UiLog ("File d'attente : {0} déplacé en position {1}." -f $it.Label, ($To + 1)) 'APP'
+    Update-QueueInfo; Update-QueueWindow
+}
+# file modifiée à la volée : $Dir -1 monte, 1 descend, 0 retire
+function Edit-RunQueue([int]$Index, [int]$Dir) {
+    if ($Index -lt 0 -or $Index -ge $RunQueue.Count) { return }
+    $it = $RunQueue[$Index]
+    if ($Dir -eq 0) {
+        $RunQueue.RemoveAt($Index)
+        Write-UiLog ("File d'attente : {0} retiré." -f $it.Label) 'APP'; Show-Toast ('Retiré de la file : {0}' -f $it.Label)
+    } else {
+        $j = $Index + $Dir; if ($j -lt 0 -or $j -ge $RunQueue.Count) { return }
+        $RunQueue.RemoveAt($Index); $RunQueue.Insert($j, $it)
+        Write-UiLog ("File d'attente : {0} déplacé en position {1}." -f $it.Label, ($j + 1)) 'APP'
+    }
+    Update-QueueInfo; Update-QueueWindow
 }
 # « Tout installer » : mises à jour Windows puis constructeur, l'une après l'autre (jamais en même temps : les pilotes
 # constructeur passent aussi par Windows Update)

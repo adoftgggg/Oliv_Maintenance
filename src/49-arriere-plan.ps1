@@ -59,9 +59,9 @@ $BgJobDone = @{
     OemTool = { $Sync.OemInstalling = $false; $Sync.OemToolFinished = $true }
     # lecture de Mes applications demandée pendant une lecture déjà en cours (fin d'une désinstallation d'application
     # préinstallée) : relancée à sa fin, sinon le résultat lu avant la suppression faisait réapparaître la ligne
-    # inventaire terminé : analyse des logiciels hors winget et Microsoft Store (catalogues, installeur d'origine, lien
-    # public), une fois par logiciel, enregistrée avec l'inventaire (75b-configuration.ps1)
-    Soft    = { $Sync.WgRunning = $false; if ($SoftUI.RelistAfter) { $SoftUI.RelistAfter = $false; try { Start-SoftSearch -ListOnly } catch { Write-Ignored 'Actualisation de Mes applications' $_ } } else { try { Start-SoftExtra } catch { Write-Ignored 'Analyse des logiciels hors winget' $_ } } }
+    # recherche des mises à jour terminée : analyse des logiciels hors winget et Microsoft Store apparus depuis (catalogues,
+    # installeur d'origine, lien public), une fois par logiciel, enregistrée (75b-configuration.ps1)
+    Soft    = { $Sync.WgRunning = $false; if ($SoftUI.RelistAfter) { $SoftUI.RelistAfter = $false; try { Start-SoftSearch -ListOnly } catch { Write-Ignored 'Actualisation de Mes applications' $_ } } elseif (-not $Sync.WgListOnly) { try { Start-SoftExtra } catch { Write-Ignored 'Analyse des logiciels hors winget' $_ } } }
     Appx    = { $Sync.AppxRunning = $false }
     Info    = { $Sync.InfoBaseDone = $true }
 }

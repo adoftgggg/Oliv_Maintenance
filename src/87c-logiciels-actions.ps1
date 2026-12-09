@@ -87,7 +87,6 @@ function Invoke-SoftRemove($Items, [string]$Mode) {
     $sel = @($Items | Where-Object { $_ -and (Get-SoftLocalId $_) })
     if (-not $sel.Count) { return }
     # tâche, installation constructeur ou file d'attente : refus avant la confirmation (Start-Worker refuserait ensuite)
-    if (-not (Test-DirectRunAllowed)) { return }
     $re = $Mode -eq 'reinstall'; $one = $sel.Count -eq 1
     $head = $(if ($re) { $(if ($one) { 'Réinstaller {0} ?' -f (Get-SoftShortName $sel[0].Name) } else { "Réinstaller ces $($sel.Count) logiciels ?" }) } else { $(if ($one) { 'Désinstaller {0} ?' -f (Get-SoftShortName $sel[0].Name) } else { "Désinstaller ces $($sel.Count) logiciels ?" }) })
     $lines = @($sel | ForEach-Object { '{0}  ·  {1}  ·  {2}' -f $_.Name, $_.From, $_.SrcLabel })
@@ -95,8 +94,8 @@ function Invoke-SoftRemove($Items, [string]$Mode) {
     $open = Get-SoftOpenName $sel
     $foot += ' Les programmes qui bloquent le dossier du logiciel sont fermés juste avant (travail non enregistré perdu)' + $(if ($open.Count) { ', dont ' + (@($open.Values | Select-Object -Unique) -join ', ') + '.' } else { '.' })
     if (-not (Confirm-List $head $lines $foot $(if ($re) { 'Réinstaller' } else { 'Désinstaller' }) 'WarnBtn')) { return }
-    $Sync.Params = @{ Soft = @($sel | ForEach-Object { @{ Mode = $Mode; Name = "$($_.Name)"; Id = "$($_.Id)"; LocalId = (Get-SoftLocalId $_); Src = "$($_.Src)"; Pfn = "$($_.Pfn)"; From = "$($_.From)"; To = ''; Match = [bool]$_.Match; Unknown = $false; User = (Test-SoftUserScope $_); Lock = (Get-SoftLockInfo $_) } }) }
-    [void](Start-Worker @('SoftUpgrade'))
+    $prm = @{ Soft = @($sel | ForEach-Object { @{ Mode = $Mode; Name = "$($_.Name)"; Id = "$($_.Id)"; LocalId = (Get-SoftLocalId $_); Src = "$($_.Src)"; Pfn = "$($_.Pfn)"; From = "$($_.From)"; To = ''; Match = [bool]$_.Match; Unknown = $false; User = (Test-SoftUserScope $_); Lock = (Get-SoftLockInfo $_) } }) }
+    [void](Request-Run @{ Kind = 'Worker'; Ids = @('SoftUpgrade'); Params = $prm; Label = $(if ($re) { 'Réinstallation' } else { 'Désinstallation' }) + $(if ($one) { ' de ' + (Get-SoftShortName $sel[0].Name) } else { " de $($sel.Count) logiciels" }) })
     Update-SoftStatus
 }
 # entrées orphelines : sauvegardées (.reg, dossier d'état) puis supprimées du registre ; lignes retirées de l'inventaire
