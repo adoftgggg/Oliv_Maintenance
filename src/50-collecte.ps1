@@ -174,6 +174,23 @@ try {
 $cims = @{}; foreach ($d in @($slow.Disks)) { $cims[$d.Id] = $d.Cim; $d.Remove('Cim') }
 Publish-InfoSlow $slow
 $upd = $false
+# SATA : attributs SMART ATA (root\wmi, MSStorageDriver_FailurePredictData) reliés au n° de disque par Win32_DiskDrive ;
+# température = attribut C2 (194, octet bas), sinon BE (190) ; usure = 100 - valeur normalisée de l'indicateur de vie du
+# fabricant : B1 (177, Samsung), E7 (231, SSD Life Left), E9 (233, Intel / SanDisk), CA (202, Crucial), A9 (169)
+$ata = @{}
+try {
+    $dd = @(Get-CimInstance Win32_DiskDrive -ErrorAction Stop)
+    foreach ($x in @(Get-CimInstance -Namespace 'root\wmi' -ClassName MSStorageDriver_FailurePredictData -ErrorAction Stop)) {
+        $n = $null; foreach ($y in $dd) { if ($y.PNPDeviceID -and $x.InstanceName -like ($y.PNPDeviceID + '*')) { $n = "$($y.Index)"; break } }
+        if (-not $n) { continue }
+        $v = [byte[]]$x.VendorSpecific; $h = @{}
+        for ($i = 2; $i + 12 -le 362 -and $i + 12 -le $v.Length; $i += 12) {
+            $id = [int]$v[$i]; if ($id -eq 0) { continue }
+            $h[$id] = @{ Value = [int]$v[$i + 3]; Raw = [int]$v[$i + 5] }
+        }
+        $ata[$n] = $h
+    }
+} catch { $ata = @{} }
 foreach ($d in @($slow.Disks)) {
     try {
         $wear = $null; $temp = $null
@@ -182,6 +199,11 @@ foreach ($d in @($slow.Disks)) {
         }
         if (($null -eq $wear -or $null -eq $temp) -and $cims[$d.Id]) {
             try { $rc = Get-StorageReliabilityCounter -PhysicalDisk $cims[$d.Id] -ErrorAction Stop; if ($null -eq $wear -and $rc.Wear -gt 0) { $wear = [int]$rc.Wear }; if ($null -eq $temp -and $rc.Temperature -gt 0) { $temp = [int]$rc.Temperature } } catch { $rc = $null }
+        }
+        $at = $ata[$d.Id]
+        if ($at) {
+            if ($null -eq $temp) { foreach ($k in 194, 190) { if ($at.ContainsKey($k) -and $at[$k].Raw -gt 0 -and $at[$k].Raw -lt 120) { $temp = $at[$k].Raw; break } } }
+            if ($null -eq $wear) { foreach ($k in 177, 231, 233, 202, 169) { if ($at.ContainsKey($k) -and $at[$k].Value -ge 1 -and $at[$k].Value -le 100) { $wear = 100 - $at[$k].Value; break } } }
         }
         if ($null -ne $wear -or $null -ne $temp) { $d.Wear = $wear; $d.Temp = $temp; $upd = $true }
     } catch { $upd = $upd }
