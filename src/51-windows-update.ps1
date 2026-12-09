@@ -716,6 +716,9 @@ function Show-WuPending {
     $hb = New-Button $(if ($BgJobs.ContainsKey('WuHide')) { 'Mises à jour masquées...' } else { 'Mises à jour masquées' }); $hb.Height = 28; $hb.Padding = New-Thickness 10 0 10 0; $hb.Margin = New-Thickness 46 6 10 0; $hb.HorizontalAlignment = 'Left'
     $hb.ToolTip = 'Mises à jour masquées sur ce poste (ici ou par l''outil de Microsoft), à réafficher'
     $hb.Add_Click({ param($s, $e) $InfoUI.WuHiddenBtn = $s; Start-WuHide $null $null $false }); [void]$InfoUI.WuPanel.Children.Add($hb)
+    # bouton affiché seulement s'il existe des mises à jour masquées (comptées en arrière-plan une fois, puis tenues à jour)
+    $InfoUI.WuHiddenBtn = $hb; $hb.Visibility = $(if ($Sync.WuHiddenN -gt 0) { 'Visible' } else { 'Collapsed' })
+    if ($null -eq $Sync.WuHiddenN -and -not $BgJobs.ContainsKey('WuHide')) { Start-WuHide $null $null $false $true }
     $InfoUI.WuBtn.Visibility = $(if ($n -gt 0) { 'Visible' } else { 'Collapsed' })
     Update-WuInstallButton
     Update-WuAge
@@ -795,15 +798,18 @@ try {
     }
 } catch { $q.Msg = $_.Exception.Message }
 '@
-function Start-WuHide([string]$Id, [string]$Title, [bool]$Hide) {
+function Start-WuHide([string]$Id, [string]$Title, [bool]$Hide, [bool]$Quiet) {
     if ($BgJobs.ContainsKey('WuHide')) { return }
     if ($Id -and $Hide -and -not (Confirm-Action "Masquer cette mise à jour ?`n`n$Title`n`nWindows Update ne la proposera plus (ni ici, ni dans Paramètres) ; réaffichage possible avec le bouton « Mises à jour masquées ».")) { return }
-    $Sync.WuHideReq = [hashtable]::Synchronized(@{ Id = $Id; T = $Title; Hide = $Hide; Ok = $false; Msg = ''; List = @() })
+    $Sync.WuHideReq = [hashtable]::Synchronized(@{ Id = $Id; T = $Title; Hide = $Hide; Quiet = $Quiet; Ok = $false; Msg = ''; List = @() })
     Start-BgJob 'WuHide' $WuHideScript
 }
 $BgJobDone['WuHide'] = {
     $q = $Sync.WuHideReq; if (-not $q) { return }
     if (-not $q.Id) {
+        $Sync.WuHiddenN = $(if ($q.Ok) { @($q.List | Where-Object { $_ }).Count } else { 0 })
+        if ($InfoUI.WuHiddenBtn) { $InfoUI.WuHiddenBtn.Visibility = $(if ($Sync.WuHiddenN -gt 0) { 'Visible' } else { 'Collapsed' }) }
+        if ($q.Quiet) { return }
         if (-not $q.Ok) { Show-Info "Lecture des mises à jour masquées impossible : $($q.Msg)" 'Error'; return }
         $l = @($q.List | Where-Object { $_ })
         if (-not $l.Count) { Show-Info 'Aucune mise à jour masquée sur ce poste.'; return }
@@ -814,6 +820,7 @@ $BgJobDone['WuHide'] = {
     }
     $w = $(if ($q.Hide) { 'masquée' } else { 'réaffichée' })
     if ($q.Ok) {
+        $Sync.WuHiddenN = [math]::Max([int]0, [int]$Sync.WuHiddenN + $(if ($q.Hide) { 1 } else { -1 })); if ($InfoUI.WuHiddenBtn) { $InfoUI.WuHiddenBtn.Visibility = $(if ($Sync.WuHiddenN -gt 0) { 'Visible' } else { 'Collapsed' }) }
         Write-UiLog "Windows Update : « $($q.T) » $w." 'OK'; Add-SessionEvent 'Mises à jour' 'Windows Update' "$($q.T) $w" 'ok'
         if ($q.Hide -and $Sync.WuPending) { $Sync.WuPending.Items = @($Sync.WuPending.Items | Where-Object { $_ -and $_.Id -ne $q.Id }); $Sync.WuShown = $null; Show-WuPending }
     } else { Write-UiLog "Windows Update : « $($q.T) » non $w ($($q.Msg))." 'ERROR'; Show-Info "Opération impossible : $($q.Msg)" 'Error' }

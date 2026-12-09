@@ -160,6 +160,68 @@ try {
     if (-not $z.Count) { $z = @(Get-CimInstance -Namespace root\wmi -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction Stop | ForEach-Object { [double]$_.CurrentTemperature / 10 - 273.15 } | Where-Object { $_ -gt 5 -and $_ -lt 125 }) }
     if ($z.Count) { $r.Cpu = [int][math]::Round(($z | Measure-Object -Maximum).Maximum) }
 } catch { $null = $_ }
+# processeur AMD Ryzen sans zone ACPI (cartes mères de bureau) : pilote signé PawnIO + module AMDFamily17.bin
+# (release officielle namazso/PawnIO.Modules 0.2.12, empreinte SHA-256 vérifiée, téléchargée une fois dans ProgramData)
+if ($null -eq $r.Cpu) {
+    try {
+        if ($null -eq $Sync.CpuName) { $Sync.CpuName = "$((Get-CimInstance Win32_Processor -Property Name, Manufacturer | Select-Object -First 1).Name)" }
+        if ($Sync.CpuName -match 'AMD Ryzen|Threadripper|EPYC') {
+            $pk = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PawnIO'
+            if (-not (Test-Path $pk)) { $r.PawnMissing = $true; $r.CpuDiag = 'PawnIO non installé' }
+            else {
+                $dir = Join-Path $env:ProgramData 'Oliv_Maintenance\PawnIO'; $bin = Join-Path $dir 'AMDFamily17.bin'
+                $sha = 'DAE74615761B78BDF064DFB3E136252DDCC6FC727D88F14738D0E5800D427A91'
+                if (-not $Sync.PawnMod) {
+                    if (-not ((Test-Path -LiteralPath $bin) -and (Get-FileHash -LiteralPath $bin -Algorithm SHA256).Hash -eq $sha)) {
+                        $null = New-Item -ItemType Directory -Path $dir -Force
+                        $zip = Join-Path $dir 'modules.zip'
+                        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+                        Invoke-WebRequest -Uri 'https://github.com/namazso/PawnIO.Modules/releases/download/0.2.12/release_0_2_12.zip' -OutFile $zip -UseBasicParsing -TimeoutSec 60 -ErrorAction Stop
+                        Add-Type -AssemblyName System.IO.Compression.FileSystem
+                        $za = [IO.Compression.ZipFile]::OpenRead($zip)
+                        try { $e = $za.Entries | Where-Object { $_.Name -eq 'AMDFamily17.bin' } | Select-Object -First 1; [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $bin, $true) } finally { $za.Dispose() }
+                        Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
+                        if ((Get-FileHash -LiteralPath $bin -Algorithm SHA256).Hash -ne $sha) { Remove-Item -LiteralPath $bin -Force; throw 'empreinte du module AMDFamily17.bin incorrecte' }
+                    }
+                    $Sync.PawnMod = [IO.File]::ReadAllBytes($bin)
+                }
+                $t = [_OlivM.CpuTemp]::ReadAmd($Sync.PawnMod)
+                # décalage Tctl des anciens modèles (table du pilote Linux k10temp, reprise par LibreHardwareMonitor)
+                if (-not [double]::IsNaN($t)) {
+                    if ($Sync.CpuName -match '1600X|1700X|1800X') { $t -= 20 } elseif ($Sync.CpuName -match 'Threadripper (19|29)') { $t -= 27 } elseif ($Sync.CpuName -match '2700X') { $t -= 10 }
+                    $r.Cpu = [int][math]::Round($t); $r.CpuSrc = 'PawnIO'
+                    # CCD : Raphael / Granite Ridge (modèles 61h, 44h) à 0x59B08, autres Zen 2-4 à 0x59954 (table LibreHardwareMonitor)
+                    if ($null -eq $Sync.CpuModel) { $wp = Get-CimInstance Win32_Processor -Property Description, NumberOfCores | Select-Object -First 1; $Sync.CpuCores = [int]$wp.NumberOfCores; $Sync.CpuModel = $(if ("$($wp.Description)" -match 'Model (\d+)') { [int]$Matches[1] } else { 0 }) }
+                    $cb = $(if ($Sync.CpuModel -in 0x61, 0x44) { [uint32]0x59B08 } else { [uint32]0x59954 })
+                    $cc = [_OlivM.CpuTemp]::ReadCcds($Sync.PawnMod, $cb); $i = 0
+                    $r.Ccd = @(foreach ($v in $cc) { $i++; if (-not [double]::IsNaN($v)) { @{ I = $i; T = [int][math]::Round($v) } } })
+                    # nom lisible : cœurs couverts par chaque puce (cœurs répartis également entre les puces présentes)
+                    $nc = @($r.Ccd).Count; $per = $(if ($nc -and $Sync.CpuCores) { [int]($Sync.CpuCores / $nc) } else { 0 }); $j = 0
+                    foreach ($x in $r.Ccd) { $x.N = $(if ($per) { 'Cœurs {0} à {1}' -f ($j * $per + 1), (($j + 1) * $per) } else { "Groupe de cœurs $($x.I)" }); $j++ }
+                    # par cœur : table PM du SMU (Zen 3), module RyzenSMU.bin de la même release (empreinte vérifiée)
+                    if ($null -eq $Sync.SmuMod) {
+                        $sb = Join-Path $dir 'RyzenSMU.bin'; $ssha = '301D9CA397108E09F31BFBD5AC4C9BB4F352A5DE68532C32DB3BA7DDCDE93450'
+                        if (-not ((Test-Path -LiteralPath $sb) -and (Get-FileHash -LiteralPath $sb -Algorithm SHA256).Hash -eq $ssha)) {
+                            $zip = Join-Path $dir 'modules.zip'
+                            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+                            Invoke-WebRequest -Uri 'https://github.com/namazso/PawnIO.Modules/releases/download/0.2.12/release_0_2_12.zip' -OutFile $zip -UseBasicParsing -TimeoutSec 60 -ErrorAction Stop
+                            Add-Type -AssemblyName System.IO.Compression.FileSystem
+                            $za = [IO.Compression.ZipFile]::OpenRead($zip)
+                            try { $e = $za.Entries | Where-Object { $_.Name -eq 'RyzenSMU.bin' } | Select-Object -First 1; [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $sb, $true) } finally { $za.Dispose() }
+                            Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
+                        }
+                        $Sync.SmuMod = $(if ((Get-FileHash -LiteralPath $sb -Algorithm SHA256).Hash -eq $ssha) { [IO.File]::ReadAllBytes($sb) } else { [byte[]]@() })
+                    }
+                    if ($Sync.SmuMod.Length) {
+                        $co = [_OlivM.CpuTemp]::ReadCores($Sync.SmuMod); $r.SmuDiag = "$([_OlivM.CpuTemp]::SmuDiag)"
+                        if ($co) { $k = 0; $r.Cores = @(foreach ($v in $co) { $k++; if (-not [double]::IsNaN($v)) { @{ N = "Cœur $k"; T = [int][math]::Round($v) } } }) }
+                    }
+                }
+                $r.CpuDiag = "$([_OlivM.CpuTemp]::Diag)"
+            }
+        }
+    } catch { $r.CpuDiag = "$($_.Exception.Message)" }
+}
 # nvidia-smi : System32 (pilotes récents), dossier NVSMI (anciens), sinon magasin de pilotes (nv_dispi.inf_*)
 $cand = @("$env:windir\System32\nvidia-smi.exe", "$env:ProgramFiles\NVIDIA Corporation\NVSMI\nvidia-smi.exe")
 # chemin trouvé gardé pour la session (recherche dans le magasin de pilotes faite une seule fois)
@@ -178,26 +240,58 @@ foreach ($p in $cand) {
 }
 # carte graphique sans nvidia-smi (AMD, Intel, NVIDIA sans l'outil) : données de performance du pilote, comme le
 # Gestionnaire des tâches (_OlivM.GpuTemp)
-if (-not @($r.Gpu).Count) { try { $r.Gpu = @([_OlivM.NvTemp]::Read() | ForEach-Object { @{ N = 'carte graphique NVIDIA'; T = [int]$_ } }) } catch { $null = $_ }; $r.NvDiag = "$([_OlivM.NvTemp]::Diag)" }
-if (-not @($r.Gpu).Count) { try { $r.Gpu = @([_OlivM.GpuTemp]::Read() | ForEach-Object { @{ N = 'carte graphique'; T = [int]$_ } }) } catch { $null = $_ }; $r.KmtDiag = "$([_OlivM.GpuTemp]::Diag)" }
+# noms réels des cartes (Win32_VideoController, lus une fois) : NVIDIA pour NVAPI, sinon carte dédiée puis toute carte
+if ($null -eq $Sync.GpuNames) { try { $Sync.GpuNames = @(Get-CimInstance Win32_VideoController -Property Name -ErrorAction Stop | ForEach-Object { "$($_.Name)".Trim() } | Where-Object { $_ -and $_ -notmatch 'Basic|Microsoft|Remote|Virtual|Parsec|Meta' }) } catch { $Sync.GpuNames = @() } }
+$nvN = @($Sync.GpuNames | Where-Object { $_ -match 'NVIDIA' }); $anyN = @($Sync.GpuNames)
+if (-not @($r.Gpu).Count) { try { $k = 0; $r.Gpu = @([_OlivM.NvTemp]::Read() | ForEach-Object { @{ N = $(if ($nvN.Count -gt $k) { $nvN[$k] } else { 'NVIDIA' }); T = [int]$_ }; $k++ }) } catch { $null = $_ }; $r.NvDiag = "$([_OlivM.NvTemp]::Diag)" }
+if (-not @($r.Gpu).Count) { try { $k = 0; $r.Gpu = @([_OlivM.GpuTemp]::Read() | ForEach-Object { @{ N = $(if ($anyN.Count -gt $k) { $anyN[$k] } else { 'Carte graphique' }); T = [int]$_ }; $k++ }) } catch { $null = $_ }; $r.KmtDiag = "$([_OlivM.GpuTemp]::Diag)" }
+# disques : liste par CIM (Win32_DiskDrive + MSFT_PhysicalDisk, sans charger le module Storage, lent au 1er appel),
+# lue une fois par session ; NVMe = journal de santé (IOCTL), autres = compteur de fiabilité associé ; tous les relevés
+$r.Disk = @()
+try {
+    if (-not $Sync.TempDisks) {
+        $pds = @{}; try { foreach ($x in @(Get-CimInstance -Namespace root\Microsoft\Windows\Storage -ClassName MSFT_PhysicalDisk -ErrorAction Stop)) { $pds["$($x.DeviceId)"] = $x } } catch { $null = $_ }
+        $Sync.TempDisks = @(Get-CimInstance Win32_DiskDrive -Property Index, Model, PNPDeviceID -ErrorAction Stop | Sort-Object Index | ForEach-Object {
+            $pd = $pds["$($_.Index)"]
+            $nvme = $false; try { $nvme = [bool]([_OlivM.Nvme]::HealthLog([int]$_.Index)) } catch { $nvme = $false }
+            $ty = $(if ($nvme) { 'NVMe' } elseif ($pd -and [int]$pd.MediaType -eq 3) { 'HDD' } elseif ($pd -and [int]$pd.MediaType -eq 4) { 'SSD' } else { 'disque' })
+            @{ Id = [int]$_.Index; Name = $(if ($pd -and $pd.FriendlyName) { "$($pd.FriendlyName)" } else { "$($_.Model)" }); Ty = $ty; Nvme = $nvme; Pd = $pd; Pnp = "$($_.PNPDeviceID)" } })
+    }
+    # SATA : attributs SMART (root\wmi, même source que la carte Stockage) : C2 (194) puis BE (190), octet bas brut
+    $smart = @{}
+    if (@($Sync.TempDisks | Where-Object { -not $_.Nvme }).Count) {
+        try { foreach ($x in @(Get-CimInstance -Namespace 'root\wmi' -ClassName MSStorageDriver_FailurePredictData -ErrorAction Stop)) {
+            $v = [byte[]]$x.VendorSpecific; $tt = $null
+            foreach ($want in 194, 190) { for ($i = 2; $i + 12 -le 362 -and $i + 12 -le $v.Length; $i += 12) { if ([int]$v[$i] -eq $want -and $v[$i + 5] -gt 0 -and $v[$i + 5] -lt 120) { $tt = [int]$v[$i + 5]; break } }; if ($null -ne $tt) { break } }
+            if ($null -ne $tt) { $smart["$($x.InstanceName)"] = $tt } } } catch { $null = $_ }
+    }
+    foreach ($d in @($Sync.TempDisks)) {
+        $t = $null
+        if (-not $d.Nvme -and $d.Pnp) { foreach ($k in $smart.Keys) { if ($k -like ($d.Pnp + '*')) { $t = $smart[$k]; break } } }
+        if ($d.Nvme) { try { $nv = [_OlivM.Nvme]::HealthLog($d.Id); if ($nv) { $x = [int]([BitConverter]::ToUInt16($nv, 1)) - 273; if ($x -gt 0 -and $x -lt 150) { $t = $x } } } catch { $null = $_ } }
+        if ($null -eq $t -and $d.Pd -and -not $smart.Count) { try { $rc = Get-CimAssociatedInstance -InputObject $d.Pd -ResultClassName MSFT_StorageReliabilityCounter -ErrorAction Stop | Select-Object -First 1; if ($rc.Temperature -gt 0 -and $rc.Temperature -lt 150) { $t = [int]$rc.Temperature } } catch { $null = $_ } }
+        # nom court : sans capacité (250GB, 1TB...) ni type (SSD, HDD, NVMe), déjà dans la carte Stockage
+        $nm = ($d.Name -replace '(?i)\b\d+([.,]\d+)?\s?(GB|TB|Go|To|G|T)\b', '' -replace '(?i)\b(SSD|HDD|NVMe)\b', '' -replace '\s{2,}', ' ').Trim()
+        if (-not $nm) { $nm = $d.Name }
+        $r.Disk += @{ N = $nm; T = $t; Id = $d.Id }
+    }
+    # même modèle en double (2 x 860 EVO) : lettres de lecteur de chaque disque (carte Stockage), sinon n° de disque
+    foreach ($grp in @($r.Disk | Group-Object { $_.N } | Where-Object { $_.Count -gt 1 })) {
+        foreach ($x in $grp.Group) {
+            $lt = "$((@($Sync.InfoSlow.Disks) | Where-Object { $_ -and "$($_.Id)" -eq "$($x.Id)" } | Select-Object -First 1).Letters)"
+            $x.N = '{0} ({1})' -f $x.N, $(if ($lt) { $lt } else { "disque $($x.Id)" })
+        }
+    }
+} catch { $null = $_ }
 $Sync.MonTemp = $r
 '@
 $BgJobDone['MonTemp'] = {
     $r = $Sync.MonTemp; if (-not $r) { return }
     # 1er relevé de la session : résultat au journal (diagnostic quand rien ne s'affiche)
-    if (-not $script:TempLogged) { $script:TempLogged = $true; Write-FileLog ('Températures : processeur {0}, carte graphique {1} (nvidia-smi : {2}).' -f $(if ($null -ne $r.Cpu) { "$($r.Cpu) °C" } else { 'non fournie' }), $(if (@($r.Gpu).Count) { (@($r.Gpu | ForEach-Object { "$($_.N) $($_.T) °C" }) -join ', ') } else { 'non fournie' }), $(if ($r.Smi) { $r.Smi } else { 'introuvable' })) 'APP'; Write-FileLog ('Températures, détail : NVAPI {0} ; pilote graphique {1}.' -f $r.NvDiag, $r.KmtDiag) 'APP' }
-    # Accueil, carte Matériel : température en fin de ligne Processeur et Carte graphique (« ·  53 °C »), retirée puis
-    # remise à chaque relevé (le texte de la ligne peut être réécrit par la collecte entre-temps)
+    if (-not $script:TempLogged) { $script:TempLogged = $true; Write-FileLog ('Températures : processeur {0}, carte graphique {1} (nvidia-smi : {2}).' -f $(if ($null -ne $r.Cpu) { "$($r.Cpu) °C" } else { 'non fournie' }), $(if (@($r.Gpu).Count) { (@($r.Gpu | ForEach-Object { "$($_.N) $($_.T) °C" }) -join ', ') } else { 'non fournie' }), $(if ($r.Smi) { $r.Smi } else { 'introuvable' })) 'APP'; Write-FileLog ('Températures, détail : processeur {2}, par cœur {3} ; NVAPI {0} ; pilote graphique {1}.' -f $r.NvDiag, $r.KmtDiag, $(if ($r.CpuSrc) { "$($r.CpuSrc) ($($r.CpuDiag))" } elseif ($r.CpuDiag) { $r.CpuDiag } else { 'ACPI' }), $(if ($r.SmuDiag) { $r.SmuDiag } else { 'non lu' })) 'APP'}
+    # Accueil : carte Températures (actuel, min, max de la session)
     try {
-        $fx = { param($Kv, $T)
-            if (-not $Kv) { return }
-            $base = "$($Kv.Text)" -replace '\s+·\s+\d+ °C$', ''
-            $Kv.Text = $(if ($null -ne $T -and $base) { '{0}  ·  {1} °C' -f $base, $T } else { $base })
-            $Kv.ToolTip = $(if ($null -ne $T) { 'Température relevée toutes les 5 s (processeur : sonde de la carte mère ; carte graphique NVIDIA : nvidia-smi).' } else { $null }) }
-        if ($InfoUI.F) {
-            & $fx $InfoUI.F['Processeur'] $r.Cpu
-            & $fx $InfoUI.F['Carte graphique'] $(if (@($r.Gpu).Count) { @($r.Gpu)[0].T } else { $null })
-        }
+        Update-TempCard $r
     } catch { Write-Ignored 'Températures (Accueil)' $_ }
     $t = $MonUI.Temps; if (-not $t) { return }
     $t.Inlines.Clear(); $tip = @()
@@ -206,7 +300,7 @@ $BgJobDone['MonTemp'] = {
         $l = [Windows.Documents.Run]::new("$Lab "); $l.SetResourceReference([Windows.Documents.TextElement]::ForegroundProperty, 'MutedBrush'); $t.Inlines.Add($l)
         $v = [Windows.Documents.Run]::new("$V °C"); $v.FontWeight = [Windows.FontWeights]::SemiBold
         $v.SetResourceReference([Windows.Documents.TextElement]::ForegroundProperty, $(if ($V -ge 90) { 'ErrFgBrush' } elseif ($V -ge 75) { 'WarnFgBrush' } else { 'OkFgBrush' })); $t.Inlines.Add($v) }
-    if ($null -ne $r.Cpu) { & $add 'Processeur' $r.Cpu; $tip += 'Processeur : zone thermique la plus chaude signalée par la carte mère (ACPI).' }
+    if ($null -ne $r.Cpu) { & $add 'Processeur' $r.Cpu; $tip += $(if ($r.CpuSrc -eq 'PawnIO') { 'Processeur : capteur interne Tctl, lu par le pilote PawnIO.' } else { 'Processeur : zone thermique la plus chaude signalée par la carte mère (ACPI).' }) }
     foreach ($g in @($r.Gpu)) { & $add 'Carte graphique' $g.T; $tip += "Carte graphique : $($g.N) (pilote NVIDIA)." }
     $t.ToolTip = $(if ($tip.Count) { ($tip + 'Orange dès 75 °C, rouge dès 90 °C.') -join "`n" } else { $null })
 }
@@ -551,4 +645,132 @@ function Stop-MonTarget($R, [bool]$Tree) {
         Add-SessionEvent 'Moniteur' $name $(if ($Tree) { 'arborescence terminée' } else { 'terminé' }) 'ok'
     }
     Update-MonData
+}
+
+# PawnIO absent sur un Ryzen sans zone ACPI : lien sur la ligne Processeur de l'Accueil.
+# Installateur officiel 2.2.0 (namazso/PawnIO.Setup, empreinte du manifeste winget vérifiée), mode silencieux.
+function Start-PawnIoInstall {
+    if ($Sync.PawnBusy) { return }
+    $Sync.PawnBusy = $true; $InfoUI.TempSig = ''; if ($Sync.MonTemp) { Update-TempCard $Sync.MonTemp }
+    Start-BgJob 'PawnSetup' @'
+$Sync.PawnSetup = ''
+try {
+    $f = Join-Path $env:TEMP 'PawnIO_setup.exe'
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    Invoke-WebRequest -Uri 'https://github.com/namazso/PawnIO.Setup/releases/download/2.2.0/PawnIO_setup.exe' -OutFile $f -UseBasicParsing -TimeoutSec 120 -ErrorAction Stop
+    if ((Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash -ne '1F519A22E47187F70A1379A48CA604981C4FCF694F4E65B734AAA74A9FBA3032') { throw 'empreinte de l''installateur incorrecte' }
+    $p = Start-Process -FilePath $f -ArgumentList '-install', '-silent' -Wait -PassThru
+    Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
+    if ($p.ExitCode -notin 0, 3010) { throw "code de sortie $($p.ExitCode)" }
+    $Sync.PawnSetup = 'OK'
+} catch { $Sync.PawnSetup = "$($_.Exception.Message)" }
+'@
+}
+$BgJobDone['PawnSetup'] = {
+    $Sync.PawnBusy = $false; $InfoUI.TempSig = ''
+    if ($Sync.PawnSetup -eq 'OK') { Write-FileLog 'PawnIO installé (température du processeur).' 'APP'; Show-Toast 'PawnIO installé : température du processeur affichée.'; Start-BgJob 'MonTemp' $MonTempScript }
+    else { Write-FileLog "Installation de PawnIO en échec : $($Sync.PawnSetup)" 'WARN'; Show-Toast "Installation de PawnIO en échec : $($Sync.PawnSetup)" $false }
+}
+
+# Carte Températures de l'Accueil : une section par composant, une ligne par capteur (nom, jauge 20-100 °C, actuel,
+# min, max). Lignes reconstruites seulement quand la liste des capteurs change, sinon valeurs mises à jour en place.
+function Get-TempBrush([int]$V) { $(if ($V -ge 90) { 'ErrFgBrush' } elseif ($V -ge 75) { 'WarnFgBrush' } else { 'OkFgBrush' }) }
+function Update-TempCard($R) {
+    $p = $InfoUI.TempPanel; if (-not $p) { return }
+    $sec = [Collections.Generic.List[object]]::new()
+    # nom réel du processeur (ligne Processeur de la carte Matériel, sans le détail cœurs / threads)
+    $cn = ("$($InfoUI.F['Processeur'].Text)" -split '\s+·\s+')[0].Trim(); if (-not $cn) { $cn = 'Processeur' }
+    $cpu = @(); if ($null -ne $R.Cpu) { $cpu += @{ N = $cn; T = $R.Cpu } }
+    foreach ($x in @($R.Ccd)) { if ($x) { $cpu += @{ N = "$($x.N)"; T = $x.T; Sub = $true } } }
+    foreach ($x in @($R.Cores)) { if ($x) { $cpu += @{ N = "$($x.N)"; T = $x.T; Sub = $true } } }
+    if ($cpu.Count -or $R.PawnMissing) { $sec.Add(@{ H = 'Processeur'; Sub = "$($InfoUI.F['Processeur'].Text)"; L = $cpu; Pawn = [bool]$R.PawnMissing }) }
+    $gn = ("$($InfoUI.F['Carte graphique'].Text)" -split '\s{2,}|\s+·\s+')[0].Trim()
+    $g = @(@($R.Gpu) | Where-Object { $_ }); if ($g.Count) { $sec.Add(@{ H = 'Carte graphique'; L = @($g | ForEach-Object { @{ N = $_.N; T = $_.T } }) }) }
+    $d = @(@($R.Disk) | Where-Object { $_ }); if ($d.Count) { $sec.Add(@{ H = 'Stockage'; L = $d }) }
+    # limite par composant (jauge = part de cette limite ; orange à limite - 15 °C, rouge à la limite) : processeur
+    # 90 °C (Tjmax des Ryzen 5000 de bureau, AMD), carte graphique 90 °C, disques 70 °C (limite courante des SSD et HDD)
+    foreach ($s0 in $sec) { $lim = $(if ($s0.H -eq 'Stockage') { 70 } else { 90 }); foreach ($x in $s0.L) { $x.Lim = $lim } }
+    if (-not $sec.Count) { if ($p.Children.Count -eq 1 -and $p.Children[0] -is [Windows.Controls.TextBlock]) { $p.Children[0].Text = 'Aucun capteur de ce PC ne fournit de température à Windows.' }; return }
+    foreach ($s0 in $sec) { foreach ($x in $s0.L) { $k = "$($s0.H)|$($x.N)"
+        if ($null -eq $x.T) { continue }
+        if (-not $InfoUI.TempMin.ContainsKey($k) -or $x.T -lt $InfoUI.TempMin[$k]) { $InfoUI.TempMin[$k] = $x.T }
+        if (-not $InfoUI.TempMax.ContainsKey($k) -or $x.T -gt $InfoUI.TempMax[$k]) { $InfoUI.TempMax[$k] = $x.T } } }
+    $sig = "$([bool]$InfoUI.TempCpuOpen)|" + (@($sec | ForEach-Object { "$($_.H):$($_.Pawn):$([bool]$Sync.PawnBusy):" + (@($_.L | ForEach-Object { $_.N }) -join ',') }) -join ';')
+    if ($sig -ne $InfoUI.TempSig) {
+        $InfoUI.TempSig = $sig; $p.Children.Clear(); $InfoUI.TempRows = @{}
+        # en-tête des colonnes
+        $hg = New-TempGrid; $hg.Margin = New-Thickness 8 0 8 2
+        $i = 2; foreach ($h in 'Actuel', 'Min', 'Max') { $tb = [Windows.Controls.TextBlock]::new(); $tb.Text = $h; $tb.FontSize = 11; $tb.TextAlignment = 'Right'; $tb.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush'); [Windows.Controls.Grid]::SetColumn($tb, $i); [void]$hg.Children.Add($tb); $i++ }
+        [void]$p.Children.Add($hg)
+        foreach ($s0 in $sec) {
+            $h = [Windows.Controls.TextBlock]::new(); $h.Text = $s0.H; $h.FontWeight = [Windows.FontWeights]::SemiBold; $h.Margin = New-Thickness 8 8 8 2
+            $h.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'FgBrush'); [void]$p.Children.Add($h)
+            $hasSub = @($s0.L | Where-Object { $_.Sub }).Count -gt 0
+            foreach ($x in $s0.L) {
+                if ($x.Sub -and -not $InfoUI.TempCpuOpen) { continue }
+                $hb = [Windows.Controls.Border]::new(); $hb.Style = $Window.FindResource('HoverPlain')
+                $rg = New-TempGrid; $rg.Margin = New-Thickness 8 3 8 3; $hb.Child = $rg
+                $n = [Windows.Controls.TextBlock]::new(); $n.Text = $x.N; $n.TextTrimming = 'CharacterEllipsis'; $n.ToolTip = $x.N; $n.VerticalAlignment = 'Center'
+                $n.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush'); [void]$rg.Children.Add($n)
+                if ($x.Sub) { $n.Margin = New-Thickness 22 0 0 0 }
+                # ligne principale du processeur : chevron, clic = détail par puce de cœurs (CCD) affiché / masqué
+                elseif ($hasSub) {
+                    $n.Text = $(if ($InfoUI.TempCpuOpen) { [string][char]0x25BE } else { [string][char]0x25B8 }) + '  ' + $x.N
+                    $hb.Cursor = 'Hand'; $hb.ToolTip = $(if ($InfoUI.TempCpuOpen) { 'Masquer le détail par cœur' } else { 'Afficher le détail par cœur' })
+                    $hb.Add_MouseLeftButtonUp({ $InfoUI.TempCpuOpen = -not $InfoUI.TempCpuOpen; if ($Sync.MonTemp) { Update-TempCard $Sync.MonTemp } })
+                }
+                # jauge : fond discret, remplissage proportionnel (20 °C = vide, 100 °C = plein), couleur du seuil
+                $bg = [Windows.Controls.Border]::new(); $bg.Height = 6; $bg.CornerRadius = [Windows.CornerRadius]::new(3); $bg.Margin = New-Thickness 10 0 14 0; $bg.VerticalAlignment = 'Center'
+                $bg.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'LineBrush')
+                $fill = [Windows.Controls.Border]::new(); $fill.CornerRadius = [Windows.CornerRadius]::new(3); $fill.HorizontalAlignment = 'Left'; $bg.Child = $fill
+                $bg.Add_SizeChanged({ param($s1) $f1 = $s1.Child; if ($f1.Tag -is [double]) { $f1.Width = [math]::Max([double]4, $s1.ActualWidth * $f1.Tag) } })
+                [Windows.Controls.Grid]::SetColumn($bg, 1); [void]$rg.Children.Add($bg)
+                $v = @(); foreach ($ci in 2, 3, 4) { $tb = [Windows.Controls.TextBlock]::new(); $tb.TextAlignment = 'Right'; $tb.VerticalAlignment = 'Center'; if ($ci -eq 2) { $tb.FontWeight = [Windows.FontWeights]::SemiBold } else { $tb.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush') }; [Windows.Controls.Grid]::SetColumn($tb, $ci); [void]$rg.Children.Add($tb); $v += $tb }
+                [void]$p.Children.Add($hb)
+                $InfoUI.TempRows["$($s0.H)|$($x.N)"] = @{ Fill = $fill; Bg = $bg; Cur = $v[0]; Min = $v[1]; Max = $v[2] }
+            }
+            if ($s0.Pawn) { [void]$p.Children.Add((New-PawnPill)) }
+        }
+    }
+    foreach ($s0 in $sec) { foreach ($x in $s0.L) {
+        $k = "$($s0.H)|$($x.N)"; $w = $InfoUI.TempRows[$k]; if (-not $w) { continue }
+        if ($null -eq $x.T) { $w.Cur.Text = 'lecture...'; $w.Cur.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush'); $w.Min.Text = ''; $w.Max.Text = ''; continue }
+        $br = $(if ($x.T -ge $x.Lim) { 'ErrFgBrush' } elseif ($x.T -ge $x.Lim - 15) { 'WarnFgBrush' } else { 'OkFgBrush' })
+        $w.Cur.Text = "$($x.T) °C"; $w.Cur.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $br)
+        $w.Bg.ToolTip = '{0} °C sur {1} °C, température à ne pas dépasser durablement ({2} %). Orange dès {3} °C, rouge dès {1} °C.' -f $x.T, $x.Lim, [int](100 * $x.T / $x.Lim), ($x.Lim - 15)
+        $w.Min.Text = "$($InfoUI.TempMin[$k]) °C"; $w.Max.Text = "$($InfoUI.TempMax[$k]) °C"
+        $w.Fill.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, $br)
+        $w.Fill.Tag = [double][math]::Min([double]1, [math]::Max([double]0, $x.T / [double]$x.Lim)); $w.Fill.Width = [math]::Max([double]4, $w.Bg.ActualWidth * $w.Fill.Tag)
+    } }
+}
+function New-TempGrid {
+    $g = [Windows.Controls.Grid]::new()
+    foreach ($wd in 170, -1, 62, 52, 52) { $cd = [Windows.Controls.ColumnDefinition]::new(); $cd.Width = $(if ($wd -lt 0) { [Windows.GridLength]::new(1, 'Star') } else { [Windows.GridLength]::new($wd) }); [void]$g.ColumnDefinitions.Add($cd) }
+    $g
+}
+# pastille d'installation de PawnIO (Ryzen sans zone ACPI), dans la section Processeur
+function New-PawnPill {
+    $wrap = [Windows.Controls.StackPanel]::new(); $wrap.Orientation = 'Horizontal'; $wrap.Margin = New-Thickness 8 4 8 2
+    $pill = [Windows.Controls.Border]::new(); $pill.CornerRadius = [Windows.CornerRadius]::new(12); $pill.Padding = New-Thickness 11 4 12 5
+    $sp = [Windows.Controls.StackPanel]::new(); $sp.Orientation = 'Horizontal'
+    $ic = [Windows.Controls.TextBlock]::new(); $ic.FontFamily = [Windows.Media.FontFamily]::new('Segoe Fluent Icons, Segoe MDL2 Assets'); $ic.FontSize = 12; $ic.Margin = New-Thickness 0 1 7 0; $ic.VerticalAlignment = 'Center'
+    $tx = [Windows.Controls.TextBlock]::new(); $tx.FontWeight = [Windows.FontWeights]::SemiBold; $tx.VerticalAlignment = 'Center'
+    [void]$sp.Children.Add($ic); [void]$sp.Children.Add($tx); $pill.Child = $sp; [void]$wrap.Children.Add($pill)
+    $note = [Windows.Controls.TextBlock]::new(); $note.Margin = New-Thickness 12 0 0 0; $note.VerticalAlignment = 'Center'; $note.FontSize = 11.5; $note.TextWrapping = 'Wrap'
+    $note.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush'); [void]$wrap.Children.Add($note)
+    if ($Sync.PawnBusy) {
+        $ic.Text = [string][char]0xE895; $tx.Text = 'Installation du pilote...'; $note.Text = 'quelques secondes'
+        $pill.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'PanelBrush'); $pill.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'LineBrush'); $pill.BorderThickness = New-Thickness 1 1 1 1
+        $ic.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush'); $tx.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush')
+    } else {
+        $ic.Text = [string][char]0xE9CA; $tx.Text = 'Afficher la température'; $note.Text = 'pilote signé PawnIO requis'
+        $pill.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'AccentBrush')
+        $ic.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'OnAccentBrush'); $tx.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'OnAccentBrush')
+        $pill.Cursor = 'Hand'
+        $pill.ToolTip = "Windows ne fournit pas la température de ce processeur AMD. Elle se lit par le pilote signé PawnIO (celui de LibreHardwareMonitor, FanControl et OpenRGB depuis que Defender bloque WinRing0).`nClic : installation silencieuse de PawnIO 2.2.0, installateur officiel à l'empreinte vérifiée."
+        $pill.Add_MouseEnter({ param($s0) $s0.Opacity = 0.85 }); $pill.Add_MouseLeave({ param($s0) $s0.Opacity = 1 })
+        $pill.Add_MouseLeftButtonDown({ param($s0, $e0) $e0.Handled = $true })
+        $pill.Add_MouseLeftButtonUp({ param($s0, $e0) $e0.Handled = $true; Start-PawnIoInstall })
+    }
+    $wrap
 }

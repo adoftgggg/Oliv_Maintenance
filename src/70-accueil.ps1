@@ -286,9 +286,22 @@ function Initialize-InfoPage {
     $f['Batterie'].Parent.Parent.Visibility = 'Collapsed'
     # températures (processeur, carte graphique) : relevées toutes les 5 s quand l'Accueil est affiché, ligne masquée si le
     # matériel n'en fournit aucune (même relevé que le moniteur d'activité)
-    $InfoUI.TempTimer = [Windows.Threading.DispatcherTimer]::new(); $InfoUI.TempTimer.Interval = [TimeSpan]::FromSeconds(5)
+    $InfoUI.TempTimer = [Windows.Threading.DispatcherTimer]::new(); $InfoUI.TempTimer.Interval = [TimeSpan]::FromSeconds(2)
     $InfoUI.TempTimer.Add_Tick({ if ($Sync.CurPage -eq 'Info' -and $Window.WindowState -ne 'Minimized' -and $Window.IsVisible -and -not $BgJobs.ContainsKey('MonTemp')) { Start-BgJob 'MonTemp' $MonTempScript } })
     $InfoUI.TempTimer.Start(); Start-BgJob 'MonTemp' $MonTempScript
+    Add-InfoCard $c $Ui.InfoLeft
+
+    # Températures (façon Core Temp) : processeur (Tctl + CCD), cartes graphiques, disques ; actuel, min et max de la
+    # session, jauge colorée ; carte masquée tant que rien n'est relevé (sauf Ryzen sans pilote : pastille d'installation)
+    $c = New-Card 'Températures' '' ([string][char]0xE9CA)
+    $InfoUI.TempPanel = [Windows.Controls.StackPanel]::new(); $InfoUI.TempPanel.Margin = New-Thickness 38 0 10 0
+    [void]$c.Body.Children.Add($InfoUI.TempPanel)
+    $InfoUI.TempMin = @{}; $InfoUI.TempMax = @{}; $InfoUI.TempSig = ''
+    [void](Add-CardIcon $c 0xE777 'Remettre à zéro les minimums et maximums' { $InfoUI.TempMin = @{}; $InfoUI.TempMax = @{}; $InfoUI.TempSig = ''; if ($Sync.MonTemp) { Update-TempCard $Sync.MonTemp }; Show-Toast 'Minimums et maximums remis à zéro' })
+    $InfoUI.TempCard = $c.Card
+    # affiché tout de suite : « Lecture des capteurs... » jusqu'au 1er relevé (remplacé par les lignes)
+    $tw = [Windows.Controls.TextBlock]::new(); $tw.Text = 'Lecture des capteurs...'; $tw.Margin = New-Thickness 8 2 8 2
+    $tw.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush'); [void]$InfoUI.TempPanel.Children.Add($tw)
     Add-InfoCard $c $Ui.InfoLeft
 
 
@@ -687,11 +700,6 @@ function Update-StorageLayoutCore {
         if ($null -ne $D.Wear) {
             $wb = $(if ($D.Wear -ge 100) { 'ErrFgBrush' } elseif ($D.Wear -ge 80) { 'WarnFgBrush' } else { 'MutedBrush' })
             $w = New-SelText ($sep + 'usure ' + $D.Wear + ' %') $wb; $w.FontSize = 12; $w.ToolTip = 'Part de l''endurance prévue par le fabricant déjà consommée (SSD). 100 % : fin de vie théorique, disque à remplacer.'
-            [void]$wp.Children.Add($w)
-        }
-        if ($null -ne $D.Temp) {
-            $tb = $(if ($D.Temp -ge 70) { 'ErrFgBrush' } elseif ($D.Temp -ge 60) { 'WarnFgBrush' } else { 'MutedBrush' })
-            $w = New-SelText ($sep + $D.Temp + ' °C') $tb; $w.FontSize = 12; $w.ToolTip = 'Température actuelle du disque. Rapport complet : carte Disques et batterie > État de santé des disques (SMART).'
             [void]$wp.Children.Add($w)
         }
         } catch { Write-Ignored 'Usure et température des disques' $_ }
