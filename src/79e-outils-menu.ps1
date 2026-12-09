@@ -7,6 +7,11 @@ $r = @{ Items = @() }
 $locs = [ordered]@{ '*' = 'fichiers'; 'AllFilesystemObjects' = 'fichiers et dossiers'; 'Directory' = 'dossiers'; 'Folder' = 'dossiers'; 'Directory\Background' = 'fond de dossier'; 'DesktopBackground' = 'Bureau'; 'Drive' = 'lecteurs' }
 $roots = @('HKLM:\SOFTWARE\Classes'); if ($Sync.CtxSid) { $roots += "Registry::HKEY_USERS\$($Sync.CtxSid)\Software\Classes" }
 $blocked = @{}; try { $bk = Get-Item -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Shell Extensions\Blocked' -ErrorAction Stop; foreach ($n in $bk.GetValueNames()) { $blocked[$n.ToUpper()] = 1 } } catch { $null = $_ }
+# libellés lisibles des entrées connues (identifiant du manifeste ou du verbe)
+$VerbFr = @{ OpenTerminalHere = 'Ouvrir dans le Terminal'; OpenInNotepad = 'Modifier dans le Bloc-notes'; AShellEdit = 'Modifier avec Photos'
+    EditInPaint = 'Modifier avec Paint'; EditInIdle = 'Modifier avec IDLE (Python)'; TreeSizeFree = 'Analyse avec TreeSize Free'
+    '.SpotlightLearnMore' = 'En savoir plus sur cette image (Windows à la une)'; '.SpotlightNextImage' = 'Image suivante (Windows à la une)'
+    EditStickers = 'Ajouter ou modifier des autocollants' }
 $co = @{}
 function Get-Co([string]$F) {
     if (-not $F) { return '' }; $F = [Environment]::ExpandEnvironmentVariables($F.Trim('"'))
@@ -60,7 +65,8 @@ foreach ($root in $roots) {
                 $p = Get-ItemProperty -LiteralPath $k.PSPath -ErrorAction SilentlyContinue
                 $lb = "$($p.MUIVerb)"; if (-not $lb) { $lb = "$($p.'(default)')" }; if (-not $lb) { $lb = $k.PSChildName }
                 $key = "$($k.PSChildName)|$exe"
-                if (-not $v.ContainsKey($key)) { $v[$key] = [pscustomobject]@{ Kind = 'verb'; Id = $key; Name = ((Get-Ind $lb) -replace '&', ''); Handler = $k.PSChildName; File = $exe; Co = $c; Ms = $false; Off = $false; Where = [Collections.Generic.List[string]]::new(); Keys = @(); UserKeys = @() } }
+                $lb = $(if ($VerbFr.ContainsKey($k.PSChildName)) { $VerbFr[$k.PSChildName] } else { (Get-Ind $lb) -replace '&', '' })
+                if (-not $v.ContainsKey($key)) { $v[$key] = [pscustomobject]@{ Kind = 'verb'; Id = $key; Name = $lb; Handler = $k.PSChildName; File = $exe; Co = $c; Ms = $false; Off = $false; Where = [Collections.Generic.List[string]]::new(); Keys = @(); UserKeys = @() } }
                 $v[$key].Keys += $k.PSPath
                 if ($null -ne $p.LegacyDisable) { $v[$key].Off = $true }
                 # masquage pour le compte (clé du système protégée par TrustedInstaller) : LegacyDisable dans ses Classes
@@ -85,13 +91,16 @@ try {
         $raw = [IO.File]::ReadAllText($mf); if ($raw -notmatch 'fileExplorerContextMenus') { continue }
         $x = [xml]$raw
         $dn = "$($x.SelectSingleNode("//*[local-name()='Properties']/*[local-name()='DisplayName']").InnerText)"
-        if (-not $dn -or $dn -like 'ms-resource:*') { $dn = "$($a.Name)" -replace '^[^.]+\.', '' }
+        if (-not $dn -or $dn -like 'ms-resource:*') { $dn = ("$($a.Name)" -replace '^[^.]+\.', '') -replace '(?<=[a-z])(?=[A-Z])', ' ' -replace '^Windows ', '' }
+        $pub = "$($x.SelectSingleNode("//*[local-name()='Properties']/*[local-name()='PublisherDisplayName']").InnerText)"
+        if (-not $pub -or $pub -like 'ms-resource:*') { $pub = "$($a.Publisher)" -replace '^CN=([^,]+).*$', '$1' }
+        if ($pub -match '^[0-9A-Fa-f\-]{30,}$') { $pub = '' }
         foreach ($it in @($x.SelectNodes("//*[local-name()='ItemType']"))) {
             foreach ($vb in @($it.SelectNodes("*[local-name()='Verb']"))) {
                 $id = "{$("$($vb.GetAttribute('Clsid'))".Trim('{}').ToUpper())}"; if ($id -notmatch '^\{[0-9A-F\-]{36}\}$') { continue }
                 $wh = $pkgWhere["$($it.GetAttribute('Type'))"]; if (-not $wh) { $wh = "$($it.GetAttribute('Type'))" }
                 if (-not $h.ContainsKey($id)) {
-                    $h[$id] = [pscustomobject]@{ Kind = 'ext'; Id = $id; Name = ('{0} ({1})' -f $dn, $vb.GetAttribute('Id')); Handler = "$($a.Name)"; File = "$($a.InstallLocation)"; Co = "$($a.Publisher)" -replace '^CN=([^,]+).*$', '$1'; Ms = $false; Off = $blocked.ContainsKey($id); Where = [Collections.Generic.List[string]]::new() }
+                    $h[$id] = [pscustomobject]@{ Kind = 'ext'; Id = $id; Name = $(if ($VerbFr.ContainsKey("$($vb.GetAttribute('Id'))")) { $VerbFr["$($vb.GetAttribute('Id'))"] } else { '{0} : {1}' -f $dn, (("$($vb.GetAttribute('Id'))" -creplace '(?<=[a-z])(?=[A-Z])', ' ').ToLower()) }); Handler = "$($a.Name)"; File = "$($a.InstallLocation)"; Co = $pub; Ms = $false; Off = $blocked.ContainsKey($id); Where = [Collections.Generic.List[string]]::new() }
                 }
                 if (-not $h[$id].Where.Contains($wh)) { $h[$id].Where.Add($wh) }
             }
@@ -112,11 +121,26 @@ function Update-CtxCard($R) {
     $b = $ToolsUI.CtxBody; $b.Children.Clear()
     $items = @($(if ($R) { $R.Items }))
     if (-not $items.Count) { $t = New-Text 'Aucune entrée ajoutée par un logiciel.' 'Muted'; $t.Margin = New-Thickness 38 0 10 12; [void]$b.Children.Add($t) }
-    foreach ($it in $items) {
+    # rangement par endroit du clic droit (1er endroit de l'entrée), entrées visibles d'abord puis masquées ; types de fichiers
+    # (.jpg, .png...) résumés en « N types de fichiers »
+    $grp = [ordered]@{ 'Bureau' = 'Clic droit sur le Bureau'; 'fond de dossier' = 'Clic droit dans un dossier (fond)'; 'dossiers' = 'Clic droit sur un dossier ou un lecteur'; 'fichiers' = 'Clic droit sur un fichier' }
+    $groupOf = { param($It) $w = @($It.Where); foreach ($g in $grp.Keys) { if ($w -contains $g) { return $g } }; if (@($w | Where-Object { $_ -like 'lecteur*' }).Count) { return 'dossiers' }; 'fichiers' }
+    $sorted = @($items | Sort-Object @{ E = { @($grp.Keys).IndexOf((& $groupOf $_)) } }, @{ E = { [bool]$_.Off } }, Name)
+    $cur = $null
+    foreach ($it in $sorted) {
+        $gk = & $groupOf $it
+        if ($gk -ne $cur) {
+            $cur = $gk; $hd = New-Text $grp[$gk]; $hd.FontWeight = [Windows.FontWeights]::SemiBold; $hd.Margin = New-Thickness 38 10 10 4
+            [void]$b.Children.Add($hd)
+        }
+        $ext = @($it.Where | Where-Object { "$_" -like '.*' }); $oth = @($it.Where | Where-Object { "$_" -notlike '.*' })
+        if ($ext.Count) { $oth += $(if ($ext.Count -le 3) { $ext -join ', ' } else { '{0} types de fichiers' -f $ext.Count }) }
+        $it | Add-Member -NotePropertyName WhereTxt -NotePropertyValue ($oth -join ', ') -Force
+        $it | Add-Member -NotePropertyName ExtTxt -NotePropertyValue ($ext -join ' ') -Force
         $tg = New-ToolButton $(if ($it.Off) { 'Afficher' } else { 'Masquer' }) $it { param($s, $e) Switch-CtxEntry $s.Tag }
         $tg.Width = 90; $tg.Margin = New-Thickness 4 0 0 0
-        $sub = '{0}  ·  {1}' -f $(if ($it.Co) { $it.Co } else { 'éditeur inconnu' }), ($it.Where -join ', ')
-        $row = New-ToolRow $it.Name $sub @($tg) ('{0}{1}' -f $(if ($it.File) { 'Fichier : ' + $it.File } else { '' }), $(if ($it.Kind -eq 'ext') { "`nExtension $($it.Handler) $($it.Id)" } else { "`nCommande « $($it.Handler) »" }))
+        $sub = '{0}  ·  {1}' -f $(if ($it.Co) { $it.Co } else { 'éditeur inconnu' }), $it.WhereTxt
+        $row = New-ToolRow $it.Name $sub @($tg) ('{0}{1}{2}' -f $(if ($it.File) { 'Fichier : ' + $it.File } else { '' }), $(if ($it.Kind -eq 'ext') { "`nExtension $($it.Handler) $($it.Id)" } else { "`nCommande « $($it.Handler) »" }), $(if ($it.ExtTxt) { "`nTypes : $($it.ExtTxt)" } else { '' }))
         if ($it.Off) { $row.Main.Opacity = 0.55; $row.Sub.Text = 'masquée  ·  ' + $sub }
         [void]$b.Children.Add($row.Row)
     }
