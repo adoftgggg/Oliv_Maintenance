@@ -123,6 +123,7 @@ function Update-LangCard {
         }
         if ($i -gt 0) {
             $rb = New-Button 'Retirer la langue'; $rb.Height = 30; $rb.Padding = New-Thickness 10 0 10 0; $rb.Tag = "$($l.LanguageTag)"
+            $rb.ToolTip = 'Retire cette langue et ses claviers de la liste des langues du compte (Paramètres > Langue et région) : elle n''apparaît plus dans le sélecteur de clavier (Win + Espace). Les applications ne sont pas touchées.'
             $rb.Add_Click({ param($s, $e) Remove-UserLanguage "$($s.Tag)" $null })
             [Windows.Controls.Grid]::SetColumn($rb, 1); [void]$g.Children.Add($rb)
         }
@@ -134,7 +135,9 @@ function Update-LangCard {
             [void]$kg.Children.Add($kt)
             # langue principale : son dernier clavier n'est pas proposé au retrait (il emportait la langue, la langue
             # d'affichage préférée passait à la suivante)
-            if (Test-KeyboardRemovable $i @($l.InputMethodTips).Count $nKb) {
+            # langue secondaire avec un seul clavier : pas de croix, « Retirer la langue » fait la même chose (avant : 2 boutons
+            # pour une seule action, la croix emportait aussi la langue)
+            if ((Test-KeyboardRemovable $i @($l.InputMethodTips).Count $nKb) -and -not ($i -gt 0 -and @($l.InputMethodTips).Count -le 1)) {
                 $kb = [Windows.Controls.Button]::new(); $kb.Style = $Window.FindResource('IconBtn'); $kb.Content = [string][char]0xE711; $kb.Width = 28; $kb.Height = 24
                 $kb.ToolTip = 'Retirer ce clavier'; $kb.Tag = @{ L = "$($l.LanguageTag)"; T = "$tip" }
                 $kb.Add_Click({ param($s, $e) Remove-UserLanguage $s.Tag.L $s.Tag.T })
