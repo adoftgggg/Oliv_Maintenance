@@ -23,11 +23,7 @@ try {
 } catch { $r.Error = $_.Exception.Message }
 $Sync.Acc = $r
 '@
-function Start-AccRead {
-    if ($BgJobs.ContainsKey('Acc')) { return }
-    $ToolsUI.AccBody.Children.Clear(); $t = New-Text 'Lecture des comptes...' 'Muted'; $t.Margin = New-Thickness 38 0 10 12; [void]$ToolsUI.AccBody.Children.Add($t)
-    $Sync.Acc = $null; Start-BgJob 'Acc' $AccScript
-}
+# Start-AccRead : 79i-outils-cache.ps1 (dernier résultat affiché tout de suite, relecture en arrière-plan)
 $BgJobDone['Acc'] = { Update-AccCard $Sync.Acc }
 $AccSelf = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 function Update-AccCard($R) {

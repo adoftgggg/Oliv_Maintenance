@@ -56,13 +56,7 @@ if ($Sync.LicAct) {
 if ($r.Partial) { $r.Full = Get-InstalledKey $r.Partial }
 $Sync.Lic = $r
 '@
-function Start-LicRead($Act) {
-    if ($BgJobs.ContainsKey('Lic')) { return }
-    $Sync.LicAct = $Act; $Sync.Lic = $null
-    $ToolsUI.LicBody.Children.Clear(); $t = New-Text $(if ($Act) { 'Activation en cours (serveurs Microsoft)...' } else { 'Lecture de la licence...' }) 'Muted'; $t.Margin = New-Thickness 38 0 10 12
-    [void]$ToolsUI.LicBody.Children.Add($t)
-    Start-BgJob 'Lic' $LicScript
-}
+# Start-LicRead : 79i-outils-cache.ps1 (dernier résultat affiché tout de suite, relecture en arrière-plan)
 $BgJobDone['Lic'] = {
     $r = $Sync.Lic; $act = $Sync.LicAct; $Sync.LicAct = $null
     if ($act -and $r) {
@@ -91,10 +85,12 @@ function Update-LicCard($R) {
     [void](Add-KV $b 'Windows' ('{0}  ·  {1}  ·  {2}' -f $st, $ed, (Get-LicChannel $R.Desc)) $(if ($on) { 'OkFgBrush' } else { 'ErrFgBrush' }))
     # clés
     $same = $R.Full -and $R.Oa3 -and $R.Full -eq $R.Oa3
-    if ($R.Full) { Add-LicKeyRow $b $(if ($same) { 'Clé (installée = BIOS)' } else { 'Clé installée' }) $R.Full $null }
+    if ($R.Cached -and $R.HasFull) { [void](Add-KV $b 'Clé installée' 'lecture...') }
+    elseif ($R.Full) { Add-LicKeyRow $b $(if ($same) { 'Clé (installée = BIOS)' } else { 'Clé installée' }) $R.Full $null }
     elseif ($R.Partial) { $v = Add-KV $b 'Clé installée' ((Get-MaskedText 'XXXXX-XXXXX-XXXXX-XXXXX-') + $R.Partial); $v.FontFamily = [Windows.Media.FontFamily]::new('Consolas'); $v.ToolTip = 'Windows ne conserve que la fin de la clé : licence numérique ou clé générique d''édition' }
     else { [void](Add-KV $b 'Clé installée' 'aucune') }
     if ($R.Oa3 -and -not $same) { Add-LicKeyRow $b 'Clé du BIOS' $R.Oa3 $(if ($R.Oa3Desc) { "$($R.Oa3Desc)" } else { $null }) }
+    elseif ($R.Cached -and $R.HasOa3) { [void](Add-KV $b 'Clé du BIOS' 'lecture...') }
     elseif (-not $R.Oa3) { $v = Add-KV $b 'Clé du BIOS' 'aucune'; $v.ToolTip = 'PC assemblé, ou licence numérique liée au matériel' }
     $ToolsUI.LicKey = $R.Oa3
     # actions : activation en premier quand Windows n'est pas activé

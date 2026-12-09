@@ -38,11 +38,7 @@ try {
 finally { if ([IO.Directory]::Exists($dir)) { try { [void][_OlivM.SafeFs]::Remove($dir, $base, $false) } catch { Write-Ignored 'Suppression des profils Wi-Fi exportés' $_ } } }
 $Sync.Wifi = $r
 '@
-function Start-WifiRead {
-    if ($BgJobs.ContainsKey('Wifi')) { return }
-    $ToolsUI.WifiBody.Children.Clear(); $t = New-Text 'Lecture des réseaux enregistrés...' 'Muted'; $t.Margin = New-Thickness 38 0 10 12; [void]$ToolsUI.WifiBody.Children.Add($t)
-    $Sync.Wifi = $null; Start-BgJob 'Wifi' $WifiScript
-}
+# Start-WifiRead : 79i-outils-cache.ps1 (dernier résultat affiché tout de suite, relecture en arrière-plan)
 $BgJobDone['Wifi'] = { Update-WifiCard $Sync.Wifi }
 function Get-WifiAuthText([string]$A) { $(switch -Regex ($A) { '^open$' { 'ouvert, sans mot de passe' } 'WPA3' { 'WPA3' } 'WPA2PSK' { 'WPA2' } 'WPAPSK' { 'WPA' } 'WPA2$|WPA$' { 'WPA entreprise (identifiants)' } default { $A } }) }
 function Update-WifiCard($R) {
