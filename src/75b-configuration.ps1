@@ -20,8 +20,11 @@ $CfgParts = [ordered]@{
     Folders   = @('Dossiers personnels', 'Copie des dossiers cochés ci-dessous (peut être volumineux)', 'file')
 }
 $CfgFolders = [ordered]@{ Desktop = @('Bureau', $true); Documents = @('Documents', $true); Pictures = @('Images', $true); Music = @('Musique', $false); Videos = @('Vidéos', $false); Downloads = @('Téléchargements', $false) }
-# composants et runtimes : listés décochés (réinstallés au besoin par les applications qui les demandent)
-$CfgAppSkip = '^(Microsoft\.(VCRedist|VCLibs|DotNet|WindowsAppRuntime|UI\.Xaml|AppInstaller|DesktopAppInstaller|EdgeWebView2Runtime|Edge|Edge\.Update|OneDrive|Teams\.Classic|WindowsTerminal|DirectX)|Oliv)'
+# décochés seulement les composants déjà fournis par Windows 11 ou réinstallés tout seuls avec les applications du Store
+# (App Installer, Edge, OneDrive, VCLibs, UI.Xaml, Windows App Runtime, .NET Native, WebView2) ; les runtimes dont
+# dépendent les logiciels et les jeux (Visual C++, .NET Desktop Runtime, DirectX, XNA, PhysX...) restent cochés : avant,
+# décochés eux aussi, ils n'étaient pas réinstallés et certains logiciels ne démarraient plus
+$CfgAppSkip = '^(Microsoft\.(VCLibs|UI\.Xaml|WindowsAppRuntime|AppInstaller|DesktopAppInstaller|EdgeWebView2Runtime|Edge|Edge\.Update|OneDrive|Teams\.Classic|DotNet\.Native)|Oliv)'
 $CfgOtherSkip = '(?i)^(Photos|Microsoft Photos|Paint|Bloc-notes|Notepad|Calculatrice|Horloge|Caméra|Pense-bêtes|Lecteur multimédia|Outil Capture.*|Capture d.écran.*|Microsoft Store|Xbox.*|Courrier et calendrier|Météo|Cartes|Enregistreur.*|Terminal|Windows (Security|Terminal|Media Player)|Sécurité Windows)$|^(Microsoft (Visual C\+\+|\.NET|Edge|Update Health|Windows Desktop Runtime|GameInput)|Windows (SDK|Driver|App Runtime|Subsystem)|Mise à jour|Update for|Security Update)|pilote|driver|runtime|redistributable|realtek|dolby|intel\(r\)|synaptics|elan |nvidia|amd (software|chipset)|vantage|dell (peripheral|core|support|update|command)|hp (support|smart)|bios|firmware|support ?assist|trackpoint|preboot|uup|webview2'
 $CfgDeployDir = Join-Path $env:SystemDrive 'Oliv_Deploiement'
 $CfgUI = @{}
@@ -214,7 +217,7 @@ function Show-CfgDialog([string]$Mode, $Man, [string]$Title, [string]$Intro) {
                 [void]$bs.Children.Add($g)
                 if (-not $CfgUI.D.AutoGrid) { $CfgUI.D.AutoGrid = $g }
             }
-            & $addList $apps $(if ($Mode -eq 'Restore') { 'Applications de la sauvegarde' } else { 'Applications de ce PC réinstallables automatiquement (runtimes et composants décochés)' }) $true
+            & $addList $apps $(if ($Mode -eq 'Restore') { 'Applications de la sauvegarde' } else { 'Applications de ce PC réinstallables automatiquement (composants déjà fournis par Windows décochés)' }) $true
             & $addList $extra 'Autres applications du catalogue, à ajouter au nouveau PC' $false
             # à réinstaller à la main : même grille, repliée (liste aussi écrite dans applications.txt)
             if (@($u.Others).Count) {
