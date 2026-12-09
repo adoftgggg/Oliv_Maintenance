@@ -40,13 +40,24 @@ foreach ($root in $roots) {
                 $cmd = "$((Get-ItemProperty -LiteralPath "$($k.PSPath)\command" -ErrorAction SilentlyContinue).'(default)')"
                 if (-not $cmd) { continue }
                 $exe = $(if ($cmd -match '^\s*"([^"]+)"') { $Matches[1] } elseif ($cmd -match '^\s*(\S+)') { $Matches[1] } else { '' })
-                $c = Get-Co $exe; if ($c -match '^Microsoft' -or $exe -match '(?i)\\(cmd|powershell|explorer|rundll32|regsvr32|msiexec)\.exe$') { continue }
+                # « Ouvrir une fenêtre de commandes / PowerShell ici » (cmd, Powershell) : gardées, masquables ; autres commandes
+                # de Microsoft écartées. Exe sans chemin (powershell.exe) : cherché dans System32 (avant : « éditeur inconnu »)
+                $win = $k.PSChildName -in 'cmd', 'Powershell' -and $exe -match '(?i)(^|\\)(cmd|powershell)\.exe$'
+                if ($exe -and -not [IO.Path]::IsPathRooted([Environment]::ExpandEnvironmentVariables($exe))) { $exe = Join-Path $env:windir "System32\$exe" }
+                $c = Get-Co $exe
+                if (-not $win -and ($c -match '^Microsoft' -or $exe -match '(?i)\\(cmd|powershell|explorer|rundll32|regsvr32|msiexec)\.exe$')) { continue }
                 $p = Get-ItemProperty -LiteralPath $k.PSPath -ErrorAction SilentlyContinue
                 $lb = "$($p.MUIVerb)"; if (-not $lb) { $lb = "$($p.'(default)')" }; if (-not $lb) { $lb = $k.PSChildName }
                 $key = "$($k.PSChildName)|$exe"
-                if (-not $v.ContainsKey($key)) { $v[$key] = [pscustomobject]@{ Kind = 'verb'; Id = $key; Name = ((Get-Ind $lb) -replace '&', ''); Handler = $k.PSChildName; File = $exe; Co = $c; Ms = $false; Off = $false; Where = [Collections.Generic.List[string]]::new(); Keys = @() } }
+                if (-not $v.ContainsKey($key)) { $v[$key] = [pscustomobject]@{ Kind = 'verb'; Id = $key; Name = ((Get-Ind $lb) -replace '&', ''); Handler = $k.PSChildName; File = $exe; Co = $c; Ms = $false; Off = $false; Where = [Collections.Generic.List[string]]::new(); Keys = @(); UserKeys = @() } }
                 $v[$key].Keys += $k.PSPath
                 if ($null -ne $p.LegacyDisable) { $v[$key].Off = $true }
+                # masquage pour le compte (clé du système protégée par TrustedInstaller) : LegacyDisable dans ses Classes
+                if ($Sync.CtxSid -and $root -like 'HKLM:*') {
+                    $uk = "Registry::HKEY_USERS\$($Sync.CtxSid)\Software\Classes\$loc\shell\$($k.PSChildName)"
+                    if ($null -ne (Get-ItemProperty -LiteralPath $uk -Name LegacyDisable -ErrorAction SilentlyContinue).LegacyDisable) { $v[$key].Off = $true; $v[$key].UserKeys += $uk }
+                    elseif (-not ($v[$key].UserKeys -contains $uk)) { $v[$key].UserKeys += $uk }
+                }
                 if (-not $v[$key].Where.Contains($locs[$loc])) { $v[$key].Where.Add($locs[$loc]) }
             }
         }
@@ -83,7 +94,26 @@ function Switch-CtxEntry($It) {
             $k = Open-RegKey 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Shell Extensions\Blocked' $true $true
             try { if ($It.Off) { $k.DeleteValue($It.Id, $false) } else { $k.SetValue($It.Id, $It.Name, [Microsoft.Win32.RegistryValueKind]::String) } } finally { $k.Close() }
         } else {
-            foreach ($p in $It.Keys) { if ($It.Off) { Remove-ItemProperty -LiteralPath $p -Name 'LegacyDisable' -ErrorAction SilentlyContinue } else { Set-ItemProperty -LiteralPath $p -Name 'LegacyDisable' -Value '' -Type String -ErrorAction Stop } }
+            # clés du système modifiables : LegacyDisable posé dessus ; refusées (clés de Windows protégées par TrustedInstaller,
+            # « Ouvrir la fenêtre PowerShell ici »...) : masquage pour le compte, dans ses Classes (prioritaires sur celles du
+            # système). Avant : « Accès au registre demandé non autorisé », entrée impossible à masquer
+            $denied = $false
+            foreach ($p in $It.Keys) {
+                try { if ($It.Off) { Remove-ItemProperty -LiteralPath $p -Name 'LegacyDisable' -ErrorAction Stop } else { Set-ItemProperty -LiteralPath $p -Name 'LegacyDisable' -Value '' -Type String -ErrorAction Stop } }
+                catch { if ($_.Exception -is [UnauthorizedAccessException] -or $_.Exception -is [Security.SecurityException] -or "$($_.Exception.Message)" -match 'autoris|denied|refus') { $denied = $true } elseif (-not $It.Off) { throw } }
+            }
+            foreach ($u in @($It.UserKeys)) {
+                if ($It.Off) {
+                    Remove-ItemProperty -LiteralPath $u -Name 'LegacyDisable' -ErrorAction SilentlyContinue
+                    # clé créée seulement pour le masquage (vide) : retirée
+                    try { $ki = Get-Item -LiteralPath $u -ErrorAction Stop; if (-not $ki.ValueCount -and -not $ki.SubKeyCount) { Remove-Item -LiteralPath $u -ErrorAction SilentlyContinue } } catch { $null = $_ }
+                } elseif ($denied) {
+                    if (-not (Test-Path -LiteralPath $u)) { [void](New-Item -Path $u -Force -ErrorAction Stop) }
+                    Set-ItemProperty -LiteralPath $u -Name 'LegacyDisable' -Value '' -Type String -ErrorAction Stop
+                }
+            }
+            if ($denied -and -not $It.Off -and -not @($It.UserKeys).Count) { throw 'clé du système protégée et compte ciblé inconnu : masquage impossible' }
+            if ($denied -and -not $It.Off) { Write-UiLog ('Menu clic droit : « {0} » protégée par Windows, masquée pour le compte {1}.' -f $It.Name, $UserName) 'APP' }
         }
         $It.Off = -not $It.Off
         Write-UiLog ('Menu clic droit : « {0} » {1} (effectif après redémarrage de l''Explorateur).' -f $It.Name, $(if ($It.Off) { 'masquée' } else { 'réaffichée' })) 'OK'
