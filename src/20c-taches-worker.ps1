@@ -482,6 +482,14 @@ function Invoke-Task_SoftUpgrade {
             Write-TaskLog 'Windows App Runtime : installeur en échec (0x8A150006, composant utilisé par des applications ouvertes) : nouvel essai en forçant la fermeture de ces applications (--quiet --force).' 'WARN'
             $rc = Invoke-SoftWinget $x $wg @('install', '-e', '--id', $x.Id, '--force', '--override', '--quiet --force', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity') $onLine
         }
+        # 0x8A15007D : paquet installé « pour l'utilisateur » (portable, Rufus...), refusé par winget depuis un contexte
+        # administrateur : nouvel essai sous le compte de la session (même chemin que les applications connues pour s'installer
+        # par compte, $AppUserScope)
+        if ($rc -eq -1978335107 -and -not $x.User -and -not $Sync.Cancel) {
+            Write-TaskLog 'Paquet installé pour l''utilisateur, refusé en administrateur (0x8A15007D) : nouvel essai sous le compte de la session.' 'WARN'
+            $x.User = $true
+            $rc = Invoke-SoftWinget $x $wg $args2 $onLine
+        }
         # codes winget de réussite à redémarrage (0x8A150109 : redémarrer pour terminer, 0x8A15010B : redémarrage lancé par
         # l'installeur) et d'application déjà installée (0x8A150061, installation depuis le catalogue) : comptés en échec avant
         if ($rc -in -1978334967, -1978334965) { $reboot = $true; Write-TaskLog ('Installé : redémarrage du poste nécessaire pour terminer (code winget 0x{0:X8}).' -f $rc) 'WARN'; $rc = 0 }
@@ -507,6 +515,7 @@ function Invoke-Task_SoftUpgrade {
             $Sync.SoftRun.Ok++
             Set-SoftItem $id @{ State = 'ok'; Phase = ''; Pct = 100; End = [DateTime]::Now }
             Write-TaskLog $(if ($now) { "Mis à jour (version installée : $now)." } else { 'Mis à jour.' }) 'OK'
+            Add-PortableShortcut $x $id
         }
         elseif ($Sync.Cancel) {
             Set-SoftItem $id @{ State = 'skip'; Phase = 'interrompu'; End = [DateTime]::Now }
@@ -534,6 +543,26 @@ function Invoke-Task_SoftUpgrade {
     if ($ok) { Repair-BrokenShortcut }
 }
 
+# Paquet « portable » (exe sans installeur : Rufus, outils Sysinternals...) : winget le copie dans
+# %LOCALAPPDATA%\Microsoft\WinGet\Packages et ajoute seulement un alias de ligne de commande, sans raccourci (rien dans le
+# menu Démarrer). Raccourci ajouté dans le menu Démarrer du compte de la session, vers l'exe réel de l'alias.
+function Add-PortableShortcut($X, [string]$Id) {
+    try {
+        $out = @($Sync.SoftRun.Items[$Id].Out) -join "`n"
+        if ($out -notmatch '(?i)(alias de ligne de commande ajout|command line alias added)[^"]*"([^"]+)"') { return }
+        $al = $Matches[2]; $prof = "$($Sync.UserProfile)"
+        $lk = Join-Path $prof "AppData\Local\Microsoft\WinGet\Links\$al.exe"
+        $exe = $null
+        if (Test-Path -LiteralPath $lk) { $it = Get-Item -LiteralPath $lk -Force; $exe = $(if ($it.Target) { "$(@($it.Target)[0])" } else { $lk }) }
+        if (-not $exe) { $exe = @(Get-ChildItem -LiteralPath (Join-Path $prof 'AppData\Local\Microsoft\WinGet\Packages') -Filter "$al*.exe" -Recurse -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1 | ForEach-Object { $_.FullName })[0] }
+        if (-not $exe -or -not (Test-Path -LiteralPath $exe)) { Write-TaskLog "Application portable (alias « $al ») : exe introuvable, pas de raccourci." 'INFO'; return }
+        $nm = ("$($X.Name)" -replace '[\\/:*?"<>|]', '').Trim(); if (-not $nm) { $nm = $al }
+        $dir = Join-Path $prof 'AppData\Roaming\Microsoft\Windows\Start Menu\Programs'; [void][IO.Directory]::CreateDirectory($dir)
+        $f = Join-Path $dir "$nm.lnk"
+        $ws = New-Object -ComObject WScript.Shell; $l = $ws.CreateShortcut($f); $l.TargetPath = $exe; $l.WorkingDirectory = Split-Path $exe; $l.IconLocation = "$exe,0"; $l.Save()
+        Write-TaskLog "Application portable (sans installeur) : raccourci « $nm » ajouté au menu Démarrer ($exe). Commande « $al » aussi utilisable dans un terminal." 'OK'
+    } catch { Write-TaskLog "Raccourci de l'application portable : $($_.Exception.Message)" 'WARN' }
+}
 # Raccourcis cassés par une mise à jour : certains installeurs déplacent l'exe (Epic Games Launcher : Program Files (x86) vers
 # Program Files, Win32 vers Win64...) sans mettre à jour les raccourcis existants (« Problème de raccourci » au lancement).
 # Bureaux et menus Démarrer (public et utilisateur) : cible absente remplacée par le même exe trouvé à l'emplacement
