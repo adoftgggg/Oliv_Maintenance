@@ -259,15 +259,23 @@ function Invoke-CopyButton($Btn, [string]$Text, [string]$Word = 'Copié', [strin
 # Ligne de clé secrète commune (licence Windows, récupération BitLocker...) : valeur masquée en points (points à la place des caractères, mêmes tirets
 # que la clé), icône œil (afficher / masquer) et icône copier (« Copiée »), alignées à droite de la ligne
 function Get-MaskedText([string]$S) { ($S -replace '[A-Za-z0-9]', [string][char]0x2022) }
+# clé longue en blocs (BitLocker : 8 blocs de 6 chiffres) : coupée en 2 lignes égales à un tiret, jamais au milieu d'un
+# bloc (avant : retour à la ligne automatique, un chiffre seul sur la 2e ligne) ; texte copié inchangé
+function Format-SecretLine([string]$Text) {
+    $p = $Text -split '-'
+    if ($p.Count -lt 6) { return $Text }
+    $h = [math]::Ceiling($p.Count / 2)
+    (($p[0..($h - 1)] -join '-') + "-`n" + ($p[$h..($p.Count - 1)] -join '-'))
+}
 function Add-SecretKeyRow($Body, [string]$Label, [string]$Key, [string]$Tip, [string]$ShowLog, [string]$CopyLog) {
-    $v = Add-KV $Body $Label (Get-MaskedText $Key); $g = $v.Parent
+    $v = Add-KV $Body $Label (Format-SecretLine (Get-MaskedText $Key)); $g = $v.Parent
     $v.VerticalAlignment = 'Center'; $g.Children[0].VerticalAlignment = 'Center'; $v.FontFamily = [Windows.Media.FontFamily]::new('Consolas')
     if ($Tip) { $v.ToolTip = $Tip }
     $col = Add-AutoColumn $g
     $sp = [Windows.Controls.StackPanel]::new(); $sp.Orientation = 'Horizontal'; $sp.VerticalAlignment = 'Center'; $sp.Margin = New-Thickness 8 0 0 0
     $eye = New-ToolIconButton 0xE7B3 'Afficher' @{ Box = $v; Key = $Key; Shown = $false; Log = $ShowLog } {
         param($s, $e) $t = $s.Tag; $t.Shown = -not $t.Shown
-        $t.Box.Text = $(if ($t.Shown) { $t.Key } else { Get-MaskedText $t.Key }); Set-EyeState $s $t.Shown
+        $t.Box.Text = Format-SecretLine $(if ($t.Shown) { $t.Key } else { Get-MaskedText $t.Key }); Set-EyeState $s $t.Shown
         if ($t.Shown -and $t.Log) { Write-UiLog $t.Log 'APP' }
     }
     $cp = New-ToolIconButton 0xE8C8 'Copier' @{ Key = $Key; Log = $CopyLog } { param($s, $e) [void](Invoke-CopyButton $s $s.Tag.Key 'Copiée' $s.Tag.Log -Secret) }

@@ -144,6 +144,8 @@ function Update-SoftSelection {
                 $r.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'BtnBrush')
                 $r.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'AccentBrush')
             }
+            # carte (vignettes, grille) : fond et contour de carte remis ; ligne : transparents
+            elseif ($r.Uid -eq 'tile') { $r.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'BgBrush'); $r.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'LineBrush') }
             else { $r.Background = [Windows.Media.Brushes]::Transparent; $r.BorderBrush = [Windows.Media.Brushes]::Transparent }
         }
     }
@@ -180,6 +182,12 @@ function Show-SoftMenu($Row) {
         $mi = [Windows.Controls.MenuItem]::new(); $mi.Header = $Head; $mi.IsEnabled = $On; $mi.Tag = $Data
         if ($Act) { $mi.Add_Click($Act) }
         [void]$m.Items.Add($mi)
+    }
+    # un seul logiciel : Modifier (logiciel classique) ou Options avancées (application du Store) en tête, comme le menu « ... »
+    if ($one -and -not $sel[0].Orphan) {
+        if ($sel[0].Pfn) { & $add 'Options avancées' { param($s, $e) Show-SoftAdvanced $s.Tag } $sel[0] }
+        else { & $add 'Modifier' { param($s, $e) try { Invoke-SoftModify $s.Tag } catch { Write-UiLog "Modifier : $($_.Exception.Message)" 'ERROR' } } $sel[0] }
+        [void]$m.Items.Add([Windows.Controls.Separator]::new())
     }
     if ($up.Count) {
         $h = $(if ($one -and $up[0].Unknown) { 'Réinstaller la dernière version' } elseif ($one) { 'Mettre à jour ce logiciel' } else { "Mettre à jour les $($up.Count) logiciels sélectionnés" })
@@ -609,7 +617,9 @@ function Invoke-SoftRowRemove($App) {
 }
 function Get-SoftRowEntry($App, [bool]$Avail) {
     $k = Get-SoftKey $App; $ex = [bool]$SoftExcl[$k]
-    $sig = '{0}|{1}|{2}|{3}|{4}|{5}|{6}|{7}' -f $App.Name, $ex, $App.From, $App.To, $App.SrcLabel, $App.Unknown, $App.Orphan, $App.Id
+    # liste détaillée (Mes applications, affichage Liste) : logo, version · éditeur · date, taille
+    $rich = $SoftUI.Filter -eq 'All' -and $SoftUI.View -eq 'List'; $meta = Get-SoftMeta $App
+    $sig = '{0}|{1}|{2}|{3}|{4}|{5}|{6}|{7}|{8}|{9}' -f $App.Name, $ex, $App.From, $App.To, $App.SrcLabel, $App.Unknown, $App.Orphan, $App.Id, $rich, [bool]$meta
     $e = $SoftUI.RowCache[$k]
     if ($e -and $e.Sig -eq $sig) {
         # réutilisation : colonne DISPONIBLE selon l'onglet, cellule SOURCE / ÉTAT remise à l'état de l'inventaire
@@ -648,7 +658,16 @@ function Get-SoftRowEntry($App, [bool]$Avail) {
         $tg.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'WarnFgBrush')
         [void]$hp.Children.Add($tg); [void]$nm.Children.Add($hp)
     } else { [void]$nm.Children.Add($t1) }
-    if ($App.Id -and $App.Id -ne $App.Name) {
+    if ($rich) {
+        $t2 = New-Text (Get-SoftDetailText $App) 'Muted'; $t2.FontSize = 11; $t2.TextWrapping = 'NoWrap'; $t2.TextTrimming = 'CharacterEllipsis'; $t2.ToolTip = "$($App.Id)"
+        [void]$nm.Children.Add($t2)
+        $dk = [Windows.Controls.DockPanel]::new()
+        $lg = Get-SoftLogo $App 28; $lg.Margin = New-Thickness 2 0 12 0; [Windows.Controls.DockPanel]::SetDock($lg, 'Left'); [void]$dk.Children.Add($lg)
+        $szt = New-Text $(if ($meta) { Format-SoftSize ([long]$meta.Size) } else { '' }) 'Muted'; $szt.VerticalAlignment = 'Center'; $szt.Margin = New-Thickness 10 0 10 0; [Windows.Controls.DockPanel]::SetDock($szt, 'Right'); [void]$dk.Children.Add($szt)
+        $nm.VerticalAlignment = 'Center'; [void]$dk.Children.Add($nm)
+        $nm = $dk
+    }
+    elseif ($App.Id -and $App.Id -ne $App.Name) {
         $t2 = New-Text "$($App.Id)" 'Muted'
         $t2.FontSize = 11
         $t2.TextWrapping = 'NoWrap'
@@ -678,6 +697,8 @@ function Get-SoftRowEntry($App, [bool]$Avail) {
     foreach ($x in $bMod, $bRm) { $x.MinWidth = 0; $x.Height = 26; $x.Padding = New-Thickness 8 0 8 0; $x.Margin = New-Thickness 4 0 0 0; $x.DataContext = $App; [void]$acts.Children.Add($x) }
     $bMod.Add_Click({ param($s, $e) $e.Handled = $true; try { Invoke-SoftModify $s.DataContext } catch { Write-UiLog "Modifier / réparer : $($_.Exception.Message)" 'ERROR' } })
     $bRm.Add_Click({ param($s, $e) $e.Handled = $true; try { Invoke-SoftRowRemove $s.DataContext } catch { Write-UiLog "Désinstaller : $($_.Exception.Message)" 'ERROR' } })
+    # liste détaillée : menu « ... » comme Paramètres (Modifier ou Options avancées, Désinstaller) à la place des 2 boutons
+    if ($rich) { $bMod.Visibility = 'Collapsed'; $bRm.Visibility = 'Collapsed'; [void]$acts.Children.Add((New-SoftDotsButton $row $true)) }
     $cc = [Windows.Controls.Grid]::new(); [void]$cc.Children.Add($c4); [void]$cc.Children.Add($acts); [Windows.Controls.Grid]::SetColumn($cc, 3)
     foreach ($x in $nm, $c2, $c3, $cc, $c5) { [void]$g.Children.Add($x) }
     if ($ex) { $g.Opacity = 0.6 }
@@ -709,9 +730,10 @@ function Get-SoftRowEntry($App, [bool]$Avail) {
 # ajout de lignes à la liste (au plus $Max), depuis la file de la vue courante
 function Add-SoftRow($Todo, [bool]$Avail, [int]$Max) {
     $n = 0
+    $tiles = $SoftUI.Filter -eq 'All' -and $SoftUI.View -in 'Tiles', 'Table' -and $SoftUI.TileHost; $big = $SoftUI.View -eq 'Tiles'
     while ($Todo.Count -and $n -lt $Max) {
-        $a = $Todo.Dequeue(); $e = Get-SoftRowEntry $a $Avail
-        [void]$SoftUI.List.Children.Add($e.Row); $SoftUI.Rows[$e.Key] = $e.Row; $SoftUI.SrcCells["$($a.Id)"] = $e.C4; $n++
+        $a = $Todo.Dequeue(); $e = $(if ($tiles) { New-SoftTile $a $big } else { Get-SoftRowEntry $a $Avail })
+        if ($tiles) { [void]$SoftUI.TileHost.Children.Add($e.Row) } else { [void]$SoftUI.List.Children.Add($e.Row) } $SoftUI.Rows[$e.Key] = $e.Row; $SoftUI.SrcCells["$($a.Id)"] = $e.C4; $n++
         Update-WinTextZoom $SoftUI.Win $e.Row
     }
 }
@@ -834,7 +856,13 @@ function Update-SoftView {
     $SoftUI.FBloat.Visibility = $(if ($SoftUI.Filter -eq 'All' -and $nBl) { 'Visible' } else { 'Collapsed' })
     $SoftUI.FBloat.Content = 'Bloatwares ({0})' -f $nBl; $SoftUI.FBloat.Tag = $(if ($SoftUI.BloatOnly) { 'on' } else { '' })
     if ($SoftUI.Filter -eq 'All' -and $SoftUI.BloatOnly) { $show = @($show | Where-Object { Get-SoftAppx $_ }) }
+    # Mes applications : tri et affichage choisis (liste détaillée, vignettes, tableau), détails lus en arrière-plan si absents
+    Update-SoftViewBar
+    if ($SoftUI.Filter -eq 'All') { $show = @(Get-SoftSorted $show); try { Start-SoftMeta } catch { Write-Ignored 'Détails des logiciels' $_ } }
     $SoftUI.List.Children.Clear(); $SoftUI.Rows = @{}; $SoftUI.Order = [Collections.ArrayList]::new(); $SoftUI.SrcCells = @{}
+    $SoftUI.TileHost = $null
+    if ($SoftUI.Filter -eq 'All' -and $SoftUI.View -in 'Tiles', 'Table') { $SoftUI.TileHost = [Windows.Controls.WrapPanel]::new(); [void]$SoftUI.List.Children.Add($SoftUI.TileHost); $SoftUI.Head.Visibility = 'Collapsed' }
+    $SoftUI.H0.Text = $(if ($SoftUI.Filter -eq 'All' -and $SoftUI.View -eq 'List') { 'NOM  ·  VERSION, ÉDITEUR, DATE D''INSTALLATION, TAILLE' } else { 'NOM' })
     if (-not $SoftUI.SelSet) { $SoftUI.SelSet = [Collections.Generic.HashSet[string]]::new() }
     # nouvel inventaire : lignes conservées de l'inventaire précédent libérées
     # lignes gardées d'un inventaire à l'autre (signature : nom, versions, source...) ; lignes des logiciels disparus libérées
