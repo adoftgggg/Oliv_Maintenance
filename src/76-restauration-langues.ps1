@@ -139,6 +139,9 @@ function Update-LangCard {
             $pb = New-Button 'Mettre en principale'; $pb.Height = 30; $pb.Padding = New-Thickness 10 0 10 0; $pb.Margin = New-Thickness 0 0 6 0; $pb.Tag = "$($l.LanguageTag)"
             $pb.ToolTip = 'Place cette langue en tête : langue préférée des applications et, si son pack d''affichage est installé, langue de Windows à la prochaine ouverture de session.'
             $pb.Add_Click({ param($s, $e) Set-PrimaryUserLanguage "$($s.Tag)" }); [void]$bp1.Children.Add($pb)
+            $pb.Resources['Hl'] = $blk
+            $pb.Add_MouseEnter({ param($s, $e) $s.Resources['Hl'].SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'HoverBrush') })
+            $pb.Add_MouseLeave({ param($s, $e) $s.Resources['Hl'].Background = $null })
             [void]$bp1.Children.Add($rb)
             [Windows.Controls.Grid]::SetColumn($bp1, 1); [void]$g.Children.Add($bp1)
         }
@@ -526,13 +529,6 @@ function Add-WinLangSection($B, $List) {
     $hb = New-Button $(if ($off) { 'Réactiver' } else { 'Désactiver' }); $hb.Height = 30; $hb.Padding = New-Thickness 10 0 10 0; $hb.Tag = $off
     $hb.Add_Click({ param($s, $e) Set-LangHotkey ([bool]$s.Tag) })
     [Windows.Controls.Grid]::SetColumn($hb, 1); [void]$r.Children.Add($hb)
-    # copie vers l'écran d'accueil et les nouveaux comptes (Windows 11, administrateur)
-    if (Get-Command Copy-UserInternationalSettingsToSystem -ErrorAction SilentlyContinue) {
-        $r = New-LangRow $B 'Écran d''accueil et nouveaux comptes : reprendre l''affichage, les claviers et le format de ce compte'
-        $cb = New-Button 'Appliquer'; $cb.Height = 30; $cb.Padding = New-Thickness 10 0 10 0
-        $cb.Add_Click({ Copy-LangToSystem })
-        [Windows.Controls.Grid]::SetColumn($cb, 1); [void]$r.Children.Add($cb)
-    }
 }
 function Set-UserFormat([string]$Tag) {
     if (-not (Test-LangSameUser)) { return }
@@ -554,16 +550,6 @@ function Set-LangHotkey([bool]$Enable) {
         Add-SessionEvent 'Réglages' 'Raccourci de clavier' $w 'ok'
     } catch { Write-UiLog "Raccourci de clavier : $($_.Exception.Message)" 'ERROR'; Show-Info "Changement impossible : $($_.Exception.Message)" 'Error' }
     Update-LangCard
-}
-function Copy-LangToSystem {
-    if (-not (Test-LangSameUser)) { return }
-    if (-not (Confirm-Action "Appliquer la langue d'affichage, les claviers et le format régional de $UserName à l'écran d'accueil, aux comptes système et aux comptes créés ensuite ?`n`nEffet au prochain redémarrage. Les comptes existants ne sont pas modifiés.")) { return }
-    try {
-        Copy-UserInternationalSettingsToSystem -WelcomeScreen $true -NewUser $true -ErrorAction Stop
-        Write-UiLog 'Langues : réglages copiés vers l''écran d''accueil et les nouveaux comptes (effet au redémarrage).' 'OK'
-        Add-SessionEvent 'Réglages' 'Langues' 'copiées vers l''écran d''accueil et les nouveaux comptes' 'ok'
-        Show-Info 'Réglages copiés : écran d''accueil et nouveaux comptes à jour au prochain redémarrage.' 'Ok'
-    } catch { Write-UiLog "Langues : copie vers le système - $($_.Exception.Message)" 'ERROR'; Show-Info "Copie impossible : $($_.Exception.Message)" 'Error' }
 }
 # pack d'affichage : Install-Language (Windows Update, plusieurs minutes) en arrière-plan, puis langue d'affichage du compte
 $WinLangScript = @'

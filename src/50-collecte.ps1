@@ -165,8 +165,17 @@ try {
     } catch {}
     $slow.VolDisk = @{}; foreach ($k in $vd.Keys) { $slow.VolDisk[$k] = @($vd[$k]) }
     $slow.Disks = @(Get-CimInstance -Namespace 'root/Microsoft/Windows/Storage' -ClassName MSFT_PhysicalDisk -ErrorAction Stop | Sort-Object { [int]"$($_.DeviceId)" } | ForEach-Object {
-        $id = "$($_.DeviceId)"
-        @{ Id = $id; Name = "$($_.FriendlyName)"; Media = $MediaFr[[int]$_.MediaType]; Bus = $BusFr[[int]$_.BusType]; Size = [double]$_.Size; Health = $HealthEn[[int]$_.HealthStatus]
+        # disque gardé dans $pd : dans un catch, $_ devient l'erreur (avant : disques perdus dès qu'une lecture échouait)
+        $pd = $_; $id = "$($pd.DeviceId)"
+        # usure et température (journal SMART/Health NVMe, sinon compteurs de fiabilité Windows) : $null si non fournis
+        $wear = $null; $temp = $null
+        if ([int]$pd.BusType -eq 17) {
+            try { $nv = [_OlivM.Nvme]::HealthLog([int]$id); if ($nv) { $wear = [int]$nv[5]; $t = [int]([BitConverter]::ToUInt16($nv, 1)) - 273; if ($t -gt 0 -and $t -lt 150) { $temp = $t } } } catch { $nv = $null }
+        }
+        if ($null -eq $wear -or $null -eq $temp) {
+            try { $rc = Get-StorageReliabilityCounter -PhysicalDisk $pd -ErrorAction Stop; if ($null -eq $wear -and $rc.Wear -gt 0) { $wear = [int]$rc.Wear }; if ($null -eq $temp -and $rc.Temperature -gt 0) { $temp = [int]$rc.Temperature } } catch { $rc = $null }
+        }
+        @{ Id = $id; Name = "$($pd.FriendlyName)"; Media = $MediaFr[[int]$pd.MediaType]; Bus = $BusFr[[int]$pd.BusType]; Size = [double]$pd.Size; Health = $HealthEn[[int]$pd.HealthStatus]; Wear = $wear; Temp = $temp
            Letters = (@($vd.Keys | Where-Object { $id -in $vd[$_] } | Sort-Object) -join ', ') } })
 } catch { $slow.Disks = @() }
 Publish-InfoSlow $slow

@@ -645,6 +645,41 @@ function Get-StartupEntry {
     }
     $list | Sort-Object Name
 }
+# Impact au démarrage (colonne « Impact » du Gestionnaire des tâches) : mesures CPU et disque de chaque programme lancé
+# à l'ouverture de session, relevées par Windows (WDI) dans System32\wdi\LogFiles\StartupInfo\<SID>_StartupInfo<n>.xml.
+# Seuils Microsoft : élevé > 1 s de CPU ou > 3 Mo de disque ; moyen 300 ms - 1 s ou 300 Ko - 3 Mo ; faible en dessous.
+# Unités supposées (non documentées) : CpuUsage en microsecondes, DiskUsage en octets ; moyenne des relevés disponibles.
+function Get-StartupImpactMap {
+    $m = @{}
+    $dir = "$env:windir\System32\wdi\LogFiles\StartupInfo"
+    $files = @(Get-ChildItem -LiteralPath $dir -Filter "$($UserSid)_StartupInfo*.xml" -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending)
+    $acc = @{}
+    foreach ($f in $files) {
+        try {
+            $x = [xml][IO.File]::ReadAllText($f.FullName)
+            foreach ($p in @($x.SelectNodes("//*[local-name()='Process']"))) {
+                $n = [IO.Path]::GetFileName("$($p.GetAttribute('Name'))").ToLower(); if (-not $n) { continue }
+                $cpu = 0.0; $disk = 0.0
+                foreach ($c in @($p.ChildNodes)) { if ($c.LocalName -eq 'CpuUsage') { $cpu = [double]$c.InnerText } elseif ($c.LocalName -eq 'DiskUsage') { $disk = [double]$c.InnerText } }
+                if (-not $acc[$n]) { $acc[$n] = @{ Cpu = 0.0; Disk = 0.0; N = 0 } }
+                $acc[$n].Cpu += $cpu; $acc[$n].Disk += $disk; $acc[$n].N++
+            }
+        } catch { Write-Ignored 'Impact au démarrage' $_ }
+    }
+    foreach ($n in $acc.Keys) {
+        $a = $acc[$n]; $cpuMs = $a.Cpu / $a.N / 1000; $disk = $a.Disk / $a.N
+        $lvl = $(if ($cpuMs -gt 1000 -or $disk -gt 3MB) { 'Élevé' } elseif ($cpuMs -gt 300 -or $disk -gt 300KB) { 'Moyen' } else { 'Faible' })
+        $m[$n] = @{ Level = $lvl; CpuMs = [math]::Round($cpuMs); Disk = $disk; N = $a.N }
+    }
+    $m
+}
+# exécutable d'une commande de démarrage (guillemets, arguments, variables d'environnement) : nom de fichier en minuscules
+function Get-StartupExeName([string]$Cmd) {
+    $c = [Environment]::ExpandEnvironmentVariables($Cmd).Trim()
+    $p = $(if ($c.StartsWith('"')) { $c.Substring(1).Split('"')[0] } elseif ($c -match '^(.+?\.(exe|com|bat|cmd))\b') { $Matches[1] } else { ($c -split ' ')[0] })
+    if ($p -like '*.lnk') { try { $p = (New-Object -ComObject WScript.Shell).CreateShortcut($p).TargetPath } catch { Write-Ignored 'Raccourci' $_ } }
+    [IO.Path]::GetFileName($p).ToLower()
+}
 function Set-StartupEntry($Entry, [bool]$Enable) {
     if ($Enable) { $bytes = [byte[]](2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0) }
     else { $bytes = [byte[]](@(3, 0, 0, 0) + [BitConverter]::GetBytes([DateTime]::Now.ToFileTime())) }
@@ -750,7 +785,13 @@ function Update-StartupList {
     $StartupRows.Clear()
     # Oliv_Maintenance lui-même : tâche planifiée (absente des listes de démarrage de Windows), réglage appliqué tout de suite
     $ra = New-SettingRow 'Oliv_Maintenance' ('Tâche planifiée \Oliv_Maintenance\{0}  ·  ouverture de session, sans demande d''autorisation' -f $AutoTaskName) 'Lancement de l''application à l''ouverture de session. Windows ne montre pas cette tâche dans le Gestionnaire des tâches (onglet Démarrage) : elle se règle ici, dans Paramètres > Démarrage et raccourcis, ou par clic droit sur l''icône de la zone de notification.' 'I'
-    $ra.Badge.Visibility = 'Collapsed'
+    $imp = @{}; try { $imp = Get-StartupImpactMap } catch { Write-Ignored 'Impact au démarrage' $_ }
+    # impact de l'application elle-même : lanceur Oliv_Maintenance_<version>.exe, toutes versions confondues
+    $ia = @($imp.Keys | Where-Object { $_ -like 'oliv_maintenance*.exe' } | ForEach-Object { $imp[$_] } | Sort-Object N -Descending)[0]
+    $ra.BadgeText.Text = $(if ($ia) { "Impact $($ia.Level.ToLower())" } else { 'Impact non mesuré' })
+    $bk = $(if ($ia) { switch ($ia.Level) { 'Élevé' { 'ErrFgBrush' } 'Moyen' { 'WarnFgBrush' } default { 'OkFgBrush' } } } else { 'MutedBrush' })
+    $ra.Badge.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, $bk); $ra.BadgeText.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $bk)
+    $ra.Badge.ToolTip = $(if ($ia) { 'Mesuré par Windows aux dernières ouvertures de session : {0} ms de processeur, {1} lus ou écrits sur le disque.' -f $ia.CpuMs, (Format-SizeUi $ia.Disk) } else { 'Windows n''a pas de mesure pour l''application aux dernières ouvertures de session.' })
     $ta = [Windows.Controls.CheckBox]::new(); $ta.Style = $Window.FindResource('Toggle'); $ta.IsChecked = [bool](Get-AutoStartTask)
     $ta.Add_Click({ param($s, $e) if (-not (Switch-AutoStart ([bool]$s.IsChecked))) { $s.IsChecked = -not $s.IsChecked } })
     [void]$ra.Host.Children.Add($ta); $AutoRowUI.Toggle = $ta
@@ -764,8 +805,22 @@ function Update-StartupList {
     # 4 entrées affichées, les suivantes dans un panneau déplié par « Afficher tout (N) »
     $more = [Windows.Controls.StackPanel]::new(); $idx = 0
     foreach ($e in $entries) {
+        $im = $null; try { $im = $imp[(Get-StartupExeName $e.Command)] } catch { $im = $null }
         $r = New-SettingRow $e.Name ('{0}  ·  {1}' -f $e.Scope, $e.Command) '' 'N'
-        $r.Entry = $e; $r.Orig = $e.Enabled; $r.Current = $e.Enabled; $r.Staged = $null; $r.Badge.Visibility = 'Collapsed'
+
+        $r.Entry = $e; $r.Orig = $e.Enabled; $r.Current = $e.Enabled; $r.Staged = $null
+        # impact (Gestionnaire des tâches) dans la pastille d'état, remplacée par « À appliquer » pendant une modification ;
+        # rien pour une entrée désactivée ou sans mesure
+        # toutes les entrées ont une pastille : mesure des dernières ouvertures de session (une entrée désactivée garde sa
+        # dernière mesure si Windows l'a encore), sinon « non mesuré » comme le Gestionnaire des tâches
+        $r.Impact = $(if ($im) {
+                @{ Text = "Impact $($im.Level.ToLower())"; Brush = $(switch ($im.Level) { 'Élevé' { 'ErrFgBrush' } 'Moyen' { 'WarnFgBrush' } default { 'OkFgBrush' } })
+                   Tip = ('Mesuré par Windows aux dernières ouvertures de session ({0} relevé(s)) : {1} ms de processeur, {2} lus ou écrits sur le disque. Élevé : plus de 1 s ou 3 Mo ; moyen : 300 ms à 1 s ou 300 Ko à 3 Mo.' -f $im.N, $im.CpuMs, (Format-SizeUi $im.Disk)) }
+            } else {
+                @{ Text = 'Impact non mesuré'; Brush = 'MutedBrush'
+                   Tip = $(if ($e.Enabled) { 'Windows n''a pas encore mesuré ce programme : mesure à la prochaine ouverture de session (ou programme lancé par un autre).' } else { 'Programme désactivé : il ne se lance plus à l''ouverture de session, Windows ne peut donc pas le mesurer. Pas d''impact tant qu''il reste désactivé.' }) }
+            })
+        Set-Badge $r 'idle'
         $r.Key = "S|$($e.Approved)|$($e.ValueName)|$UserSid"
         $tg = [Windows.Controls.CheckBox]::new()
         $tg.Style = $Window.FindResource('Toggle'); $tg.IsChecked = $e.Enabled; $tg.DataContext = $r

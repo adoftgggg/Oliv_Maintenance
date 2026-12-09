@@ -286,6 +286,7 @@ function Initialize-InfoPage {
     $f['Batterie'].Parent.Parent.Visibility = 'Collapsed'
     Add-InfoCard $c $Ui.InfoLeft
 
+
     $c = New-Card 'Sécurité et stabilité' '' ([string][char]0xE9D9)
     $InfoUI.DiagPanel = [Windows.Controls.StackPanel]::new(); [void]$c.Body.Children.Add($InfoUI.DiagPanel)
     [void](Add-KV $InfoUI.DiagPanel 'État' 'analyse en cours...')
@@ -647,7 +648,7 @@ function Update-StorageLayout {
         $disks = @($s.Disks | Sort-Object { $(if ("$($_.Id)" -match '^\d+$') { [int]$_.Id } else { 999 }) })
         if ($s.VolDisk) { $vd = $s.VolDisk }
     }
-    $sig = (@($vols | ForEach-Object { "$($_.Name)|$($_.Total)" }) + @($disks | ForEach-Object { "$($_.Id)|$($_.Name)|$($_.Health)" }) + @($vd.Keys | Sort-Object | ForEach-Object { "$_=$(@($vd[$_]) -join '+')" })) -join ','
+    $sig = (@($vols | ForEach-Object { "$($_.Name)|$($_.Total)" }) + @($disks | ForEach-Object { "$($_.Id)|$($_.Name)|$($_.Health)|$($_.Wear)|$($_.Temp)" }) + @($vd.Keys | Sort-Object | ForEach-Object { "$_=$(@($vd[$_]) -join '+')" })) -join ','
     if ($sig -eq $InfoUI.VolSig) { return }
     $InfoUI.VolSig = $sig
     $InfoUI.VolPanel.Children.Clear(); $InfoUI.Vols = @{}; $InfoUI.DiskPanel.Children.Clear(); $InfoUI.StorGroups = @(); $InfoUI.StorSel = $null
@@ -664,7 +665,19 @@ function Update-StorageLayout {
         # état coloré comme partout : sain = vert, avertissement = orange, défaillant = rouge
         $st = New-SelText $h[0] $h[1]; $st.FontSize = 12
         if ($h[1] -ne 'OkFgBrush') { $st.FontWeight = [Windows.FontWeights]::SemiBold }
-        [void]$wp.Children.Add($t); [void]$wp.Children.Add($st); [void]$Parent.Children.Add($wp)
+        [void]$wp.Children.Add($t); [void]$wp.Children.Add($st)
+        # usure (orange dès 80 %, rouge dès 100 %) et température (orange dès 60 °C, rouge dès 70 °C), lecture seule
+        if ($null -ne $D.Wear) {
+            $wb = $(if ($D.Wear -ge 100) { 'ErrFgBrush' } elseif ($D.Wear -ge 80) { 'WarnFgBrush' } else { 'MutedBrush' })
+            $w = New-SelText ($sep + 'usure ' + $D.Wear + ' %') $wb; $w.FontSize = 12; $w.ToolTip = 'Part de l''endurance prévue par le fabricant déjà consommée (SSD). 100 % : fin de vie théorique, disque à remplacer.'
+            [void]$wp.Children.Add($w)
+        }
+        if ($null -ne $D.Temp) {
+            $tb = $(if ($D.Temp -ge 70) { 'ErrFgBrush' } elseif ($D.Temp -ge 60) { 'WarnFgBrush' } else { 'MutedBrush' })
+            $w = New-SelText ($sep + $D.Temp + ' °C') $tb; $w.FontSize = 12; $w.ToolTip = 'Température actuelle du disque. Rapport complet : carte Disques et batterie > État de santé des disques (SMART).'
+            [void]$wp.Children.Add($w)
+        }
+        [void]$Parent.Children.Add($wp)
     }
     # survol comme les lignes clé / valeur (HoverPlain) : même retrait de texte (38 + 8 = 46) et même marge à droite
     $hoverWrap = {

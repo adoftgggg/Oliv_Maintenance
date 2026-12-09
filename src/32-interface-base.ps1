@@ -586,7 +586,11 @@ function Set-Badge($R, [string]$State) {
     }
     # applications au démarrage : moment d'effet identique pour toutes (indiqué une fois dans l'en-tête de la carte),
     # pastille affichée seulement quand une modification est en attente ou vient d'être appliquée
-    $R.Badge.Visibility = $(if ($R.Entry -and $State -eq 'idle') { 'Collapsed' } else { 'Visible' })
+    # au repos, la même pastille montre l'impact au démarrage (R.Impact) ; masquée sans mesure
+    $imp = $(if ($R.Entry -and $State -eq 'idle') { $R.Impact } else { $null })
+    $R.Badge.Visibility = $(if ($R.Entry -and $State -eq 'idle' -and -not $imp) { 'Collapsed' } else { 'Visible' })
+    if ($imp) { $txt = $imp.Text }
+    $R.Badge.ToolTip = $(if ($imp) { $imp.Tip } else { $null })
     $R.BadgeText.Text = $txt
     if ($State -eq 'staged') { $R.Row.Background = New-Brush '#2ED97706' } else { $R.Row.ClearValue([Windows.Controls.Border]::BackgroundProperty) }
     if ($bg) {
@@ -596,6 +600,7 @@ function Set-Badge($R, [string]$State) {
         $R.Badge.Background = [Windows.Media.Brushes]::Transparent
         $R.Badge.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'LineBrush')
         $R.BadgeText.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush')
+        if ($imp) { $R.Badge.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, $imp.Brush); $R.BadgeText.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $imp.Brush) }
     }
 }
 
