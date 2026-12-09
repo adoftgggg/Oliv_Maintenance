@@ -165,20 +165,28 @@ try {
     } catch {}
     $slow.VolDisk = @{}; foreach ($k in $vd.Keys) { $slow.VolDisk[$k] = @($vd[$k]) }
     $slow.Disks = @(Get-CimInstance -Namespace 'root/Microsoft/Windows/Storage' -ClassName MSFT_PhysicalDisk -ErrorAction Stop | Sort-Object { [int]"$($_.DeviceId)" } | ForEach-Object {
-        # disque gardé dans $pd : dans un catch, $_ devient l'erreur (avant : disques perdus dès qu'une lecture échouait)
         $pd = $_; $id = "$($pd.DeviceId)"
-        # usure et température (journal SMART/Health NVMe, sinon compteurs de fiabilité Windows) : $null si non fournis
-        $wear = $null; $temp = $null
-        if ([int]$pd.BusType -eq 17) {
-            try { $nv = [_OlivM.Nvme]::HealthLog([int]$id); if ($nv) { $wear = [int]$nv[5]; $t = [int]([BitConverter]::ToUInt16($nv, 1)) - 273; if ($t -gt 0 -and $t -lt 150) { $temp = $t } } } catch { $nv = $null }
-        }
-        if ($null -eq $wear -or $null -eq $temp) {
-            try { $rc = Get-StorageReliabilityCounter -PhysicalDisk $pd -ErrorAction Stop; if ($null -eq $wear -and $rc.Wear -gt 0) { $wear = [int]$rc.Wear }; if ($null -eq $temp -and $rc.Temperature -gt 0) { $temp = [int]$rc.Temperature } } catch { $rc = $null }
-        }
-        @{ Id = $id; Name = "$($pd.FriendlyName)"; Media = $MediaFr[[int]$pd.MediaType]; Bus = $BusFr[[int]$pd.BusType]; Size = [double]$pd.Size; Health = $HealthEn[[int]$pd.HealthStatus]; Wear = $wear; Temp = $temp
+        @{ Id = $id; Name = "$($pd.FriendlyName)"; Media = $MediaFr[[int]$pd.MediaType]; Bus = $BusFr[[int]$pd.BusType]; Size = [double]$pd.Size; Health = $HealthEn[[int]$pd.HealthStatus]; Wear = $null; Temp = $null; Bus17 = ([int]$pd.BusType -eq 17); Cim = $pd
            Letters = (@($vd.Keys | Where-Object { $id -in $vd[$_] } | Sort-Object) -join ', ') } })
 } catch { $slow.Disks = @() }
+# disques publiés d'abord sans usure ni température (avant : lecture SMART dans la même passe, disques absents de l'Accueil
+# si elle bloquait ou échouait), puis complétés dans une 2e passe, disque par disque, sans jamais faire échouer la 1re
+$cims = @{}; foreach ($d in @($slow.Disks)) { $cims[$d.Id] = $d.Cim; $d.Remove('Cim') }
 Publish-InfoSlow $slow
+$upd = $false
+foreach ($d in @($slow.Disks)) {
+    try {
+        $wear = $null; $temp = $null
+        if ($d.Bus17) {
+            try { $nv = [_OlivM.Nvme]::HealthLog([int]$d.Id); if ($nv) { $wear = [int]$nv[5]; $t = [int]([BitConverter]::ToUInt16($nv, 1)) - 273; if ($t -gt 0 -and $t -lt 150) { $temp = $t } } } catch { $nv = $null }
+        }
+        if (($null -eq $wear -or $null -eq $temp) -and $cims[$d.Id]) {
+            try { $rc = Get-StorageReliabilityCounter -PhysicalDisk $cims[$d.Id] -ErrorAction Stop; if ($null -eq $wear -and $rc.Wear -gt 0) { $wear = [int]$rc.Wear }; if ($null -eq $temp -and $rc.Temperature -gt 0) { $temp = [int]$rc.Temperature } } catch { $rc = $null }
+        }
+        if ($null -ne $wear -or $null -ne $temp) { $d.Wear = $wear; $d.Temp = $temp; $upd = $true }
+    } catch { $upd = $upd }
+}
+if ($upd) { Publish-InfoSlow @{ Disks = @($slow.Disks) } }
 '@
 
 # Runspace d'arrière-plan (stratégie d'exécution levée, table $Sync partagée) : @{ PS ; Handle }

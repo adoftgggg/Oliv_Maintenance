@@ -641,7 +641,12 @@ function Update-Printer {
 # Disque physique : état, type et taille en colonnes alignées (le texte complet reste dans la ligne pour la copie)
 # Stockage regroupé par disque physique (ordre des numéros de disque) : en-tête du disque (modèle, état, type, taille)
 # puis ses volumes ; survol = groupe surligné, textes sélectionnables. Volumes sans disque connu à la fin.
+# erreur pendant le dessin : signature effacée, la carte est redessinée au prochain passage (avant : disques absents jusqu'au
+# redémarrage de l'application)
 function Update-StorageLayout {
+    try { Update-StorageLayoutCore } catch { $InfoUI.VolSig = ''; Write-FileLog "Accueil, stockage : $($_.Exception.Message)" 'WARN' }
+}
+function Update-StorageLayoutCore {
     $vols = @($Sync.Vols); $s = $Sync.InfoSlow
     $disks = @(); $vd = @{}
     if ($s -and $null -ne $s.Disks) {
@@ -666,7 +671,9 @@ function Update-StorageLayout {
         $st = New-SelText $h[0] $h[1]; $st.FontSize = 12
         if ($h[1] -ne 'OkFgBrush') { $st.FontWeight = [Windows.FontWeights]::SemiBold }
         [void]$wp.Children.Add($t); [void]$wp.Children.Add($st)
-        # usure (orange dès 80 %, rouge dès 100 %) et température (orange dès 60 °C, rouge dès 70 °C), lecture seule
+        # usure (orange dès 80 %, rouge dès 100 %) et température (orange dès 60 °C, rouge dès 70 °C), lecture seule ;
+        # une erreur ici ne fait jamais disparaître la ligne du disque
+        try {
         if ($null -ne $D.Wear) {
             $wb = $(if ($D.Wear -ge 100) { 'ErrFgBrush' } elseif ($D.Wear -ge 80) { 'WarnFgBrush' } else { 'MutedBrush' })
             $w = New-SelText ($sep + 'usure ' + $D.Wear + ' %') $wb; $w.FontSize = 12; $w.ToolTip = 'Part de l''endurance prévue par le fabricant déjà consommée (SSD). 100 % : fin de vie théorique, disque à remplacer.'
@@ -677,6 +684,7 @@ function Update-StorageLayout {
             $w = New-SelText ($sep + $D.Temp + ' °C') $tb; $w.FontSize = 12; $w.ToolTip = 'Température actuelle du disque. Rapport complet : carte Disques et batterie > État de santé des disques (SMART).'
             [void]$wp.Children.Add($w)
         }
+        } catch { Write-Ignored 'Usure et température des disques' $_ }
         [void]$Parent.Children.Add($wp)
     }
     # survol comme les lignes clé / valeur (HoverPlain) : même retrait de texte (38 + 8 = 46) et même marge à droite
