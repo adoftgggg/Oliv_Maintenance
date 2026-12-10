@@ -66,11 +66,29 @@ try {
     $pkList = $null
     try { $pkList = @(Get-WinGetPackage -ErrorAction Stop) }
     catch {
-        if ("$($_.Exception.Message)" -notmatch '2147023174|800706BA|create instance') { throw }
-        $Sync.WgStatus = 'réparation de winget (service indisponible)'
+        # « An error occurred while connecting to the catalog » : une source de winget injoignable (msstore le plus souvent :
+        # filtrage web, proxy, accord de source jamais accepté) ou index de la source winget abîmé. Dans l'ordre : catalogue
+        # winget seul (sans Microsoft Store), puis réinitialisation des sources (winget source reset --force) et nouvel essai
+        if ("$($_.Exception.Message)" -match 'connecting to the catalog|0x8A15000F|0x8A150044') {
+            $Sync.WgStatus = 'catalogue Microsoft Store injoignable : inventaire par le catalogue winget seul'
+            try { $pkList = @(Get-WinGetPackage -Source winget -ErrorAction Stop); $r.Installed += 'catalogue Microsoft Store injoignable, ignoré' }
+            catch {
+                $Sync.WgStatus = 'réinitialisation des sources de winget'
+                try { & $wg source reset --force --disable-interactivity 2>&1 | Out-Null; & $wg source update --disable-interactivity 2>&1 | Out-Null; $r.Installed += 'sources de winget réinitialisées' } catch { $null = $_ }
+                try { $pkList = @(Get-WinGetPackage -ErrorAction Stop) }
+                catch {
+                    try { $pkList = @(Get-WinGetPackage -Source winget -ErrorAction Stop) }
+                    catch { throw 'catalogues winget injoignables depuis ce poste (même après réinitialisation des sources) : vérifier l''accès à cdn.winget.microsoft.com et storeedgefd.dsx.mp.microsoft.com (proxy, filtrage web, pare-feu), puis relancer la recherche.' }
+                }
+            }
+        }
+        elseif ("$($_.Exception.Message)" -notmatch '2147023174|800706BA|create instance') { throw }
+        else {
+                    $Sync.WgStatus = 'réparation de winget (service indisponible)'
         try { Repair-WinGetPackageManager -Latest -Force -ErrorAction Stop | Out-Null; $r.Installed += 'réparation de winget' } catch { $null = $_ }
         try { $pkList = @(Get-WinGetPackage -ErrorAction Stop) }
         catch { throw 'le service winget ne répond pas (0x800706BA) malgré une réparation automatique : mettre à jour « Programme d''installation d''application » (App Installer) dans le Microsoft Store, puis relancer la recherche.' }
+        }
     }
     foreach ($pk in $pkList) {
         $from = "$($pk.InstalledVersion)"; $to = $null; $unk = $false; $last = "$(@($pk.AvailableVersions)[0])"
