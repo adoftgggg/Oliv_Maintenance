@@ -27,6 +27,24 @@ function Compare-Ver([string]$A, [string]$B) {
     }
     0
 }
+# « winget list » lu en tableau (colonnes repérées par la ligne d'en-tête au-dessus des tirets, en-têtes anglais ou
+# français) ; objets aux mêmes propriétés que Get-WinGetPackage (Id, Name, InstalledVersion, AvailableVersions,
+# IsUpdateAvailable, Source)
+function Get-WgCliList([string]$Wg) {
+    $old = [Console]::OutputEncoding; [Console]::OutputEncoding = [Text.Encoding]::UTF8
+    try { $lines = @(& $Wg list --accept-source-agreements --disable-interactivity 2>$null | ForEach-Object { ("$_" -split "`r")[-1] }) } finally { [Console]::OutputEncoding = $old }
+    $d = -1; for ($i = 1; $i -lt $lines.Count; $i++) { if ($lines[$i] -match '^-{10,}\s*$') { $d = $i; break } }
+    if ($d -lt 1) { return @() }
+    $h = $lines[$d - 1]; $cols = @([regex]::Matches($h, '\S+') | ForEach-Object { @{ N = $_.Value; P = $_.Index } })
+    if ($cols.Count -lt 3) { return @() }
+    $cut = { param($L, $k) $st = $cols[$k].P; if ($st -ge $L.Length) { return '' }; $en = $(if ($k + 1 -lt $cols.Count) { [math]::Min($L.Length, $cols[$k + 1].P) } else { $L.Length }); $L.Substring($st, $en - $st).Trim() }
+    $iAv = -1; $iSrc = -1; for ($k = 3; $k -lt $cols.Count; $k++) { if ($cols[$k].N -match '^(Available|Disponible)$') { $iAv = $k } elseif ($cols[$k].N -match '^Source$') { $iSrc = $k } }
+    @(for ($i = $d + 1; $i -lt $lines.Count; $i++) {
+        $l = $lines[$i]; if ($l.Length -lt $cols[2].P -or $l -match '^\d+ (upgrades|mises)') { continue }
+        $av = $(if ($iAv -ge 0) { & $cut $l $iAv } else { '' })
+        [pscustomobject]@{ Name = (& $cut $l 0) -replace ('{0}$' -f [char]0x2026), ''; Id = & $cut $l 1; InstalledVersion = & $cut $l 2; AvailableVersions = @($(if ($av) { $av })); IsUpdateAvailable = [bool]$av; Source = $(if ($iSrc -ge 0) { & $cut $l $iSrc } else { $(if ($av) { 'winget' } else { '' }) }) }
+    })
+}
 function Get-NormName([string]$N) { ($N.ToLower() -replace '[^a-z0-9]', '') }
 # nom sans version, architecture ni édition (« 7-Zip 23.01 (x64) » -> « 7-Zip ») pour la recherche dans le catalogue
 function Get-BaseName([string]$N) {
@@ -78,7 +96,14 @@ try {
                 try { $pkList = @(Get-WinGetPackage -ErrorAction Stop) }
                 catch {
                     try { $pkList = @(Get-WinGetPackage -Source winget -ErrorAction Stop) }
-                    catch { throw 'catalogues winget injoignables depuis ce poste (même après réinitialisation des sources) : vérifier l''accès à cdn.winget.microsoft.com et storeedgefd.dsx.mp.microsoft.com (proxy, filtrage web, pare-feu), puis relancer la recherche.' }
+                    catch {
+                        # module refusé mais winget en ligne de commande fonctionnel (constaté : le module passe par le service
+                        # COM de winget, la commande non) : liste lue dans le tableau de « winget list »
+                        $Sync.WgStatus = 'inventaire par winget en ligne de commande'
+                        $pkList = @(Get-WgCliList $wg)
+                        if (-not $pkList.Count) { throw 'catalogues winget injoignables depuis ce poste (même après réinitialisation des sources) : vérifier l''accès à cdn.winget.microsoft.com et storeedgefd.dsx.mp.microsoft.com (proxy, filtrage web, pare-feu), puis relancer la recherche.' }
+                        $r.Installed += 'inventaire par winget en ligne de commande (module PowerShell refusé)'
+                    }
                 }
             }
         }
