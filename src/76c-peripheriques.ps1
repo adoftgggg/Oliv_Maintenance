@@ -28,6 +28,7 @@ function New-HwPage {
         [void]$Ui.HwRight.Children.Add($c.Card)
     }
     try { New-SoundCard } catch { Write-Ignored 'Son' $_ }
+    try { New-TestCard } catch { Write-Ignored 'Tests' $_ }
     try { Update-MouseCard } catch { Write-Ignored 'Souris' $_ }; try { Update-KeysCard } catch { Write-Ignored 'Clavier' $_ }; Start-BtRead
     try { Update-CardVisibility 'Hw' } catch { Write-Ignored 'Cartes masquées' $_ }
 }

@@ -283,6 +283,9 @@ try {
         }
     }
 } catch { $null = $_ }
+# ventilateurs des cartes NVIDIA (tr/min, NVAPI) ; batterie (température si le contrôleur la donne, puissance signée)
+try { $k = 0; $r.Fans = @([_OlivM.NvTemp]::Fans() | ForEach-Object { if ($_ -ge 0) { @{ N = $(if ($nvN.Count -gt $k) { $nvN[$k] } else { 'NVIDIA' }); V = [int]$_ } }; $k++ }) } catch { $r.Fans = @() }
+try { $r.Bat = @([_OlivM.Bat]::Read() | ForEach-Object { $p = "$_" -split '\|'; @{ T = $(if ($p[0]) { [int]$p[0] } else { $null }); W = $(if ($p[1]) { [math]::Round([double]$p[1] / 1000, 1) } else { $null }); S = $p[2] } }) } catch { $r.Bat = @() }
 $Sync.MonTemp = $r
 '@
 $BgJobDone['MonTemp'] = {
@@ -674,37 +677,47 @@ $BgJobDone['PawnSetup'] = {
 
 # Carte Températures de l'Accueil : une section par composant, une ligne par capteur (nom, jauge 20-100 °C, actuel,
 # min, max). Lignes reconstruites seulement quand la liste des capteurs change, sinon valeurs mises à jour en place.
-function Get-TempBrush([int]$V) { $(if ($V -ge 90) { 'ErrFgBrush' } elseif ($V -ge 75) { 'WarnFgBrush' } else { 'OkFgBrush' }) }
+# Carte Températures de l'Accueil : une section par composant, une ligne par capteur (nom, mini-courbe des 60 dernières
+# secondes, jauge, actuel, min, max). Lignes reconstruites seulement quand la liste des capteurs change.
+# Unités : °C (jauge = part de la limite du composant, couleurs de seuil), tr/min (jauge sur 3 000), W (jauge sur 100).
 function Update-TempCard($R) {
     $p = $InfoUI.TempPanel; if (-not $p) { return }
     $sec = [Collections.Generic.List[object]]::new()
-    # nom réel du processeur (ligne Processeur de la carte Matériel, sans le détail cœurs / threads)
     $cn = ("$($InfoUI.F['Processeur'].Text)" -split '\s+·\s+')[0].Trim(); if (-not $cn) { $cn = 'Processeur' }
     $cpu = @(); if ($null -ne $R.Cpu) { $cpu += @{ N = $cn; T = $R.Cpu } }
     foreach ($x in @($R.Ccd)) { if ($x) { $cpu += @{ N = "$($x.N)"; T = $x.T; Sub = $true } } }
     foreach ($x in @($R.Cores)) { if ($x) { $cpu += @{ N = "$($x.N)"; T = $x.T; Sub = $true } } }
-    if ($cpu.Count -or $R.PawnMissing) { $sec.Add(@{ H = 'Processeur'; Sub = "$($InfoUI.F['Processeur'].Text)"; L = $cpu; Pawn = [bool]$R.PawnMissing }) }
-    $gn = ("$($InfoUI.F['Carte graphique'].Text)" -split '\s{2,}|\s+·\s+')[0].Trim()
-    $g = @(@($R.Gpu) | Where-Object { $_ }); if ($g.Count) { $sec.Add(@{ H = 'Carte graphique'; L = @($g | ForEach-Object { @{ N = $_.N; T = $_.T } }) }) }
-    $d = @(@($R.Disk) | Where-Object { $_ }); if ($d.Count) { $sec.Add(@{ H = 'Stockage'; L = $d }) }
-    # limite par composant (jauge = part de cette limite ; orange à limite - 15 °C, rouge à la limite) : processeur
-    # 90 °C (Tjmax des Ryzen 5000 de bureau, AMD), carte graphique 90 °C, disques 70 °C (limite courante des SSD et HDD)
-    foreach ($s0 in $sec) { $lim = $(if ($s0.H -eq 'Stockage') { 70 } else { 90 }); foreach ($x in $s0.L) { $x.Lim = $lim } }
+    if ($cpu.Count -or $R.PawnMissing) { $sec.Add(@{ H = 'Processeur'; L = $cpu; Pawn = [bool]$R.PawnMissing; Lim = 90 }) }
+    $g = @(@($R.Gpu) | Where-Object { $_ }); if ($g.Count) { $sec.Add(@{ H = 'Carte graphique'; L = @($g | ForEach-Object { @{ N = $_.N; T = $_.T } }); Lim = 90 }) }
+    $f = @(@($R.Fans) | Where-Object { $_ }); if ($f.Count) { $sec.Add(@{ H = 'Ventilateurs'; L = @($f | ForEach-Object { @{ N = $_.N; T = $_.V; U = 'tr/min' } }); Lim = 3000 }) }
+    $d = @(@($R.Disk) | Where-Object { $_ }); if ($d.Count) { $sec.Add(@{ H = 'Stockage'; L = $d; Lim = 70 }) }
+    $bl = @(); $bi = 0
+    foreach ($x in @($R.Bat | Where-Object { $_ })) { $bi++; $sfx = $(if (@($R.Bat).Count -gt 1) { " $bi" } else { '' })
+        if ($null -ne $x.T) { $bl += @{ N = "Batterie$sfx"; T = $x.T; Lim = 60 } }
+}
+    if ($bl.Count) { $sec.Add(@{ H = 'Batterie'; L = $bl; Lim = 60 }) }
     if (-not $sec.Count) { if ($p.Children.Count -eq 1 -and $p.Children[0] -is [Windows.Controls.TextBlock]) { $p.Children[0].Text = 'Aucun capteur de ce PC ne fournit de température à Windows.' }; return }
+    foreach ($s0 in $sec) { foreach ($x in $s0.L) { if (-not $x.U) { $x.U = '°C' }; if (-not $x.Lim) { $x.Lim = $s0.Lim } } }
+    if (-not $InfoUI.TempHist) { $InfoUI.TempHist = @{} }
     foreach ($s0 in $sec) { foreach ($x in $s0.L) { $k = "$($s0.H)|$($x.N)"
         if ($null -eq $x.T) { continue }
         if (-not $InfoUI.TempMin.ContainsKey($k) -or $x.T -lt $InfoUI.TempMin[$k]) { $InfoUI.TempMin[$k] = $x.T }
-        if (-not $InfoUI.TempMax.ContainsKey($k) -or $x.T -gt $InfoUI.TempMax[$k]) { $InfoUI.TempMax[$k] = $x.T } } }
-    $sig = "$([bool]$InfoUI.TempCpuOpen)|" + (@($sec | ForEach-Object { "$($_.H):$($_.Pawn):$([bool]$Sync.PawnBusy):" + (@($_.L | ForEach-Object { $_.N }) -join ',') }) -join ';')
+        if (-not $InfoUI.TempMax.ContainsKey($k) -or $x.T -gt $InfoUI.TempMax[$k]) { $InfoUI.TempMax[$k] = $x.T }
+        # historique : 30 relevés (60 s à 2 s)
+        if (-not $InfoUI.TempHist.ContainsKey($k)) { $InfoUI.TempHist[$k] = [Collections.Generic.List[double]]::new() }
+        $h = $InfoUI.TempHist[$k]; $h.Add([double]$x.T); while ($h.Count -gt 30) { $h.RemoveAt(0) } } }
+    $busy = [bool]$Sync.PawnBusy; $st = $false; try { $st = [_OlivM.Stress]::Running } catch { $st = $false }
+    $sig = "$([bool]$InfoUI.TempCpuOpen)|$st|" + (@($sec | ForEach-Object { "$($_.H):$($_.Pawn):${busy}:" + (@($_.L | ForEach-Object { $_.N }) -join ',') }) -join ';')
     if ($sig -ne $InfoUI.TempSig) {
         $InfoUI.TempSig = $sig; $p.Children.Clear(); $InfoUI.TempRows = @{}
-        # en-tête des colonnes
+        if ($st) { [void]$p.Children.Add((New-StressBanner)) }
         $hg = New-TempGrid; $hg.Margin = New-Thickness 8 0 8 2
-        $i = 2; foreach ($h in 'Actuel', 'Min', 'Max') { $tb = [Windows.Controls.TextBlock]::new(); $tb.Text = $h; $tb.FontSize = 11; $tb.TextAlignment = 'Right'; $tb.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush'); [Windows.Controls.Grid]::SetColumn($tb, $i); [void]$hg.Children.Add($tb); $i++ }
+        $i = 3; foreach ($hh in 'Actuel', 'Min', 'Max') { $tb = [Windows.Controls.TextBlock]::new(); $tb.Text = $hh; $tb.FontSize = 11; $tb.TextAlignment = 'Right'; $tb.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush'); [Windows.Controls.Grid]::SetColumn($tb, $i); [void]$hg.Children.Add($tb); $i++ }
+        $tb = [Windows.Controls.TextBlock]::new(); $tb.Text = '60 s'; $tb.FontSize = 11; $tb.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush'); [Windows.Controls.Grid]::SetColumn($tb, 1); [void]$hg.Children.Add($tb)
         [void]$p.Children.Add($hg)
         foreach ($s0 in $sec) {
-            $h = [Windows.Controls.TextBlock]::new(); $h.Text = $s0.H; $h.FontWeight = [Windows.FontWeights]::SemiBold; $h.Margin = New-Thickness 8 8 8 2
-            $h.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'FgBrush'); [void]$p.Children.Add($h)
+            $hd = [Windows.Controls.TextBlock]::new(); $hd.Text = $s0.H; $hd.FontWeight = [Windows.FontWeights]::SemiBold; $hd.Margin = New-Thickness 8 8 8 2
+            $hd.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'FgBrush'); [void]$p.Children.Add($hd)
             $hasSub = @($s0.L | Where-Object { $_.Sub }).Count -gt 0
             foreach ($x in $s0.L) {
                 if ($x.Sub -and -not $InfoUI.TempCpuOpen) { continue }
@@ -713,42 +726,82 @@ function Update-TempCard($R) {
                 $n = [Windows.Controls.TextBlock]::new(); $n.Text = $x.N; $n.TextTrimming = 'CharacterEllipsis'; $n.ToolTip = $x.N; $n.VerticalAlignment = 'Center'
                 $n.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush'); [void]$rg.Children.Add($n)
                 if ($x.Sub) { $n.Margin = New-Thickness 22 0 0 0 }
-                # ligne principale du processeur : chevron, clic = détail par puce de cœurs (CCD) affiché / masqué
                 elseif ($hasSub) {
                     $n.Text = $(if ($InfoUI.TempCpuOpen) { [string][char]0x25BE } else { [string][char]0x25B8 }) + '  ' + $x.N
                     $hb.Cursor = 'Hand'; $hb.ToolTip = $(if ($InfoUI.TempCpuOpen) { 'Masquer le détail par cœur' } else { 'Afficher le détail par cœur' })
                     $hb.Add_MouseLeftButtonUp({ $InfoUI.TempCpuOpen = -not $InfoUI.TempCpuOpen; if ($Sync.MonTemp) { Update-TempCard $Sync.MonTemp } })
                 }
-                # jauge : fond discret, remplissage proportionnel (20 °C = vide, 100 °C = plein), couleur du seuil
-                $bg = [Windows.Controls.Border]::new(); $bg.Height = 6; $bg.CornerRadius = [Windows.CornerRadius]::new(3); $bg.Margin = New-Thickness 10 0 14 0; $bg.VerticalAlignment = 'Center'
+                # mini-courbe : polyligne sur 30 points, échelle propre à la ligne (min-max de la fenêtre, 4 unités au moins)
+                $cv = [Windows.Controls.Canvas]::new(); $cv.Height = 18; $cv.Margin = New-Thickness 8 0 8 0; $cv.ClipToBounds = $true; $cv.VerticalAlignment = 'Center'
+                $pl = [Windows.Shapes.Polyline]::new(); $pl.StrokeThickness = 1.5; $pl.StrokeLineJoin = 'Round'; [void]$cv.Children.Add($pl)
+                $cv.Add_SizeChanged({ param($s1) $s1.Tag = $null })
+                [Windows.Controls.Grid]::SetColumn($cv, 1); [void]$rg.Children.Add($cv)
+                $bg = [Windows.Controls.Border]::new(); $bg.Height = 6; $bg.CornerRadius = [Windows.CornerRadius]::new(3); $bg.Margin = New-Thickness 6 0 14 0; $bg.VerticalAlignment = 'Center'
                 $bg.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'LineBrush')
                 $fill = [Windows.Controls.Border]::new(); $fill.CornerRadius = [Windows.CornerRadius]::new(3); $fill.HorizontalAlignment = 'Left'; $bg.Child = $fill
                 $bg.Add_SizeChanged({ param($s1) $f1 = $s1.Child; if ($f1.Tag -is [double]) { $f1.Width = [math]::Max([double]4, $s1.ActualWidth * $f1.Tag) } })
-                [Windows.Controls.Grid]::SetColumn($bg, 1); [void]$rg.Children.Add($bg)
-                $v = @(); foreach ($ci in 2, 3, 4) { $tb = [Windows.Controls.TextBlock]::new(); $tb.TextAlignment = 'Right'; $tb.VerticalAlignment = 'Center'; if ($ci -eq 2) { $tb.FontWeight = [Windows.FontWeights]::SemiBold } else { $tb.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush') }; [Windows.Controls.Grid]::SetColumn($tb, $ci); [void]$rg.Children.Add($tb); $v += $tb }
+                [Windows.Controls.Grid]::SetColumn($bg, 2); [void]$rg.Children.Add($bg)
+                $v = @(); foreach ($ci in 3, 4, 5) { $tb = [Windows.Controls.TextBlock]::new(); $tb.TextAlignment = 'Right'; $tb.VerticalAlignment = 'Center'; if ($ci -eq 3) { $tb.FontWeight = [Windows.FontWeights]::SemiBold } else { $tb.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush') }; [Windows.Controls.Grid]::SetColumn($tb, $ci); [void]$rg.Children.Add($tb); $v += $tb }
                 [void]$p.Children.Add($hb)
-                $InfoUI.TempRows["$($s0.H)|$($x.N)"] = @{ Fill = $fill; Bg = $bg; Cur = $v[0]; Min = $v[1]; Max = $v[2] }
+                $InfoUI.TempRows["$($s0.H)|$($x.N)"] = @{ Fill = $fill; Bg = $bg; Cur = $v[0]; Min = $v[1]; Max = $v[2]; Line = $pl; Cv = $cv }
             }
             if ($s0.Pawn) { [void]$p.Children.Add((New-PawnPill)) }
         }
     }
+    if ($st -and $InfoUI.StressLabel) { $rm = [_OlivM.Stress]::Remaining; $InfoUI.StressLabel.Text = 'Test de charge en cours : {0}:{1:00} restantes' -f [int][math]::Floor($rm / 60), ($rm % 60) }
+    if ($InfoUI.StressWas -and -not $st) { $InfoUI.StressWas = $false; Show-StressResult }
     foreach ($s0 in $sec) { foreach ($x in $s0.L) {
         $k = "$($s0.H)|$($x.N)"; $w = $InfoUI.TempRows[$k]; if (-not $w) { continue }
         if ($null -eq $x.T) { $w.Cur.Text = 'lecture...'; $w.Cur.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush'); $w.Min.Text = ''; $w.Max.Text = ''; continue }
-        $br = $(if ($x.T -ge $x.Lim) { 'ErrFgBrush' } elseif ($x.T -ge $x.Lim - 15) { 'WarnFgBrush' } else { 'OkFgBrush' })
-        $w.Cur.Text = "$($x.T) °C"; $w.Cur.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $br)
-        $w.Bg.ToolTip = '{0} °C sur {1} °C, température à ne pas dépasser durablement ({2} %). Orange dès {3} °C, rouge dès {1} °C.' -f $x.T, $x.Lim, [int](100 * $x.T / $x.Lim), ($x.Lim - 15)
-        $w.Min.Text = "$($InfoUI.TempMin[$k]) °C"; $w.Max.Text = "$($InfoUI.TempMax[$k]) °C"
+        $isC = $x.U -eq '°C'
+        $br = $(if (-not $isC) { 'AccentBrush' } elseif ($x.T -ge $x.Lim) { 'ErrFgBrush' } elseif ($x.T -ge $x.Lim - 15) { 'WarnFgBrush' } else { 'OkFgBrush' })
+        $w.Cur.Text = "$($x.T) $($x.U)"; $w.Cur.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $(if ($isC) { $br } else { 'FgBrush' }))
+        $w.Min.Text = "$($InfoUI.TempMin[$k])"; $w.Max.Text = "$($InfoUI.TempMax[$k])"
+        $w.Bg.ToolTip = $(if ($isC) { '{0} °C sur {1} °C, température à ne pas dépasser durablement ({2} %). Orange dès {3} °C, rouge dès {1} °C.' -f $x.T, $x.Lim, [int](100 * $x.T / $x.Lim), ($x.Lim - 15) } else { '{0} {1} (jauge sur {2} {1})' -f $x.T, $x.U, $x.Lim })
         $w.Fill.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, $br)
         $w.Fill.Tag = [double][math]::Min([double]1, [math]::Max([double]0, $x.T / [double]$x.Lim)); $w.Fill.Width = [math]::Max([double]4, $w.Bg.ActualWidth * $w.Fill.Tag)
+        # courbe
+        $h = $InfoUI.TempHist[$k]; $cw = $w.Cv.ActualWidth; $chh = 18.0
+        if ($h -and $h.Count -ge 2 -and $cw -gt 10) {
+            $mn = ($h | Measure-Object -Minimum).Minimum; $mx = ($h | Measure-Object -Maximum).Maximum; if ($mx - $mn -lt 4) { $mid = ($mx + $mn) / 2; $mn = $mid - 2; $mx = $mid + 2 }
+            $pc = [Windows.Media.PointCollection]::new(); $step = $cw / 29.0; $x0 = $cw - ($h.Count - 1) * $step
+            for ($j = 0; $j -lt $h.Count; $j++) { $pc.Add([Windows.Point]::new($x0 + $j * $step, 1 + ($chh - 2) * (1 - ($h[$j] - $mn) / ($mx - $mn)))) }
+            $w.Line.Points = $pc
+        }
+        $w.Line.SetResourceReference([Windows.Shapes.Shape]::StrokeProperty, $br)
     } }
 }
 function New-TempGrid {
     $g = [Windows.Controls.Grid]::new()
-    foreach ($wd in 170, -1, 62, 52, 52) { $cd = [Windows.Controls.ColumnDefinition]::new(); $cd.Width = $(if ($wd -lt 0) { [Windows.GridLength]::new(1, 'Star') } else { [Windows.GridLength]::new($wd) }); [void]$g.ColumnDefinitions.Add($cd) }
+    foreach ($wd in 160, 90, -1, 70, 50, 50) { $cd = [Windows.Controls.ColumnDefinition]::new(); $cd.Width = $(if ($wd -lt 0) { [Windows.GridLength]::new(1, 'Star') } else { [Windows.GridLength]::new($wd) }); [void]$g.ColumnDefinitions.Add($cd) }
     $g
 }
-# pastille d'installation de PawnIO (Ryzen sans zone ACPI), dans la section Processeur
+# ---------- test de charge du processeur (5 min) : tous les processeurs logiques à 100 %, min/max remis à zéro au départ,
+# bandeau avec compte à rebours et bouton Arrêter, bilan des maximums à la fin
+function Start-CpuStress {
+    try { if ([_OlivM.Stress]::Running) { return } } catch { $null = $_ }
+    if ((Show-Dialog "Test de charge du processeur`n`nTous les cœurs du processeur sont chargés à 100 % pendant 5 minutes pour vérifier le refroidissement : températures, ventilateurs et consommation relevés en direct, maximums affichés à la fin.`n`nLe PC reste utilisable mais ralenti ; arrêt possible à tout moment." 'Info' @(@{ T = 'Annuler'; V = $false; C = $true }, @{ T = 'Lancer le test'; V = $true; S = 'PrimaryBtn'; D = $true })) -ne $true) { return }
+    $InfoUI.TempMin = @{}; $InfoUI.TempMax = @{}; $InfoUI.TempHist = @{}; $InfoUI.TempSig = ''
+    [_OlivM.Stress]::Start(300); $InfoUI.StressWas = $true
+    Write-FileLog 'Test de charge du processeur lancé (5 min).' 'APP'
+    if ($Sync.MonTemp) { Update-TempCard $Sync.MonTemp }
+}
+function New-StressBanner {
+    $b = [Windows.Controls.Border]::new(); $b.CornerRadius = [Windows.CornerRadius]::new(8); $b.Padding = New-Thickness 12 7 8 7; $b.Margin = New-Thickness 8 0 8 10
+    $b.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'PanelBrush'); $b.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'AccentBrush'); $b.BorderThickness = New-Thickness 1 1 1 1
+    $dp = [Windows.Controls.DockPanel]::new(); $b.Child = $dp
+    $stop = New-Button 'Arrêter' 'WarnBtn'; $stop.Height = 26; $stop.Padding = New-Thickness 10 0 10 0
+    $stop.Add_Click({ [_OlivM.Stress]::Cancel(); Write-FileLog 'Test de charge arrêté avant la fin.' 'APP'; if ($Sync.MonTemp) { Update-TempCard $Sync.MonTemp } })
+    [Windows.Controls.DockPanel]::SetDock($stop, 'Right'); [void]$dp.Children.Add($stop)
+    $t = [Windows.Controls.TextBlock]::new(); $t.VerticalAlignment = 'Center'; $t.FontWeight = [Windows.FontWeights]::SemiBold; $t.Text = 'Test de charge en cours...'
+    $t.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'AccentBrush'); [void]$dp.Children.Add($t); $InfoUI.StressLabel = $t
+    $b
+}
+function Show-StressResult {
+    $l = @(foreach ($k in @($InfoUI.TempMax.Keys | Sort-Object)) { $nm = ($k -split '\|', 2)[1]; $u = $(if ($k -like 'Ventilateurs|*') { 'tr/min' } elseif ($k -like 'Batterie|*' -and $k -notlike 'Batterie|Batterie*') { 'W' } else { '°C' }); '{0} : max {1} {2} (min {3})' -f $nm, $InfoUI.TempMax[$k], $u, $InfoUI.TempMin[$k] })
+    Write-FileLog ('Test de charge terminé : ' + ($l -join ' ; ')) 'APP'
+    [void](Show-Dialog "Test de charge terminé`n`nValeurs relevées pendant le test :" 'Info' $null $l 'Processeur : jusqu''à 90 °C en charge reste dans les limites AMD pour un Ryzen 5000 ; au-delà, vérifier le refroidissement (pâte thermique, ventirad, flux d''air).')
+}
 function New-PawnPill {
     $wrap = [Windows.Controls.StackPanel]::new(); $wrap.Orientation = 'Horizontal'; $wrap.Margin = New-Thickness 8 4 8 2
     $pill = [Windows.Controls.Border]::new(); $pill.CornerRadius = [Windows.CornerRadius]::new(12); $pill.Padding = New-Thickness 11 4 12 5

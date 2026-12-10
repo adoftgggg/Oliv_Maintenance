@@ -76,5 +76,20 @@ public static class NvTemp {
         } catch (DllNotFoundException) { Diag = "pas de pilote NVIDIA"; } catch (Exception x) { Diag = x.Message; }
         return r.ToArray();
     }
+    // vitesse des ventilateurs (tr/min) par carte : NvAPI_GPU_GetTachReading (0x5F608315) ; -1 si non fournie
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int FTach(IntPtr h, out uint rpm);
+    public static int[] Fans() {
+        List<int> r = new List<int>();
+        try {
+            IntPtr pi = QI(0x0150E828), pe = QI(0xE5AC921F), pf = QI(0x5F608315);
+            if (pi == IntPtr.Zero || pe == IntPtr.Zero || pf == IntPtr.Zero) return r.ToArray();
+            if (((FInit)Marshal.GetDelegateForFunctionPointer(pi, typeof(FInit)))() != 0) return r.ToArray();
+            IntPtr[] h = new IntPtr[64]; int n;
+            if (((FEnum)Marshal.GetDelegateForFunctionPointer(pe, typeof(FEnum)))(h, out n) != 0) return r.ToArray();
+            FTach f = (FTach)Marshal.GetDelegateForFunctionPointer(pf, typeof(FTach));
+            for (int i = 0; i < n; i++) { uint rpm; r.Add(f(h[i], out rpm) == 0 && rpm < 20000 ? (int)rpm : -1); }
+        } catch { }
+        return r.ToArray();
+    }
 }
 }

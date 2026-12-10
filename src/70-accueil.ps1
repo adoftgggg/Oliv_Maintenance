@@ -284,6 +284,21 @@ function Initialize-InfoPage {
     $f['Fabricant'].Parent.Parent.Visibility = 'Collapsed'; $f['Fabricant'].Tag = 'data'
     $f['Carte graphique'].Parent.Parent.Visibility = 'Collapsed'
     $f['Batterie'].Parent.Parent.Visibility = 'Collapsed'
+    # barrettes mémoire sous la ligne Mémoire (SMBIOS via Win32_PhysicalMemory, lu en arrière-plan) : emplacement, fabricant,
+    # référence, capacité, vitesse configurée / nominale ; emplacements libres (Win32_PhysicalMemoryArray)
+    $InfoUI.RamPanel = [Windows.Controls.StackPanel]::new()
+    $mr = $f['Mémoire'].Parent.Parent; $ix = $c.Body.Children.IndexOf($mr); $c.Body.Children.Insert($ix + 1, $InfoUI.RamPanel)
+    # détail replié : clic sur la ligne Mémoire pour le dérouler / l'enrouler
+    $InfoUI.RamPanel.Visibility = 'Collapsed'; $mr.Cursor = [Windows.Input.Cursors]::Hand; $mr.ToolTip = 'Cliquer pour afficher ou masquer le détail de la mémoire'
+    # chevron devant le mot Mémoire (comme la ligne du processeur dans Températures) : vers la droite replié, vers le bas déroulé
+    $InfoUI.RamChev = [Windows.Controls.TextBlock]::new(); $InfoUI.RamChev.Text = [string][char]0x25B8; $InfoUI.RamChev.FontSize = 12; $InfoUI.RamChev.HorizontalAlignment = 'Left'; $InfoUI.RamChev.VerticalAlignment = 'Top'; $InfoUI.RamChev.Margin = New-Thickness 0 1 0 0
+    $InfoUI.RamChev.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush'); [void]$mr.Child.Children.Add($InfoUI.RamChev)
+    $mr.Child.Children[0].Margin = New-Thickness 16 0 12 0
+    $mr.Add_PreviewMouseLeftButtonUp({
+        $op = $InfoUI.RamPanel.Visibility -ne 'Visible'
+        $InfoUI.RamPanel.Visibility = $(if ($op) { 'Visible' } else { 'Collapsed' })
+        $InfoUI.RamChev.Text = [string]$(if ($op) { [char]0x25BE } else { [char]0x25B8 }) })
+    Start-BgJob 'RamMods' $RamModsScript
     # températures (processeur, carte graphique) : relevées toutes les 5 s quand l'Accueil est affiché, ligne masquée si le
     # matériel n'en fournit aucune (même relevé que le moniteur d'activité)
     $InfoUI.TempTimer = [Windows.Threading.DispatcherTimer]::new(); $InfoUI.TempTimer.Interval = [TimeSpan]::FromSeconds(2)
@@ -297,7 +312,8 @@ function Initialize-InfoPage {
     $InfoUI.TempPanel = [Windows.Controls.StackPanel]::new(); $InfoUI.TempPanel.Margin = New-Thickness 38 0 10 0
     [void]$c.Body.Children.Add($InfoUI.TempPanel)
     $InfoUI.TempMin = @{}; $InfoUI.TempMax = @{}; $InfoUI.TempSig = ''
-    [void](Add-CardIcon $c 0xE777 'Remettre à zéro les minimums et maximums' { $InfoUI.TempMin = @{}; $InfoUI.TempMax = @{}; $InfoUI.TempSig = ''; if ($Sync.MonTemp) { Update-TempCard $Sync.MonTemp }; Show-Toast 'Minimums et maximums remis à zéro' })
+    [void](Add-CardIcon $c 0xE945 'Test de charge du processeur (5 min) : refroidissement sous charge maximale' { Start-CpuStress })
+    [void](Add-CardIcon $c 0xE777 'Remettre à zéro les minimums et maximums' { $InfoUI.TempMin = @{}; $InfoUI.TempMax = @{}; $InfoUI.TempHist = @{}; $InfoUI.TempSig = ''; if ($Sync.MonTemp) { Update-TempCard $Sync.MonTemp }; Show-Toast 'Minimums et maximums remis à zéro' })
     $InfoUI.TempCard = $c.Card
     # affiché tout de suite : « Lecture des capteurs... » jusqu'au 1er relevé (remplacé par les lignes)
     $tw = [Windows.Controls.TextBlock]::new(); $tw.Text = 'Lecture des capteurs...'; $tw.Margin = New-Thickness 8 2 8 2
@@ -869,3 +885,35 @@ function Add-InfoLine($El, $Sb) {
     }
 }
 
+
+$RamModsScript = @'
+$r = @{ Mods = @(); Slots = 0 }
+try {
+    $r.Slots = [int](@(Get-CimInstance Win32_PhysicalMemoryArray -ErrorAction Stop | Where-Object { $_.Use -eq 3 } | Measure-Object -Property MemoryDevices -Sum).Sum)
+    $r.Mods = @(Get-CimInstance Win32_PhysicalMemory -ErrorAction Stop | ForEach-Object {
+        $mf = "$($_.Manufacturer)".Trim(); if ($mf -match '^(0x)?[0-9A-F]{4}$|Unknown|^$') { $mf = '' }
+        @{ Slot = "$($_.DeviceLocator)".Trim(); Bank = "$($_.BankLabel)".Trim(); Mf = $mf; Pn = "$($_.PartNumber)".Trim(); Gb = [math]::Round([double]$_.Capacity / 1GB); Cfg = [int]$_.ConfiguredClockSpeed; Max = [int]$_.Speed; Type = [int]$_.SMBIOSMemoryType; Ff = [int]$_.FormFactor } })
+} catch { $r.Err = $_.Exception.Message }
+$Sync.RamMods = $r
+'@
+$BgJobDone['RamMods'] = {
+    $p = $InfoUI.RamPanel; $r = $Sync.RamMods; if (-not $p -or -not $r) { return }; $p.Children.Clear()
+    # lignes de détail décalées sous Mémoire (clé indentée comme les cœurs sous le processeur)
+    $p.Margin = New-Thickness 22 0 0 0
+    $ty = @{ 24 = 'DDR3'; 26 = 'DDR4'; 34 = 'DDR5'; 35 = 'LPDDR5'; 30 = 'LPDDR4'; 29 = 'LPDDR3' }
+    $mods = @($r.Mods | Where-Object { $_ })
+    $desc = { param($m, [int]$Gb) $parts = @()
+        if ($m.Mf -or $m.Pn) { $parts += (@($m.Mf, $m.Pn) | Where-Object { $_ }) -join ' ' }
+        $parts += "$Gb Go"; if ($ty.ContainsKey($m.Type)) { $parts += $ty[$m.Type] }
+        if ($m.Cfg) { $parts += $(if ($m.Max -and $m.Max -ne $m.Cfg) { "$($m.Cfg) MT/s (nominal $($m.Max))" } else { "$($m.Cfg) MT/s" }) }
+        $parts -join '  ·  ' }
+    # mémoire soudée (LPDDR) : le SMBIOS déclare une entrée par canal ou par puce, pas des barrettes ; une seule ligne
+    if ($mods.Count -and @($mods | Where-Object { $_.Type -in 29, 30, 35 -or $_.Ff -notin 8, 12 }).Count -eq $mods.Count) {
+        $tot = [int](($mods | Measure-Object -Property Gb -Sum).Sum)
+        $v = Add-KV $p 'Type' ('Soudée sur la carte mère (non remplaçable)  ·  ' + (& $desc $mods[0] $tot)); $v.FontSize = 12
+        $v.ToolTip = "Windows la décrit en $($mods.Count) blocs de $($mods[0].Gb) Go (canaux ou puces), pas en barrettes."
+        return
+    }
+    foreach ($m in $mods) { $v = Add-KV $p $(if ($m.Slot) { $m.Slot } else { 'Barrette' }) (& $desc $m $m.Gb); $v.FontSize = 12; $v.ToolTip = 'Lu dans le SMBIOS. Timings (CL...) non fournis par Windows.' }
+    if ($r.Slots -gt 0) { $v = Add-KV $p 'Emplacements' ('{0} sur {1} utilisés  ·  {2} libre(s)' -f $mods.Count, $r.Slots, [math]::Max([int]0, $r.Slots - $mods.Count)); $v.FontSize = 12 }
+}

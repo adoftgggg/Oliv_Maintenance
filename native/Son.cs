@@ -67,6 +67,25 @@ public static class Son {
         return r.ToArray();
     }
     // périphérique par défaut pour les 3 rôles (console, multimédia, communications) ; 0 = appliqué
+    // ---------- niveau du micro (onglet Périphériques, Tests) : flux de capture partagé (IAudioClient) ouvert le temps du
+    // test, crête lue par IAudioMeterInformation (mesurée seulement pendant une capture). Dans cette classe : mêmes types
+    // COM que le reste (des interfaces dupliquées dans une autre classe font échouer le cast de l'énumérateur)
+    [ComImport, Guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioClient { [PreserveSig] int Initialize(int share, int flags, long dur, long per, IntPtr fmt, IntPtr session); [PreserveSig] int GetBufferSize(out uint n); [PreserveSig] int GetStreamLatency(out long l); [PreserveSig] int GetCurrentPadding(out uint p); [PreserveSig] int IsFormatSupported(int s, IntPtr f, out IntPtr c); [PreserveSig] int GetMixFormat(out IntPtr f); [PreserveSig] int GetDevicePeriod(out long d, out long m); [PreserveSig] int Start(); [PreserveSig] int Stop(); }
+    [ComImport, Guid("C02216F6-8C67-4B5B-9D00-D008E73E0064"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioMeterInformation { [PreserveSig] int GetPeakValue(out float p); }
+    static IAudioClient MicCl; static IAudioMeterInformation MicMe;
+    public static int MicStart(string id) {
+        MicStop(); IMMDeviceEnumerator e = En(); IMMDevice d; int rc;
+        rc = string.IsNullOrEmpty(id) ? e.GetDefaultAudioEndpoint(1, 0, out d) : e.GetDevice(id, out d); if (rc != 0) return rc;
+        Guid g = typeof(IAudioClient).GUID; object o; rc = d.Activate(ref g, 23, IntPtr.Zero, out o); if (rc != 0) return rc; MicCl = (IAudioClient)o;
+        IntPtr f; rc = MicCl.GetMixFormat(out f); if (rc != 0) return rc;
+        rc = MicCl.Initialize(0, 0, 2000000, 0, f, IntPtr.Zero); Marshal.FreeCoTaskMem(f); if (rc != 0) return rc;
+        Guid gm = typeof(IAudioMeterInformation).GUID; rc = d.Activate(ref gm, 23, IntPtr.Zero, out o); if (rc != 0) return rc; MicMe = (IAudioMeterInformation)o;
+        return MicCl.Start();
+    }
+    public static int MicPeak() { try { float p; if (MicMe != null && MicMe.GetPeakValue(out p) == 0) return (int)Math.Round(p * 100); } catch { } return -1; }
+    public static void MicStop() { try { if (MicCl != null) MicCl.Stop(); } catch { } MicCl = null; MicMe = null; }
     public static int SetDefault(string id) {
         IPolicyConfig p = (IPolicyConfig)new PolicyConfigCo(); int rc = 0;
         for (int role = 0; role < 3; role++) { int x = p.SetDefaultEndpoint(id, role); if (x != 0) rc = x; }
@@ -93,7 +112,9 @@ public static class Son {
             int st; s.GetState(out st); if (st == 2) continue; // expirée
             uint pid; s.GetProcessId(out pid); string sid; s.GetSessionInstanceIdentifier(out sid); string dn; s.GetDisplayName(out dn);
             bool sys = s.IsSystemSoundsSession() == 0;
-            ISimpleAudioVolume v = (ISimpleAudioVolume)s; float l; v.GetMasterVolume(out l); bool m; v.GetMute(out m);
+            // session sans volume propre (refus de QueryInterface ISimpleAudioVolume) : écartée au lieu de faire échouer la liste
+            float l = 0; bool m = false;
+            try { ISimpleAudioVolume v = (ISimpleAudioVolume)s; v.GetMasterVolume(out l); v.GetMute(out m); } catch { continue; }
             r.Add(pid + "|" + (sys ? "Sons système" : (dn ?? "")) + "|" + (int)Math.Round(l * 100) + "|" + (m ? "1" : "0") + "|" + sid);
         }
         return r.ToArray();
@@ -102,7 +123,7 @@ public static class Son {
         IMMDevice d; if (En().GetDefaultAudioEndpoint(0, 0, out d) != 0) return null;
         Guid g = typeof(IAudioSessionManager2).GUID; object o; d.Activate(ref g, 23, IntPtr.Zero, out o);
         IAudioSessionEnumerator se; ((IAudioSessionManager2)o).GetSessionEnumerator(out se); int n; se.GetCount(out n);
-        for (int i = 0; i < n; i++) { IAudioSessionControl2 s; se.GetSession(i, out s); string x; s.GetSessionInstanceIdentifier(out x); if (x == sid) return (ISimpleAudioVolume)s; }
+        for (int i = 0; i < n; i++) { IAudioSessionControl2 s; se.GetSession(i, out s); string x; s.GetSessionInstanceIdentifier(out x); if (x == sid) { try { return (ISimpleAudioVolume)s; } catch { return null; } } }
         return null;
     }
     public static int SetAppVolume(string sid, int pct) { ISimpleAudioVolume v = FindApp(sid); if (v == null) return -1; Guid g = Guid.Empty; return v.SetMasterVolume(Math.Max(0, Math.Min(100, pct)) / 100f, ref g); }

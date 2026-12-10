@@ -126,24 +126,29 @@ function Update-CtxCard($R) {
     $grp = [ordered]@{ 'Bureau' = 'Clic droit sur le Bureau'; 'fond de dossier' = 'Clic droit dans un dossier (fond)'; 'dossiers' = 'Clic droit sur un dossier ou un lecteur'; 'fichiers' = 'Clic droit sur un fichier' }
     $groupOf = { param($It) $w = @($It.Where); foreach ($g in $grp.Keys) { if ($w -contains $g) { return $g } }; if (@($w | Where-Object { $_ -like 'lecteur*' }).Count) { return 'dossiers' }; 'fichiers' }
     $sorted = @($items | Sort-Object @{ E = { @($grp.Keys).IndexOf((& $groupOf $_)) } }, @{ E = { [bool]$_.Off } }, Name)
-    $cur = $null
+    # comme Applications au démarrage : 5 premières entrées affichées, les autres (et leurs titres d'endroit) repliées sous
+    # un seul « Afficher tout (N) » ; interrupteur affichée / masquée au lieu d'un bouton
+    $cur = $null; $n = 0; $more = [Windows.Controls.StackPanel]::new()
     foreach ($it in $sorted) {
+        $n++; $dst = $(if ($n -le 5) { $b } else { $more })
         $gk = & $groupOf $it
         if ($gk -ne $cur) {
             $cur = $gk; $hd = New-Text $grp[$gk]; $hd.FontWeight = [Windows.FontWeights]::SemiBold; $hd.Margin = New-Thickness 38 10 10 4
-            [void]$b.Children.Add($hd)
+            [void]$dst.Children.Add($hd)
         }
         $ext = @($it.Where | Where-Object { "$_" -like '.*' }); $oth = @($it.Where | Where-Object { "$_" -notlike '.*' })
         if ($ext.Count) { $oth += $(if ($ext.Count -le 3) { $ext -join ', ' } else { '{0} types de fichiers' -f $ext.Count }) }
         $it | Add-Member -NotePropertyName WhereTxt -NotePropertyValue ($oth -join ', ') -Force
         $it | Add-Member -NotePropertyName ExtTxt -NotePropertyValue ($ext -join ' ') -Force
-        $tg = New-ToolButton $(if ($it.Off) { 'Afficher' } else { 'Masquer' }) $it { param($s, $e) Switch-CtxEntry $s.Tag }
-        $tg.Width = 90; $tg.Margin = New-Thickness 4 0 0 0
+        $tg = [Windows.Controls.CheckBox]::new(); $tg.Style = $Window.FindResource('Toggle'); $tg.IsChecked = -not $it.Off; $tg.VerticalAlignment = 'Center'; $tg.Tag = $it; $tg.Margin = New-Thickness 4 0 6 0
+        $tg.ToolTip = $(if ($it.Off) { 'Masquée : cliquer pour l''afficher dans le menu clic droit' } else { 'Affichée : cliquer pour la masquer du menu clic droit' })
+        $tg.Add_Click({ param($s, $e) Switch-CtxEntry $s.Tag })
         $sub = '{0}  ·  {1}' -f $(if ($it.Co) { $it.Co } else { 'éditeur inconnu' }), $it.WhereTxt
         $row = New-ToolRow $it.Name $sub @($tg) ('{0}{1}{2}' -f $(if ($it.File) { 'Fichier : ' + $it.File } else { '' }), $(if ($it.Kind -eq 'ext') { "`nExtension $($it.Handler) $($it.Id)" } else { "`nCommande « $($it.Handler) »" }), $(if ($it.ExtTxt) { "`nTypes : $($it.ExtTxt)" } else { '' }))
         if ($it.Off) { $row.Main.Opacity = 0.55; $row.Sub.Text = 'masquée  ·  ' + $sub }
-        [void]$b.Children.Add($row.Row)
+        [void]$dst.Children.Add($row.Row)
     }
+    Add-FoldMore $b $more $sorted.Count 'CtxAll'
     $btns = @((New-ToolButton 'Redémarrer l''Explorateur' $null { Restart-Explorer }), (New-ToolButton 'Actualiser' $null { Start-CtxRead }))
     [void]$b.Children.Add((New-ToolBar $btns))
 }
