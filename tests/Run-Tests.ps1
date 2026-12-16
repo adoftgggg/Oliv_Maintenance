@@ -2055,6 +2055,26 @@ Test-Eq 'Assistant : présence vérifiée après winget'      ($code -match '(?s
 Test-Eq 'Store : application ouverte, nouvelle demande'   ($code -match '(?s)-eq ''80073D02''\) \{\s*\$a\.InUse = \$true\s*\$nk = Stop-PackageProcess \$a\.X\.Pfn.*?UpdateAppByPackageFamilyNameAsync') $true
 Test-Eq 'Store : processus du dossier du paquet seuls'    ((Get-WorkerFunctionText 'Stop-PackageProcess') -match 'StartsWith\(\$l \+ ''\\'', \[StringComparison\]::OrdinalIgnoreCase\)') $true
 Test-Eq 'Store : message si l''application reste ouverte' ($code -match 'application encore ouverte \(0x80073D02\) : la fermer puis relancer') $true
+# Manette : schéma du modèle reconnu (fabricant USB, XInput), croix directionnelle POV, commandes à leur place
+Import-SrcFunction Get-PadBit, Get-PadPovBit, Get-PadKind, Get-PadLayout, ConvertFrom-PadLine
+Test-Eq 'Manette : POV haut / diagonale / droite / repos'  ('{0}|{1}|{2}|{3}' -f (Get-PadPovBit 0), (Get-PadPovBit 4500), (Get-PadPovBit 9000), (Get-PadPovBit 65535)) ('{0}|{1}|{2}|0' -f ([long]1 -shl 40), (([long]1 -shl 40) -bor ([long]1 -shl 41)), ([long]1 -shl 41))
+Test-Eq 'Manette : modèles reconnus'                       ((Get-PadKind 'X' 0 0), (Get-PadKind 'J' 0x054C 0x09CC), (Get-PadKind 'J' 0x054C 0x0CE6), (Get-PadKind 'J' 0x057E 0x2009), (Get-PadKind 'J' 0x046D 0xC216), (Get-PadKind 'J' 0x054C 0x0268) -join ',') 'xbox,ps,ps,switch,generic,generic'
+Test-Eq 'Manette : ligne winmm lue (DualShock 4, POV)'     (& { $x = ConvertFrom-PadLine 'J|0|Wireless Controller|1|50,50,50,50,0,0|14|1356|2508|0'; '{0}|{1}|{2}' -f $x.Kind, $x.Btn, $x.Nb }) ('ps|{0}|14' -f (1 -bor ([long]1 -shl 40)))
+Test-Eq 'Manette : ancienne ligne sans fabricant'          (& { $x = ConvertFrom-PadLine 'J|1|Pad|3|50,50,50,50,50,50|10'; '{0}|{1}' -f $x.Kind, $x.Btn }) 'generic|3'
+Test-Eq 'Manette : commandes du schéma'                    ('{0},{1},{2},{3}' -f @(Get-PadLayout 'xbox' 0).Count, @(Get-PadLayout 'ps' 0x09CC).Count, @(Get-PadLayout 'switch' 0x2009).Count, @(Get-PadLayout 'generic' 0).Count) '16,18,18,16'
+Test-Eq 'Manette : Xbox, A en bas et Y en haut'            (& { $l = @(Get-PadLayout 'xbox' 0); $a = @($l | Where-Object { $_.L -eq 'A' })[0]; $y = @($l | Where-Object { $_.L -eq 'Y' })[0]; '{0}|{1}' -f ($a.Y -gt $y.Y), $a.M }) 'True|4096'
+Test-Eq 'Manette : DualSense, bouton Create'               (@(Get-PadLayout 'ps' 0x0CE6 | Where-Object { $_.L -eq 'Create' }).Count) '1'
+Test-Eq 'Manette : générique, boutons numérotés'           ((@(Get-PadLayout 'generic' 0 | Where-Object { $_.N } | Sort-Object { $_.N } | ForEach-Object { $_.L }) -join ',')) '1,2,3,4,5,6,7,8,9,10,11,12'
+Test-Eq 'Manette : fabricant et POV lus en natif'          ((Get-Content -Raw -Encoding UTF8 (Join-Path $root 'native\Tests.cs')) -match '"\|" \+ c\.Mid \+ "\|" \+ c\.Pid \+ "\|" \+ \(j\.POV & 0xFFFF\)') $true
+
+# Vue d'ensemble : nettoyage en un clic sans corbeilles / Windows.old..., optimisation, mode Simple
+Import-SrcFunction Get-OvCleanId, Test-OvPerfTweak, Test-PageAllowed
+$OvSimplePages = @('Info', 'Log', 'Settings')
+Test-Eq 'Vue d''ensemble : nettoyage, éléments retenus'    ((Get-OvCleanId @('Temp', 'Recycle', 'WindowsOld', 'Logs', 'Thumbs', 'Prefetch', 'Inconnu') @{ Temp = 10; Recycle = 99; WindowsOld = 99; Logs = 0; Thumbs = 5; Prefetch = 3 } @('Recycle', 'WindowsOld', 'RestorePoints', 'RecallData', 'Prefetch')) -join ',') 'Temp,Thumbs'
+Test-Eq 'Vue d''ensemble : réglages de l''optimisation'    ((Test-OvPerfTweak 'V' 'Confidentialité'), (Test-OvPerfTweak 'O' 'Performances et alimentation'), (Test-OvPerfTweak 'O' 'Menu démarrer'), (Test-OvPerfTweak 'R' 'Performances et alimentation') -join ',') 'True,True,False,False'
+Test-Eq 'Mode Simple : onglets permis'                     ((Test-PageAllowed 'Info' 'Simple'), (Test-PageAllowed 'Log' 'Simple'), (Test-PageAllowed 'Perf' 'Simple'), (Test-PageAllowed 'Perf' 'Expert') -join ',') 'True,True,False,True'
+Test-Eq 'Mode Simple : onglet masqué = mode Expert'        ($code -match '(?s)function Show-PageCore.*?if \(-not \(Test-PageAllowed \$Name \$OvUI\.Mode\)\) \{ Set-AppMode ''Expert'' \}') $true
+Test-Eq 'Mode Simple : choix enregistré'                   ($code -match '\$k\.SetValue\(''Mode'', \$OvUI\.Mode\)') $true
 # worker exécuté sur des éléments factices : états, octets libérés, pourcentage final et poids selon la taille
 $wkClean = Get-WorkerFunctionText 'Invoke-Task_Clean'
 Test-Eq 'Nettoyage : fonction du worker trouvée'          ($wkClean.Length -gt 500) $true

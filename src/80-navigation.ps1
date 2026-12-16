@@ -30,6 +30,8 @@ function Show-Page([string]$Name) {
 }
 function Show-PageCore([string]$Name) {
     Write-PerfMark 'page' $Name; Write-PerfIdle 'page-idle' $Name
+    # onglet masqué par le mode Simple (raccourci, recherche, notification, lien Détail) : passage au mode Expert
+    if (-not (Test-PageAllowed $Name $OvUI.Mode)) { Set-AppMode 'Expert' }
     foreach ($p in $PageNames) { $Ui["Nav$p"].Tag = $(if ($p -eq $Name) { 'on' } else { '' }) }
     $Sync.CurPage = $Name
     Update-Footer

@@ -419,6 +419,9 @@ function Initialize-InfoPage {
     [void](Add-CardIcon $c 0xE72C 'Actualiser la santé des disques' { param($s, $e) Request-CardRefresh $s 'InfoDisk' 'Santé des disques relue' })
     Add-InfoCard $c $Ui.InfoRight
 
+    # vue d'ensemble en haut de l'Accueil et mode Simple / Expert (70b-vue-ensemble.ps1)
+    try { Initialize-Overview; Initialize-AppMode } catch { Write-FileLog "Vue d'ensemble : $($_.Exception.Message)" 'WARN' }
+
     $InfoUI.F = $f; $InfoUI.Vols = @{}; $InfoUI.VolSig = ''; $InfoUI.NetSig = ''
     Set-InfoStatic
     # lecture rapide (redémarrage en attente, réseau) après l'affichage de la fenêtre, plus pendant sa préparation : faite

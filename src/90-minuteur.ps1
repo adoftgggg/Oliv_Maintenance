@@ -191,7 +191,7 @@ function Update-Periodic {
         if ($th -ne $Sync.Theme) { Set-Theme $th }
     } }
     if ($t % 4 -ne 0 -or $min) { return }
-    if ($Ui.PageInfo.Visibility -eq 'Visible') { Invoke-TickStep 'Accueil (rafraîchissement)' { Update-Uptime; Update-DiagAge; Update-WuAge; Update-InfoFast } }
+    if ($Ui.PageInfo.Visibility -eq 'Visible') { Invoke-TickStep 'Accueil (rafraîchissement)' { Update-Uptime; Update-DiagAge; Update-WuAge; Update-InfoFast }; Invoke-TickStep 'vue d''ensemble' { Update-Overview } }
     if ($Ui.PageMaint.Visibility -eq 'Visible') {
         $sig = '{0}|{1}' -f $Sync.CleanSizes.Count, $Sync.CleanScanDone
         if ($sig -ne $Sync.CleanSig -or $t % 20 -eq 0) { $Sync.CleanSig = $sig; Invoke-TickStep 'nettoyage' { Update-CleanSize } }

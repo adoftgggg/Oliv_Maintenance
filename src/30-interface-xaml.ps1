@@ -702,6 +702,17 @@
           </Grid>
         </Border>
         <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,6,0">
+          <!-- mode Simple (vue d'ensemble et Journal) / Expert (tous les onglets) : 70b-vue-ensemble.ps1 -->
+          <Border x:Name="ModeSwitch" Height="30" CornerRadius="15" BorderThickness="1" BorderBrush="{DynamicResource LineBrush}" Background="{DynamicResource BgBrush}" Padding="2" Margin="0,0,10,0" VerticalAlignment="Center" WindowChrome.IsHitTestVisibleInChrome="True" Cursor="Hand">
+            <StackPanel Orientation="Horizontal">
+              <Border x:Name="ModeSimple" CornerRadius="13" Padding="14,0" ToolTip="Mode Simple : vue d&apos;ensemble du poste et actions essentielles (mises à jour, nettoyage, optimisation)">
+                <TextBlock x:Name="ModeSimpleText" Text="Simple" FontSize="12" VerticalAlignment="Center"/>
+              </Border>
+              <Border x:Name="ModeExpert" CornerRadius="13" Padding="14,0" ToolTip="Mode Expert : tous les onglets et tous les réglages">
+                <TextBlock x:Name="ModeExpertText" Text="Expert" FontSize="12" VerticalAlignment="Center"/>
+              </Border>
+            </StackPanel>
+          </Border>
           <Button x:Name="SearchIconBtn" Content="&#xE721;" Style="{StaticResource IconBtn}" ToolTip="Rechercher dans l&apos;application (Ctrl+F)" Visibility="Collapsed"/>
           <Button x:Name="ThemeBtn" Content="&#xE713;" Style="{StaticResource IconBtn}" ToolTip="Paramètres"/>
           <Button x:Name="MinBtn" Content="&#xE921;" Style="{StaticResource IconBtn}" ToolTip="Réduire"/>

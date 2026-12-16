@@ -46,7 +46,9 @@ public static class Pads {
                 JoyCaps c; if (joyGetDevCapsW((IntPtr)i, out c, Marshal.SizeOf(typeof(JoyCaps))) != 0) continue;
                 // les manettes XInput apparaissent aussi ici (pilote de compatibilité) : écartées par leur nom
                 if ((c.Name ?? "").IndexOf("XINPUT", StringComparison.OrdinalIgnoreCase) >= 0 || (c.Name ?? "").IndexOf("Xbox", StringComparison.OrdinalIgnoreCase) >= 0) continue;
-                r.Add("J|" + i + "|" + (string.IsNullOrEmpty(c.Name) ? "Manette " + (i + 1) : c.Name) + "|" + j.Buttons + "|" + P(j.X, c.Xmin, c.Xmax) + "," + P(j.Y, c.Ymin, c.Ymax) + "," + P(j.Z, c.Zmin, c.Zmax) + "," + P(j.R, c.Rmin, c.Rmax) + "," + P(j.U, c.Umin, c.Umax) + "," + P(j.V, c.Vmin, c.Vmax) + "|" + c.NumButtons);
+                // + fabricant et produit USB (schéma de la manette : Sony, Nintendo...) et croix directionnelle (POV, centièmes
+                // de degré, 65535 au repos)
+                r.Add("J|" + i + "|" + (string.IsNullOrEmpty(c.Name) ? "Manette " + (i + 1) : c.Name) + "|" + j.Buttons + "|" + P(j.X, c.Xmin, c.Xmax) + "," + P(j.Y, c.Ymin, c.Ymax) + "," + P(j.Z, c.Zmin, c.Zmax) + "," + P(j.R, c.Rmin, c.Rmax) + "," + P(j.U, c.Umin, c.Umax) + "," + P(j.V, c.Vmin, c.Vmax) + "|" + c.NumButtons + "|" + c.Mid + "|" + c.Pid + "|" + (j.POV & 0xFFFF));
             } catch { }
         }
         return r.ToArray();

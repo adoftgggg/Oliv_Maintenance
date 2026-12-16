@@ -3,7 +3,7 @@ $TestUI = @{}
 function New-TestCard {
     $c = New-Card 'Tests' '' ([string][char]0xE9D5)
     $wp = [Windows.Controls.WrapPanel]::new(); $wp.Margin = New-Thickness 38 0 10 10; [void]$c.Body.Children.Add($wp)
-    foreach ($t in @(@('Manettes', 0xE7FC, { Show-PadTest }, 'Boutons, sticks et gâchettes en direct (manettes Xbox et autres)'),
+    foreach ($t in @(@('Manettes', 0xE7FC, { Show-PadTest }, 'Schéma de la manette branchée (Xbox, PlayStation, Switch Pro ou autre) : boutons, sticks et gâchettes en direct, à leur place'),
                      @('Micro', 0xE720, { Show-MicTest }, 'Niveau du micro en direct'),
                      @('Webcam', 0xE714, { Show-CamTest }, 'Caméras détectées, autorisation, applications qui l''ont utilisée, aperçu'),
                      @('Clavier', 0xE765, { Show-KeyTest }, 'Touches appuyées sur un clavier AZERTY affiché'))) {
@@ -38,8 +38,104 @@ function New-TestBar([double]$W, [double]$H) {
 }
 
 # ---------- manettes : XInput (Xbox et compatibles, 4 au plus) et joystick Windows (winmm, autres manettes), relues toutes
-# les 40 ms ; boutons allumés quand appuyés, axes en barres (centre = 50 %)
-$PadXNames = @(@(0x1000, 'A'), @(0x2000, 'B'), @(0x4000, 'X'), @(0x8000, 'Y'), @(0x0100, 'LB'), @(0x0200, 'RB'), @(0x0020, 'View'), @(0x0010, 'Menu'), @(0x0040, 'Stick G'), @(0x0080, 'Stick D'), @(0x0001, 'Haut'), @(0x0002, 'Bas'), @(0x0004, 'Gauche'), @(0x0008, 'Droite'))
+# les 40 ms. Schéma de la manette reconnue (Xbox, PlayStation, Switch Pro, sinon manette générique) : chaque bouton, gâchette,
+# stick et flèche s'allume à sa place réelle quand on l'actionne, encadré vert une fois testé ; sticks : point qui suit le
+# mouvement. Reconnaissance : XInput = Xbox ; sinon fabricant USB (Sony 054C, Nintendo 057E) lu par joyGetDevCaps
+function Get-PadBit([int]$N) { [long]1 -shl ($N - 1) }
+# croix directionnelle des manettes winmm (POV, centièmes de degré, au repos hors 0-35999) : bits 41 à 44 (haut, droite, bas,
+# gauche), diagonales comprises (2 flèches)
+function Get-PadPovBit([int]$Pov) {
+    if ($Pov -lt 0 -or $Pov -gt 35999) { return [long]0 }
+    $m = [long]0
+    if ($Pov -le 6750 -or $Pov -ge 29250) { $m = $m -bor ([long]1 -shl 40) }
+    if ($Pov -ge 2250 -and $Pov -le 15750) { $m = $m -bor ([long]1 -shl 41) }
+    if ($Pov -ge 11250 -and $Pov -le 24750) { $m = $m -bor ([long]1 -shl 42) }
+    if ($Pov -ge 20250 -and $Pov -le 33750) { $m = $m -bor ([long]1 -shl 43) }
+    $m
+}
+# modèle de manette : xbox (XInput), ps (Sony), switch (Nintendo Switch Pro), generic (autres, boutons numérotés)
+function Get-PadKind([string]$Src, [int]$Vid, [int]$Prod) {
+    if ($Src -eq 'X') { return 'xbox' }
+    if ($Vid -eq 0x054C -and $Prod -ne 0x0268) { return 'ps' }
+    if ($Vid -eq 0x057E -and $Prod -eq 0x2009) { return 'switch' }
+    'generic'
+}
+function Get-PadTitle($P) {
+    switch ($P.Kind) {
+        'xbox' { return 'Manette Xbox (ou compatible XInput) n° {0}' -f ([int]$P.I + 1) }
+        'ps' { return $(switch ($P.Prod) { 0x0CE6 { 'Sony DualSense (PS5)' } 0x0DF2 { 'Sony DualSense Edge (PS5)' } default { 'Sony DualShock 4 (PS4)' } }) }
+        'switch' { return 'Nintendo Switch Pro' }
+    }
+    "$($P.N)"
+}
+# éléments du schéma (toile 520 x 300) : T = c (bouton rond), r (bouton rectangulaire), g (gâchette, analogique si Ax),
+# s (stick : axes AxX / AxY, clic M) ; X, Y = centre ; M = bit du bouton ; N = n° de bouton winmm (manette générique)
+function Get-PadLayout([string]$Kind, [int]$Prod) {
+    $up = [long]1 -shl 40; $ri = [long]1 -shl 41; $dn = [long]1 -shl 42; $le = [long]1 -shl 43
+    switch ($Kind) {
+        'xbox' {
+            return @(
+                @{ T = 'g'; X = 140; Y = 18; W = 96; H = 24; L = 'LT'; Ax = 4; M = [long]0 }, @{ T = 'g'; X = 380; Y = 18; W = 96; H = 24; L = 'RT'; Ax = 5; M = [long]0 }
+                @{ T = 'r'; X = 140; Y = 46; W = 96; H = 20; L = 'LB'; M = [long]0x100 }, @{ T = 'r'; X = 380; Y = 46; W = 96; H = 20; L = 'RB'; M = [long]0x200 }
+                @{ T = 's'; X = 150; Y = 128; W = 64; L = 'L'; AxX = 0; AxY = 1; M = [long]0x40 }, @{ T = 's'; X = 322; Y = 206; W = 64; L = 'R'; AxX = 2; AxY = 3; M = [long]0x80 }
+                @{ T = 'r'; X = 200; Y = 180; W = 24; H = 26; L = ''; M = [long]0x1 }, @{ T = 'r'; X = 200; Y = 232; W = 24; H = 26; L = ''; M = [long]0x2 }
+                @{ T = 'r'; X = 174; Y = 206; W = 26; H = 24; L = ''; M = [long]0x4 }, @{ T = 'r'; X = 226; Y = 206; W = 26; H = 24; L = ''; M = [long]0x8 }
+                @{ T = 'c'; X = 372; Y = 100; W = 30; L = 'Y'; M = [long]0x8000 }, @{ T = 'c'; X = 372; Y = 156; W = 30; L = 'A'; M = [long]0x1000 }
+                @{ T = 'c'; X = 344; Y = 128; W = 30; L = 'X'; M = [long]0x4000 }, @{ T = 'c'; X = 400; Y = 128; W = 30; L = 'B'; M = [long]0x2000 }
+                @{ T = 'r'; X = 232; Y = 128; W = 38; H = 18; L = 'View'; M = [long]0x20 }, @{ T = 'r'; X = 288; Y = 128; W = 38; H = 18; L = 'Menu'; M = [long]0x10 })
+        }
+        'switch' {
+            return @(
+                @{ T = 'g'; X = 140; Y = 18; W = 96; H = 24; L = 'ZL'; Ax = -1; M = (Get-PadBit 7) }, @{ T = 'g'; X = 380; Y = 18; W = 96; H = 24; L = 'ZR'; Ax = -1; M = (Get-PadBit 8) }
+                @{ T = 'r'; X = 140; Y = 46; W = 96; H = 20; L = 'L'; M = (Get-PadBit 5) }, @{ T = 'r'; X = 380; Y = 46; W = 96; H = 20; L = 'R'; M = (Get-PadBit 6) }
+                @{ T = 's'; X = 150; Y = 128; W = 64; L = 'L'; AxX = 0; AxY = 1; M = (Get-PadBit 11) }, @{ T = 's'; X = 322; Y = 206; W = 64; L = 'R'; AxX = 2; AxY = 3; M = (Get-PadBit 12) }
+                @{ T = 'r'; X = 200; Y = 180; W = 24; H = 26; L = ''; M = $up }, @{ T = 'r'; X = 200; Y = 232; W = 24; H = 26; L = ''; M = $dn }
+                @{ T = 'r'; X = 174; Y = 206; W = 26; H = 24; L = ''; M = $le }, @{ T = 'r'; X = 226; Y = 206; W = 26; H = 24; L = ''; M = $ri }
+                @{ T = 'c'; X = 372; Y = 100; W = 30; L = 'X'; M = (Get-PadBit 4) }, @{ T = 'c'; X = 372; Y = 156; W = 30; L = 'B'; M = (Get-PadBit 1) }
+                @{ T = 'c'; X = 344; Y = 128; W = 30; L = 'Y'; M = (Get-PadBit 3) }, @{ T = 'c'; X = 400; Y = 128; W = 30; L = 'A'; M = (Get-PadBit 2) }
+                @{ T = 'c'; X = 232; Y = 100; W = 22; L = '-'; M = (Get-PadBit 9) }, @{ T = 'c'; X = 288; Y = 100; W = 22; L = '+'; M = (Get-PadBit 10) }
+                @{ T = 'r'; X = 228; Y = 142; W = 36; H = 24; L = 'Cap.'; M = (Get-PadBit 14) }, @{ T = 'c'; X = 292; Y = 142; W = 38; L = 'Home'; M = (Get-PadBit 13) })
+        }
+    }
+    # PlayStation, et manette générique sur le même gabarit (boutons numérotés comme dans Windows, n° 1 à 12)
+    $ps = $Kind -eq 'ps'
+    $lb = { param($PsText, [int]$N) $(if ($ps) { $PsText } else { "$N" }) }
+    @(
+        @{ T = 'g'; X = 140; Y = 18; W = 96; H = 24; L = (& $lb 'L2' 7); Ax = $(if ($ps) { 4 } else { -1 }); M = (Get-PadBit 7); N = 7 }, @{ T = 'g'; X = 380; Y = 18; W = 96; H = 24; L = (& $lb 'R2' 8); Ax = $(if ($ps) { 5 } else { -1 }); M = (Get-PadBit 8); N = 8 }
+        @{ T = 'r'; X = 140; Y = 46; W = 96; H = 20; L = (& $lb 'L1' 5); M = (Get-PadBit 5); N = 5 }, @{ T = 'r'; X = 380; Y = 46; W = 96; H = 20; L = (& $lb 'R1' 6); M = (Get-PadBit 6); N = 6 }
+        @{ T = 'r'; X = 148; Y = 102; W = 24; H = 26; L = ''; M = $up }, @{ T = 'r'; X = 148; Y = 154; W = 24; H = 26; L = ''; M = $dn }
+        @{ T = 'r'; X = 122; Y = 128; W = 26; H = 24; L = ''; M = $le }, @{ T = 'r'; X = 174; Y = 128; W = 26; H = 24; L = ''; M = $ri }
+        @{ T = 'c'; X = 372; Y = 100; W = 30; L = (& $lb ([string][char]0x25B3) 4); M = (Get-PadBit 4); N = 4 }, @{ T = 'c'; X = 372; Y = 156; W = 30; L = (& $lb ([string][char]0x2715) 2); M = (Get-PadBit 2); N = 2 }
+        @{ T = 'c'; X = 344; Y = 128; W = 30; L = (& $lb ([string][char]0x25A1) 1); M = (Get-PadBit 1); N = 1 }, @{ T = 'c'; X = 400; Y = 128; W = 30; L = (& $lb ([string][char]0x25CB) 3); M = (Get-PadBit 3); N = 3 }
+        @{ T = 's'; X = 205; Y = 206; W = 64; L = (& $lb 'L3' 11); AxX = 0; AxY = 1; M = (Get-PadBit 11); N = 11 }, @{ T = 's'; X = 315; Y = 206; W = 64; L = (& $lb 'R3' 12); AxX = 2; AxY = 3; M = (Get-PadBit 12); N = 12 }
+        @{ T = 'r'; X = 188; Y = 86; W = 46; H = 16; L = (& $lb $(if ($Prod -in 0x0CE6, 0x0DF2) { 'Create' } else { 'Share' }) 9); M = (Get-PadBit 9); N = 9 }, @{ T = 'r'; X = 332; Y = 86; W = 46; H = 16; L = (& $lb 'Options' 10); M = (Get-PadBit 10); N = 10 }
+    ) + $(if ($ps) { @(@{ T = 'r'; X = 260; Y = 104; W = 80; H = 48; L = 'Pavé tactile'; M = (Get-PadBit 14) }, @{ T = 'c'; X = 260; Y = 162; W = 26; L = 'PS'; M = (Get-PadBit 13) }) } else { @() })
+}
+# silhouette commune (corps et poignées) et élément du schéma dessiné sur la toile
+$PadBodyPath = 'M 150,62 L 370,62 C 430,62 462,92 476,150 C 492,214 500,262 470,284 C 444,302 414,282 396,256 C 384,262 368,262 350,262 L 170,262 C 152,262 136,262 124,256 C 106,282 76,302 50,284 C 20,262 28,214 44,150 C 58,92 90,62 150,62 Z'
+function New-PadElement($E, $Cv) {
+    $x = @{ E = $E; Seen = $false; AxOk = $false }
+    $w = [double]$E.W; $h = $(if ($E.H) { [double]$E.H } else { $w })
+    $bd = [Windows.Controls.Border]::new(); $bd.Width = $w; $bd.Height = $h; $bd.BorderThickness = New-Thickness 1 1 1 1
+    $bd.CornerRadius = [Windows.CornerRadius]::new($(if ($E.T -in 'c', 's') { $w / 2 } else { 6 }))
+    $bd.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'LineBrush'); $bd.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'BgBrush')
+    [Windows.Controls.Canvas]::SetLeft($bd, $E.X - $w / 2); [Windows.Controls.Canvas]::SetTop($bd, $E.Y - $h / 2); [void]$Cv.Children.Add($bd); $x.B = $bd
+    $tx = [Windows.Controls.TextBlock]::new(); $tx.Text = "$($E.L)"; $tx.HorizontalAlignment = 'Center'; $tx.VerticalAlignment = 'Center'; $tx.FontSize = $(if ("$($E.L)".Length -gt 3) { 10 } else { 12 })
+    $tx.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'FgBrush'); $x.T = $tx
+    if ($E.T -eq 'g') {
+        # gâchette : remplissage de gauche à droite selon l'enfoncement
+        $g = [Windows.Controls.Grid]::new(); $g.ClipToBounds = $true
+        $f = [Windows.Controls.Border]::new(); $f.HorizontalAlignment = 'Left'; $f.Width = 0; $f.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'AccentBrush'); $f.Opacity = 0.55
+        [void]$g.Children.Add($f); [void]$g.Children.Add($tx); $bd.Child = $g; $x.F = $f
+    } elseif ($E.T -eq 's') {
+        # stick : point mobile (26 px) qui suit les axes, allumé au clic du stick
+        $k = [Windows.Controls.Border]::new(); $k.Width = 26; $k.Height = 26; $k.CornerRadius = [Windows.CornerRadius]::new(13); $k.BorderThickness = New-Thickness 1 1 1 1
+        $k.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'MutedBrush'); $k.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'PanelBrush')
+        $tx.FontSize = 10; $k.Child = $tx; [void]$Cv.Children.Add($k); $x.K = $k
+        [Windows.Controls.Canvas]::SetLeft($k, $E.X - 13); [Windows.Controls.Canvas]::SetTop($k, $E.Y - 13)
+    } else { $bd.Child = $tx }
+    $x
+}
 function Show-PadTest {
     if ($TestUI.Pad -and $TestUI.Pad.W.IsVisible) { $TestUI.Pad.W.Activate(); return }
     $n = 0; try { $n = @([_OlivM.Pads]::Read()).Count } catch { $n = 0 }
@@ -49,46 +145,83 @@ function Show-PadTest {
     $t.Timer.Add_Tick({ Update-PadTest })
     Update-PadTest; $t.Timer.Start(); $t.W.Show()
 }
+# ligne lue par [_OlivM.Pads]::Read() : « source|n°|nom|boutons|axes|nb boutons|fabricant|produit|POV »
+function ConvertFrom-PadLine([string]$Line) {
+    $p = $Line -split '\|'
+    $x = @{ Src = $p[0]; I = $p[1]; N = $p[2]; Btn = [long]$p[3]; Ax = @($p[4] -split ',' | ForEach-Object { [int]$_ }); Nb = 0; Vid = 0; Prod = 0 }
+    if ($p.Count -gt 5) { $x.Nb = [int]$p[5] }
+    if ($p.Count -gt 8) { $x.Vid = [int]$p[6]; $x.Prod = [int]$p[7]; $x.Btn = $x.Btn -bor (Get-PadPovBit ([int]$p[8])) }
+    $x.Kind = Get-PadKind $x.Src $x.Vid $x.Prod
+    $x
+}
 function Update-PadTest {
     $t = $TestUI.Pad; $b = $t.Body
-    $pads = @(); try { $pads = @([_OlivM.Pads]::Read() | ForEach-Object { $p = "$_" -split '\|'; @{ Src = $p[0]; I = $p[1]; N = $p[2]; Btn = [long]$p[3]; Ax = @($p[4] -split ',' | ForEach-Object { [int]$_ }); Nb = $(if ($p.Count -gt 5) { [int]$p[5] } else { 0 }) } }) } catch { $pads = @() }
-    $sig = (@($pads | ForEach-Object { "$($_.Src)$($_.I)" }) -join ',')
+    $pads = @(); try { $pads = @([_OlivM.Pads]::Read() | ForEach-Object { ConvertFrom-PadLine "$_" }) } catch { $pads = @() }
+    $sig = (@($pads | ForEach-Object { "$($_.Src)$($_.I)$($_.Kind)" }) -join ',')
     if ($sig -ne $TestUI.PadSig) {
         $TestUI.PadSig = $sig; $b.Children.Clear(); $TestUI.PadW = @{}
         if (-not $pads.Count) { $x = New-TT 'Manette débranchée : la rebrancher (ou la rallumer en Bluetooth), elle réapparaît ici automatiquement.' 'Muted'; $x.TextWrapping = 'Wrap'; [void]$b.Children.Add($x); return }
         foreach ($p in $pads) {
-            $h = New-TT $p.N; $h.FontWeight = [Windows.FontWeights]::SemiBold; $h.Margin = New-Thickness 0 6 0 6; [void]$b.Children.Add($h)
-            $wp = [Windows.Controls.WrapPanel]::new(); [void]$b.Children.Add($wp); $bl = @()
-            $names = $(if ($p.Src -eq 'X') { $PadXNames } else { @(1..[math]::Max([int]1, [math]::Min([int]32, $p.Nb)) | ForEach-Object { ,@(([long]1 -shl ($_ - 1)), "$_") }) })
-            foreach ($nm in $names) {
-                $bd = [Windows.Controls.Border]::new(); $bd.MinWidth = 44; $bd.Height = 30; $bd.Margin = New-Thickness 0 0 6 6; $bd.CornerRadius = [Windows.CornerRadius]::new(15); $bd.Padding = New-Thickness 10 0 10 0; $bd.BorderThickness = New-Thickness 1 1 1 1
-                $bd.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'LineBrush'); $bd.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'PanelBrush')
-                $tx = New-TT $nm[1]; $tx.HorizontalAlignment = 'Center'; $tx.VerticalAlignment = 'Center'; $bd.Child = $tx; [void]$wp.Children.Add($bd); $bl += @{ M = [long]$nm[0]; B = $bd; T = $tx; Seen = $false }
+            $h = New-TT (Get-PadTitle $p); $h.FontWeight = [Windows.FontWeights]::SemiBold; $h.Margin = New-Thickness 0 6 0 4; [void]$b.Children.Add($h)
+            $cv = [Windows.Controls.Canvas]::new(); $cv.Width = 520; $cv.Height = 300; $cv.HorizontalAlignment = 'Center'
+            $body = [Windows.Shapes.Path]::new(); $body.Data = [Windows.Media.Geometry]::Parse($PadBodyPath); $body.StrokeThickness = 1.5
+            $body.SetResourceReference([Windows.Shapes.Shape]::FillProperty, 'PanelBrush'); $body.SetResourceReference([Windows.Shapes.Shape]::StrokeProperty, 'LineBrush'); [void]$cv.Children.Add($body)
+            $els = @()
+            foreach ($e in (Get-PadLayout $p.Kind $p.Prod)) {
+                # manette générique : boutons au-delà de ceux qu'elle déclare non dessinés
+                if ($p.Kind -eq 'generic' -and $e.N -and $p.Nb -and $e.N -gt $p.Nb) { continue }
+                $els += New-PadElement $e $cv
             }
-            $axN = $(if ($p.Src -eq 'X') { @('Stick G horizontal', 'Stick G vertical', 'Stick D horizontal', 'Stick D vertical', 'Gâchette G', 'Gâchette D') } else { @('X', 'Y', 'Z', 'R', 'U', 'V') })
-            $al = @()
-            for ($i = 0; $i -lt $p.Ax.Count; $i++) {
-                $g = [Windows.Controls.DockPanel]::new(); $g.Margin = New-Thickness 0 2 0 2
-                $l = New-TT $axN[$i] 'Muted'; $l.Width = 150; [void]$g.Children.Add($l)
-                $v = New-TT ''; $v.Width = 46; $v.TextAlignment = 'Right'; [Windows.Controls.DockPanel]::SetDock($v, 'Right'); $g.Children.Insert(0, $v)
-                $bar = New-TestBar 360 8; $bar.VerticalAlignment = 'Center'; [void]$g.Children.Add($bar); [void]$b.Children.Add($g); $al += @{ Bar = $bar; V = $v }
+            [void]$b.Children.Add($cv)
+            # manette générique : boutons 13 et suivants (pas de place connue sur le schéma) en pastilles numérotées
+            $wp = [Windows.Controls.WrapPanel]::new(); $wp.HorizontalAlignment = 'Center'; $chips = @()
+            if ($p.Kind -eq 'generic') {
+                for ($i = 13; $i -le [math]::Min([double]32, [double]$p.Nb); $i++) {
+                    $bd = [Windows.Controls.Border]::new(); $bd.MinWidth = 36; $bd.Height = 28; $bd.Margin = New-Thickness 0 0 6 6; $bd.CornerRadius = [Windows.CornerRadius]::new(14); $bd.BorderThickness = New-Thickness 1 1 1 1
+                    $bd.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'LineBrush'); $bd.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'BgBrush')
+                    $tx = New-TT "$i"; $tx.HorizontalAlignment = 'Center'; $tx.VerticalAlignment = 'Center'; $bd.Child = $tx; [void]$wp.Children.Add($bd)
+                    $chips += @{ E = @{ T = 'r'; M = (Get-PadBit $i) }; B = $bd; T = $tx; Seen = $false }
+                }
             }
-            $TestUI.PadW["$($p.Src)$($p.I)"] = @{ Btn = $bl; Ax = $al }
+            if ($chips.Count) { [void]$b.Children.Add($wp) }
+            $info = New-TT '' 'Muted'; $info.HorizontalAlignment = 'Center'; $info.Margin = New-Thickness 0 4 0 10; [void]$b.Children.Add($info)
+            $TestUI.PadW["$($p.Src)$($p.I)"] = @{ Els = @($els + $chips); Info = $info }
         }
-        $n = New-TT 'Bouton encadré en vert : déjà testé. Sticks au repos : barres vers 50 %.' 'Muted'; $n.Margin = New-Thickness 0 10 0 0; [void]$b.Children.Add($n)
+        $n = New-TT 'Commande allumée : appuyée maintenant. Encadrée en vert : déjà testée. Sticks : le point suit le mouvement, clic du stick compris.' 'Muted'; $n.TextWrapping = 'Wrap'; $n.Margin = New-Thickness 0 4 0 0; [void]$b.Children.Add($n)
     }
     foreach ($p in $pads) {
         $w = $TestUI.PadW["$($p.Src)$($p.I)"]; if (-not $w) { continue }
-        foreach ($x in $w.Btn) {
-            $on = ($p.Btn -band $x.M) -ne 0; if ($on) { $x.Seen = $true }
-            $x.B.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, $(if ($on) { 'AccentBrush' } else { 'PanelBrush' }))
-            $x.T.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $(if ($on) { 'OnAccentBrush' } else { 'FgBrush' }))
-            $x.B.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, $(if ($x.Seen) { 'OkFgBrush' } else { 'LineBrush' }))
+        $seen = 0
+        foreach ($x in $w.Els) {
+            $e = $x.E; $on = $e.M -and ($p.Btn -band $e.M) -ne 0
+            if ($e.T -eq 'g') {
+                # gâchette analogique : valeur prise en compte une fois vue au repos (axe winmm absent sinon lu à 50 %) ; XInput : toujours
+                $v = $(if ($on) { 100 } else { 0 })
+                if ($e.Ax -ge 0 -and $e.Ax -lt $p.Ax.Count) { $a = $p.Ax[$e.Ax]; if ($a -le 5 -or $p.Src -eq 'X') { $x.AxOk = $true }; if ($x.AxOk) { $v = [math]::Max([double]$v, [double]$a) } }
+                $x.F.Width = [double]$e.W * $v / 100
+                if ($v -ge 80) { $x.Seen = $true }
+                $x.B.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, $(if ($x.Seen) { 'OkFgBrush' } else { 'LineBrush' }))
+                $x.B.BorderThickness = $(if ($x.Seen) { New-Thickness 2 2 2 2 } else { New-Thickness 1 1 1 1 })
+            } else {
+                if ($on) { $x.Seen = $true }
+                $tgt = $(if ($e.T -eq 's') { $x.K } else { $x.B })
+                $tgt.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, $(if ($on) { 'AccentBrush' } elseif ($e.T -eq 's') { 'PanelBrush' } else { 'BgBrush' }))
+                $x.T.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $(if ($on) { 'OnAccentBrush' } else { 'FgBrush' }))
+                $x.B.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, $(if ($x.Seen) { 'OkFgBrush' } else { 'LineBrush' }))
+                $x.B.BorderThickness = $(if ($x.Seen) { New-Thickness 2 2 2 2 } else { New-Thickness 1 1 1 1 })
+                if ($e.T -eq 's' -and $e.AxX -lt $p.Ax.Count -and $e.AxY -lt $p.Ax.Count) {
+                    $r = [double]$e.W / 2 - 13
+                    [Windows.Controls.Canvas]::SetLeft($x.K, $e.X - 13 + $r * ($p.Ax[$e.AxX] - 50) / 50)
+                    [Windows.Controls.Canvas]::SetTop($x.K, $e.Y - 13 + $r * ($p.Ax[$e.AxY] - 50) / 50)
+                }
+            }
+            if ($x.Seen) { $seen++ }
         }
-        for ($i = 0; $i -lt [math]::Min($w.Ax.Count, $p.Ax.Count); $i++) { $w.Ax[$i].Bar.Child.Width = [math]::Max([double]0, [math]::Min([double]360, 3.6 * $p.Ax[$i])); $w.Ax[$i].V.Text = "$($p.Ax[$i]) %" }
+        $tot = $w.Els.Count
+        if ($seen -ge $tot) { $w.Info.Text = 'Manette entièrement testée : toutes les commandes répondent.'; $w.Info.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'OkFgBrush') }
+        else { $w.Info.Text = '{0} / {1} commandes testées' -f $seen, $tot; $w.Info.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush') }
     }
 }
-
 # ---------- micro : flux de capture ouvert le temps du test, crête relue toutes les 50 ms (barre + maximum tenu 1 s)
 function Show-MicTest {
     if ($TestUI.Mic -and $TestUI.Mic.W.IsVisible) { $TestUI.Mic.W.Activate(); return }
