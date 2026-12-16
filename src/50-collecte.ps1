@@ -133,9 +133,10 @@ try {
             $slow.Battery = $(if ($dsg -gt 0 -and $ful -gt 0) { @{ Design = $dsg; Full = $ful; Cycles = $cyc; Source = $src } } elseif ($hasBat) { @{ Unknown = $true } } else { @{ None = $true } })
         }
     } catch { $slow.Battery = @{ Unknown = $true; Error = $_.Exception.Message } }
-    # détections pour les réglages (40-reglages.ps1) : même passe que l'Accueil, aucune requête WMI en double
+    # détections pour les réglages (40-reglages.ps1) : même passe que l'Accueil, aucune requête WMI en double. Caméra :
+    # classe Camera ou webcam USB vidéo déclarée en Image (pas les scanners ni imprimantes multifonctions de la classe Image)
     $need = @{ LaptopCim = [bool]$isLaptop }
-    try { $need.Camera = @(Get-CimInstance Win32_PnPEntity -Filter "PNPClass='Camera' OR PNPClass='Image'" -ErrorAction Stop | Where-Object { "$($_.Status)" -eq 'OK' }).Count -gt 0 } catch { Write-Ignored 'Détection de la caméra' $_ }
+    try { $need.Camera = @(Get-CimInstance Win32_PnPEntity -Filter "PNPClass='Camera' OR PNPClass='Image'" -ErrorAction Stop | Where-Object { "$($_.Status)" -eq 'OK' -and ($_.PNPClass -eq 'Camera' -or "$($_.Service)" -match '^(usbvideo|uvc)') }).Count -gt 0 } catch { Write-Ignored 'Détection de la caméra' $_ }
     try { $need.CopilotPlus = @(Get-CimInstance Win32_PnPEntity -Filter "PNPClass='ComputeAccelerator'" -ErrorAction Stop).Count -gt 0 } catch { Write-Ignored 'Détection du processeur IA (NPU)' $_ }
     # Defender actif (réglages Defender de Sécurité) : lu ici, en arrière-plan (chargement du module CIM, plusieurs secondes
     # au 1er appel sur le fil d'interface) ; exception = antivirus tiers ou service arrêté

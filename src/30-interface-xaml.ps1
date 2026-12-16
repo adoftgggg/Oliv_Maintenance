@@ -773,28 +773,10 @@
                 <StackPanel x:Name="CleanTree" Margin="12,0,14,8"/>
               </ScrollViewer>
               <Border Grid.Row="2" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Padding="18,8">
-                <StackPanel>
-                  <!-- nettoyage en cours puis bilan : avancement réel et état de chaque élément (71-nettoyage.ps1, Update-CleanRun) -->
-                  <StackPanel x:Name="CleanRunBox" Visibility="Collapsed" Margin="0,2,0,10">
-                    <Grid>
-                      <TextBlock x:Name="CleanRunTitle" FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,90,0" VerticalAlignment="Center"/>
-                      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-                        <TextBlock x:Name="CleanRunPct" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource HeadBrush}" VerticalAlignment="Center"/>
-                        <Button x:Name="CleanRunClose" Content="&#xE711;" Style="{StaticResource IconBtn}" Width="26" Height="26" FontSize="10" Margin="6,0,-6,0" ToolTip="Masquer le bilan du nettoyage" Visibility="Collapsed"/>
-                      </StackPanel>
-                    </Grid>
-                    <ProgressBar x:Name="CleanRunBar" Height="8" Margin="0,6,0,4" Minimum="0" Maximum="100"
-                                 Foreground="{DynamicResource AccentBrush}" Background="{DynamicResource BgBrush}" BorderThickness="0"/>
-                    <TextBlock TextWrapping="Wrap" x:Name="CleanRunInfo" Style="{StaticResource Muted}" FontSize="13"/>
-                    <ScrollViewer MaxHeight="260" VerticalScrollBarVisibility="Auto" Margin="0,6,0,0">
-                      <StackPanel x:Name="CleanRunList"/>
-                    </ScrollViewer>
-                  </StackPanel>
-                  <Grid>
-                    <TextBlock TextWrapping="Wrap" x:Name="CleanFree" Style="{StaticResource Muted}" FontSize="13"/>
-                    <TextBlock TextWrapping="Wrap" x:Name="CleanSel" Style="{StaticResource Muted}" FontSize="13" HorizontalAlignment="Right"/>
-                  </Grid>
-                </StackPanel>
+                <Grid>
+                  <TextBlock TextWrapping="Wrap" x:Name="CleanFree" Style="{StaticResource Muted}" FontSize="13"/>
+                  <TextBlock TextWrapping="Wrap" x:Name="CleanSel" Style="{StaticResource Muted}" FontSize="13" HorizontalAlignment="Right"/>
+                </Grid>
               </Border>
             </Grid>
           </Border>

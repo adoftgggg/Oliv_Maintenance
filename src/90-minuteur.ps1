@@ -205,8 +205,8 @@ function Update-OemFooter {
     $pct = $(if ($run) { [double]$run.Pct } else { -1 })
     $step = $(if ($run -and $run.Step) { "$($run.Step)" } else { "$($Sync.OemInstStatus)" })
     $Ui.ProgressBar.IsIndeterminate = $pct -lt 0
-    if ($pct -ge 0) { $Ui.ProgressBar.Value = [math]::Min([double]100, $pct) }
-    $Ui.StatusText.Text = 'Mises à jour constructeur : {0}{1}  ·  {2:hh\:mm\:ss}' -f $step, $(if ($pct -ge 0) { ' - {0:N0} %' -f [math]::Floor($pct) } else { '' }), ([DateTime]::Now - $Sync.OemStart)
+    if ($pct -ge 0) { $Ui.ProgressBar.Value = Get-ChainPct $pct }
+    $Ui.StatusText.Text = (Get-ChainPrefix) + 'Mises à jour constructeur : {0}{1}  ·  {2:hh\:mm\:ss}' -f $step, $(if ($pct -ge 0) { ' - {0:N0} %' -f [math]::Floor($pct) } else { '' }), ([DateTime]::Now - $Sync.OemStart)
     $Sync.FooterKeep = $true
 }
 # tâches en cours : avancement réel (tâche et ensemble), sans estimation de temps restant
@@ -216,18 +216,27 @@ function Update-RunProgress {
     # nettoyage : avancement calculé par élément (les outils lancés dedans, pnputil ou cleanmgr, remettent TaskPct à -1)
     $cr = $Sync.CleanRun
     if ($cr -and -not $cr.Done -and $Sync.TaskRes -and $Sync.TaskRes.Id -eq 'Clean') { $pct = [double]$cr.Pct }
-    $nT =[math]::Max(1, [int]$Sync.TaskCount); $it = [math]::Max(1, [int]$Sync.TaskIdx)
+    $nT = [math]::Max(1, [int]$Sync.TaskCount); $it = [math]::Max(1, [int]$Sync.TaskIdx)
     $known = $pct -ge 0
     $Ui.ProgressBar.IsIndeterminate = -not $known
-    $Ui.ProgressBar.Value = $(if ($known) { 100 * (($it - 1) + $pct / 100) / $nT } else { 100 * ($it - 1) / $nT })
+    # barre du bas : ensemble de la chaîne (action en cours et actions en file d'attente), pas seulement l'action en cours
+    $Ui.ProgressBar.Value = Get-ChainPct $(if ($known) { 100 * (($it - 1) + $pct / 100) / $nT } else { 100 * ($it - 1) / $nT })
     $Ui.RunBar.IsIndeterminate = -not $known
     $Ui.RunBar.Value = $(if ($known) { $pct } else { 0 })
-    $Ui.RunTitle.Text = $Sync.Status
+    # « [1/1] » d'une action seule retiré : rang dans la chaîne en tête (Get-ChainPrefix)
+    $stx = "$($Sync.Status)" -replace '^\[1/1\] ', ''; $pre = Get-ChainPrefix
+    $Ui.RunTitle.Text = $pre + $stx
     $Ui.RunPct.Text = $(if ($known) { '{0:N0} %' -f [math]::Floor($pct) } else { '' })
     if ($Sync.ChildKind -eq 'api' -and -not $known) { $Ui.RunBar.IsIndeterminate = $false; $Ui.RunPct.Text = '0 %' }
     $el = [DateTime]::Now - $Sync.TaskStart; $tot = [DateTime]::Now - $Sync.RunStart
     $Ui.RunInfo.Text = 'Tâche {0}/{1}  ·  écoulé {2:hh\:mm\:ss}  ·  total {3:hh\:mm\:ss}{4}' -f $it, $nT, $el, $tot, $(if ($Sync.ChildName) { "  ·  processus $($Sync.ChildName) (PID $($Sync.ChildPid))" } else { '' })
-    $Ui.StatusText.Text = $Sync.Status + $(if ($known) { ' - {0:N0} %' -f [math]::Floor($pct) } else { '' })
+    # nettoyage : élément en cours et rang dans la sélection (avant : « [1/1] Nettoyage » seul pendant toute la tâche)
+    $det = ''
+    if ($cr -and -not $cr.Done -and $Sync.TaskRes -and $Sync.TaskRes.Id -eq 'Clean' -and $cr.Cur -and $cr.Items[$cr.Cur]) {
+        $ord = @($cr.Order); $det = ' : {0} ({1}/{2})' -f $cr.Items[$cr.Cur].Label, ([array]::IndexOf($ord, $cr.Cur) + 1), $ord.Count
+        $Ui.RunTitle.Text = $pre + $stx + $det
+    }
+    $Ui.StatusText.Text = $pre + $stx + $det + $(if ($known) { ' - {0:N0} %' -f [math]::Floor($pct) } else { '' })
     $state = "$($Sync.PS.InvocationStateInfo.State)"
     if ($state -eq 'Failed') {
         Add-LogLine ('{0:HH:mm:ss} [ERROR] Erreur du runspace : {1}' -f (Get-Date), $Sync.PS.InvocationStateInfo.Reason)
@@ -262,7 +271,6 @@ function Invoke-MainTick {
     Invoke-TickStep 'constructeur' { Watch-Oem }
     Invoke-TickStep 'pied de page' { Update-Footer }
     Update-Periodic
-    if ($Sync.CleanRun) { Invoke-TickStep 'nettoyage en cours' { Update-CleanRun } }
     Invoke-TickStep 'tâches' { Update-RunProgress }
 }
 $Timer.Start()

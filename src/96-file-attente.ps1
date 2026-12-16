@@ -6,6 +6,13 @@
 # la file ($Sync.RebootDeferred) ; un redémarrage programmé bloque la file (rien n'est lancé avant son annulation).
 $RunQueue = [Collections.Generic.List[object]]::new()
 $ChainLogs = @()
+# rang de l'action en cours dans la chaîne (lancée directement, puis suites de la file) : barre et texte du bas sur
+# l'ensemble, « Action 2/4 » (avant : « [1/1] » de l'action seule alors que d'autres attendaient)
+$ChainState = @{ Started = 0 }
+function Get-ChainPos { $k = [math]::Max(1, [int]$ChainState.Started); @{ K = $k; N = $k + $RunQueue.Count } }
+function Get-ChainPrefix { $c = Get-ChainPos; $(if ($c.N -gt 1) { 'Action {0}/{1}  ·  ' -f $c.K, $c.N } else { '' }) }
+# avancement de l'action en cours (0-100) ramené à la chaîne entière
+function Get-ChainPct([double]$Pct) { $c = Get-ChainPos; 100 * (($c.K - 1) + [math]::Max([double]0, [math]::Min([double]100, $Pct)) / 100) / $c.N }
 # signature de l'action lancée par Request-Run ou par la file : même demande refusée tant qu'elle tourne
 $RunCur = @{ Sig = $null }
 # mises à jour Windows / constructeur en cours ou en file d'attente : boutons d'installation grisés (pas de doublon)
@@ -50,6 +57,8 @@ function Request-Run([hashtable]$Item) {
             Show-Info ("Un redémarrage du poste est programmé à {0:HH:mm} : les mises à jour constructeur (BIOS, firmware) ne doivent pas être interrompues par un redémarrage.`n`nAnnuler d'abord le redémarrage programmé, puis relancer l'installation." -f $Sync.RebootAt) 'Warn'
             return $false
         }
+        # nouvelle chaîne (rien en cours, file vide)
+        $ChainState.Started = 0
         return (Start-RunItem $Item)
     }
     $RunQueue.Add($Item)
@@ -62,6 +71,7 @@ function Request-Run([hashtable]$Item) {
 function Request-Task([string]$Id) { [void](Request-Run @{ Kind = 'Worker'; Ids = @($Id); Params = @{}; Label = "$($TaskLabels[$Id])" }) }
 function Start-RunItem([hashtable]$Item) {
     $RunCur.Sig = Get-RunSignature $Item
+    $ChainState.Started++
     if ($Item.Kind -eq 'Oem') {
         if ($Sync.OemRunning) { return $false }
         Start-OemInstall @($Item.Ids); return [bool]$Sync.OemInstalling
@@ -111,6 +121,7 @@ function Test-QueueStep {
 # fin de chaîne : journaux de la chaîne oubliés (pied de page remis en état si la suite n'a pas démarré), puis recherche
 # Windows Update et redémarrage reportés pendant la chaîne
 function Complete-RunChain {
+    $ChainState.Started = 0
     if ($Script:ChainLogs.Count) {
         $last = $Script:ChainLogs[-1]; $Script:ChainLogs = @()
         if ("$($Ui.StatusText.Text)".Contains('suite : ')) {

@@ -215,12 +215,9 @@ function Start-CleanScan {
 
 Initialize-CleanTree
 
-# Nettoyage en cours puis bilan, sous la liste : titre (élément en cours), pourcentage réel et barre, puis une ligne par
-# élément sélectionné (en attente, en cours, espace libéré, déjà vide, éléments conservés, échec). Bilan gardé après la fin
-# (nouvelle mesure des tailles comprise) jusqu'au prochain nettoyage ou au bouton de fermeture ; détail d'un échec en
-# info-bulle de son état. Lignes créées une fois par
-# nettoyage, textes mis à jour seulement quand l'état change
-$CleanRunUI = @{ Run = $null; Rows = @{}; Sig = '' }
+# Bilan du nettoyage dans une fenêtre ouverte à la fin (avant : bloc sous la liste, peu lisible) : total libéré, durée, une
+# ligne par élément sélectionné (espace libéré, déjà vide, éléments conservés, échec avec sa cause). Pendant le nettoyage,
+# avancement réel dans la barre du bas (Update-RunProgress : élément en cours, k / n, pourcentage)
 # « 1,20 Go libéré », « 2,5 Go libérés » (accord de Get-PluralOf)
 function Format-CleanFreed([double]$Bytes) { $z = Format-SizeUi $Bytes; '{0} {1}' -f $z, (Get-PluralOf $z 'libéré' 'libérés') }
 function Get-CleanRunState($E) {
@@ -230,72 +227,36 @@ function Get-CleanRunState($E) {
         'run'  { @{ T = $(if ($f -gt 0) { 'en cours  ·  ' + (Format-CleanFreed $f) } else { 'en cours...' }); B = 'AccentBrush' } }
         'ok'   { @{ T = $(if ($f -gt 0) { $(if ($E.Approx) { 'environ ' } else { '' }) + (Format-CleanFreed $f) } elseif ($E.Approx) { 'fait' } else { 'déjà vide' }); B = $(if ($f -gt 0) { 'OkFgBrush' } else { 'MutedBrush' }) } }
         'warn' { @{ T = '{0}, {1} {2} (fichiers ouverts)' -f $(if ($f -gt 0) { Format-CleanFreed $f } else { 'rien de libéré' }), $E.Left, (Get-Plural ([int]$E.Left) 'élément conservé' 'éléments conservés'); B = 'WarnFgBrush' } }
-        'fail' { @{ T = 'échec'; B = 'ErrFgBrush' } }
+        'fail' { @{ T = $(if ($E.Msg) { "échec : $($E.Msg)" } else { 'échec' }); B = 'ErrFgBrush' } }
         'stop' { @{ T = $(if ($f -gt 0) { 'interrompu  ·  ' + (Format-CleanFreed $f) } else { 'interrompu' }); B = 'WarnFgBrush' } }
         default { @{ T = 'non traité (tâche interrompue)'; B = 'MutedBrush' } }
     }
 }
-function Update-CleanRun {
-    $r = $Sync.CleanRun
-    if (-not $r) { if ($Ui.CleanRunBox.Visibility -ne 'Collapsed') { $Ui.CleanRunBox.Visibility = 'Collapsed' }; return }
-    $order = @($r.Order)
-    if (-not [object]::ReferenceEquals($r, $CleanRunUI.Run)) {
-        # nouveau nettoyage : lignes recréées
-        $CleanRunUI.Run = $r; $CleanRunUI.Rows = @{}; $CleanRunUI.Sig = ''
-        $Ui.CleanRunList.Children.Clear()
-        foreach ($id in $order) {
-            $e = $r.Items[$id]
-            $g = [Windows.Controls.Grid]::new(); $g.Margin = New-Thickness 0 2 0 2
-            foreach ($w in '*', 'Auto') { $cd = [Windows.Controls.ColumnDefinition]::new(); if ($w -eq 'Auto') { $cd.Width = [Windows.GridLength]::Auto }; [void]$g.ColumnDefinitions.Add($cd) }
-            $l = New-Text "$($e.Label)"; $l.FontSize = 13; $l.Margin = New-Thickness 0 0 12 0
-            $s = New-Text ''; $s.FontSize = 13; $s.HorizontalAlignment = 'Right'; $s.TextAlignment = 'Right'
-            [Windows.Controls.Grid]::SetColumn($s, 1)
-            [void]$g.Children.Add($l); [void]$g.Children.Add($s); [void]$Ui.CleanRunList.Children.Add($g)
-            $CleanRunUI.Rows[$id] = @{ Label = $l; State = $s; Key = '' }
-        }
+function Show-CleanReport($R) {
+    if (-not $R) { return }
+    $order = @($R.Order); $n = $order.Count; if (-not $n) { return }
+    $nFail = @($order | Where-Object { $R.Items[$_].State -eq 'fail' }).Count
+    $nStop = @($order | Where-Object { $R.Items[$_].State -in 'stop', 'skip' }).Count
+    $fr = [double]$R.Freed
+    $el = $(if ($R.End) { [DateTime]$R.End } else { [DateTime]::Now }) - [DateTime]$R.Start
+    $head = $(if ($nStop) { 'Nettoyage interrompu' } elseif ($nFail) { 'Nettoyage terminé avec des erreurs' } else { 'Nettoyage terminé' }) + $(if ($fr -gt 0) { '  ·  ' + (Format-CleanFreed $fr) } else { '  ·  rien à libérer' })
+    $body = '{0} {1} en {2}{3}.' -f $n, (Get-Plural $n 'élément traité' 'éléments traités'), (Format-Elapsed $el), $(if ($nFail) { '  ·  {0} en échec' -f $nFail } else { '' })
+    # tableau : élément à gauche, résultat à droite en couleur (vert libéré, orange conservé, rouge échec)
+    $sp = [Windows.Controls.StackPanel]::new()
+    foreach ($id in $order) {
+        $e = $R.Items[$id]; $st = Get-CleanRunState $e
+        $g = [Windows.Controls.Grid]::new(); $g.Margin = New-Thickness 0 3 0 3
+        foreach ($w in '*', 'Auto') { $cd = [Windows.Controls.ColumnDefinition]::new(); if ($w -eq 'Auto') { $cd.Width = [Windows.GridLength]::Auto; $cd.MaxWidth = 380 }; [void]$g.ColumnDefinitions.Add($cd) }
+        $l = New-Text "$($e.Label)"; $l.Margin = New-Thickness 0 0 16 0
+        $s = New-Text $st.T; $s.TextAlignment = 'Right'; $s.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $st.B)
+        [Windows.Controls.Grid]::SetColumn($s, 1); [void]$g.Children.Add($l); [void]$g.Children.Add($s); [void]$sp.Children.Add($g)
     }
-    $Ui.CleanRunBox.Visibility = 'Visible'
-    $pct = [math]::Min([double]100, [math]::Max([double]0, [double]$r.Pct))
-    $n = $order.Count
-    $nDone = @($order | Where-Object { $r.Items[$_].State -notin 'wait', 'run' }).Count
-    $sig = '{0:N1}|{1}|{2}|{3}|{4}' -f $pct, $r.Cur, $nDone, $r.Done, [double]$r.Freed
-    $el = $(if ($r.End) { [DateTime]$r.End } else { [DateTime]::Now }) - [DateTime]$r.Start
-    if ($sig -ne $CleanRunUI.Sig) {
-        $CleanRunUI.Sig = $sig
-        foreach ($id in $order) {
-            $e = $r.Items[$id]; $row = $CleanRunUI.Rows[$id]; if (-not $row) { continue }
-            $st = Get-CleanRunState $e; $key = '{0}|{1}' -f $st.T, $st.B
-            if ($row.Key -eq $key) { continue }
-            $row.Key = $key; $row.State.Text = $st.T
-            $row.State.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $st.B)
-            $row.Label.FontWeight = $(if ($e.State -eq 'run') { [Windows.FontWeights]::SemiBold } else { [Windows.FontWeights]::Normal })
-            $row.State.ToolTip = $(if ($e.Msg) { "$($e.Msg)" } else { $null })
-        }
-        $nFail = @($order | Where-Object { $r.Items[$_].State -eq 'fail' }).Count
-        $stop = @($order | Where-Object { $r.Items[$_].State -in 'stop', 'skip' }).Count
-        $fr = [double]$r.Freed
-        if ($r.Done) {
-            $Ui.CleanRunTitle.Text = $(if ($stop) { 'Nettoyage interrompu' } elseif ($nFail) { 'Nettoyage terminé avec des erreurs' } else { 'Nettoyage terminé' }) + $(if ($fr -gt 0) { '  ·  ' + (Format-CleanFreed $fr) } else { '  ·  rien à libérer' })
-            $Ui.CleanRunTitle.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $(if ($nFail -or $stop) { 'WarnFgBrush' } else { 'OkFgBrush' }))
-            $Ui.CleanRunPct.Text = ''
-            $Ui.CleanRunClose.Visibility = 'Visible'
-            $Ui.CleanRunBar.Value = $pct
-        } else {
-            $cur = $(if ($r.Cur -and $r.Items[$r.Cur]) { $r.Items[$r.Cur].Label } else { '' })
-            $Ui.CleanRunTitle.Text = $(if ($cur) { "Nettoyage en cours : $cur" } else { 'Nettoyage en cours' })
-            $Ui.CleanRunTitle.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'FgBrush')
-            $Ui.CleanRunPct.Text = '{0:N0} %' -f [math]::Floor($pct)
-            $Ui.CleanRunClose.Visibility = 'Collapsed'
-            $Ui.CleanRunBar.Value = $pct
-        }
-    }
-    $Ui.CleanRunInfo.Text = $(if ($r.Done) {
-            '{0} / {1} {2}{3}  ·  durée {4}' -f $nDone, $n, (Get-Plural $n 'élément traité' 'éléments traités'), $(if (@($order | Where-Object { $r.Items[$_].State -eq 'fail' }).Count) { '  ·  détail des échecs en info-bulle' } else { '' }), (Format-Elapsed $el)
-        } else {
-            'Élément {0} / {1}  ·  {2}  ·  écoulé {3}' -f [math]::Min($n, $nDone + 1), $n, $(if ([double]$r.Freed -gt 0) { Format-CleanFreed ([double]$r.Freed) } else { 'rien de libéré pour l''instant' }), (Format-Elapsed $el)
-        })
+    $sv = [Windows.Controls.ScrollViewer]::new(); $sv.VerticalScrollBarVisibility = 'Auto'; $sv.MaxHeight = 440; $sv.Content = $sp
+    $bx = [Windows.Controls.Border]::new(); $bx.BorderThickness = New-Thickness 1 1 1 1; $bx.CornerRadius = [Windows.CornerRadius]::new(6); $bx.Padding = New-Thickness 12 8 12 8; $bx.Child = $sv
+    $bx.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'PanelBrush'); $bx.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'LineBrush')
+    $foot = $(if ($null -ne $Sync.SpaceGain -and [double]$Sync.SpaceGain -gt 0) { 'Espace libre gagné sur {0} (mesuré sur le disque) : {1}.' -f $env:SystemDrive, (Format-SizeUi ([double]$Sync.SpaceGain)) } else { '' })
+    [void](Show-Dialog ($head + "`n`n" + $body) $(if ($nFail -or $nStop) { 'Warn' } else { 'Ok' }) $null $null $foot 680 $bx)
 }
-$Ui.CleanRunClose.Add_Click({ $Sync.CleanRun = $null; $CleanRunUI.Run = $null; Update-CleanRun })
 
 function Update-RestoreLast {
     $r = $Sync.RestoreLast

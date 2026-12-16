@@ -2013,6 +2013,27 @@ Test-Eq 'Nettoyage : outil Windows, espace approché'      (Get-CleanRunState @{
 Test-Eq 'Nettoyage : fichiers ouverts conservés'          (Get-CleanRunState @{ State = 'warn'; Freed = 10MB; Approx = $false; Left = 3 }).T '10,00 Mo libérés, 3 éléments conservés (fichiers ouverts)'
 Test-Eq 'Nettoyage : échec en rouge'                      (Get-CleanRunState @{ State = 'fail'; Freed = 0; Msg = 'x' }).B 'ErrFgBrush'
 Test-Eq 'Nettoyage : en attente'                          (Get-CleanRunState @{ State = 'wait'; Freed = 0 }).T 'en attente'
+Test-Eq 'Nettoyage : cause de l''échec affichée'          (Get-CleanRunState @{ State = 'fail'; Freed = 0; Msg = 'accès refusé' }).T 'échec : accès refusé'
+Test-Eq 'Nettoyage : bilan en fenêtre à la fin'           ($code -match 'Show-CleanReport \$Script:CleanReport' -and $code -notmatch 'CleanRunBox|Update-CleanRun\b') $true
+Test-Eq 'Nettoyage : élément en cours dans la barre du bas' ($code -match '\$det = '' : \{0\} \(\{1\}/\{2\}\)''') $true
+# file d'attente : rang de l'action dans la chaîne et barre du bas sur l'ensemble
+Import-SrcFunction Get-ChainPos, Get-ChainPrefix, Get-ChainPct
+$RunQueue = [Collections.Generic.List[object]]::new(); $ChainState = @{ Started = 1 }
+Test-Eq 'File : action seule, pas de préfixe'             (Get-ChainPrefix) ''
+$RunQueue.Add(@{}); $RunQueue.Add(@{}); $RunQueue.Add(@{})
+Test-Eq 'File : 1re action sur 4'                         (Get-ChainPrefix) 'Action 1/4  ·  '
+Test-Eq 'File : barre, 1re action à moitié'               (Get-ChainPct 50) ([double]12.5)
+$ChainState.Started = 2; $RunQueue.RemoveAt(0)
+Test-Eq 'File : 2e action sur 4'                          (Get-ChainPrefix) 'Action 2/4  ·  '
+Test-Eq 'File : barre, 2e action terminée'                (Get-ChainPct 100) ([double]50)
+Test-Eq 'File : compteur remis à zéro en fin de chaîne'   ((Get-SrcFunctionText 'Complete-RunChain') -match '\$ChainState\.Started = 0') $true
+Test-Eq 'File : compteur avancé à chaque lancement'       ((Get-SrcFunctionText 'Start-RunItem') -match '\$ChainState\.Started\+\+') $true
+Test-Eq 'File : « [1/1] » retiré du bas'                  ($code -match [regex]::Escape("-replace '^\[1/1\] ', ''")) $true
+# webcam : imprimantes et scanners (classe Image) écartés ; aucune caméra = pas de fenêtre
+Test-Eq 'Webcam : classe Image limitée aux webcams USB'   ((Get-SrcFunctionText 'Get-CamDevice') -match '\$_\.Class -eq ''Camera'' -or "\$\(\$_\.Service\)" -match ''\^\(usbvideo\|uvc\)''') $true
+Test-Eq 'Webcam : aucune caméra, fenêtre non ouverte'     ((Get-SrcFunctionText 'Show-CamTest') -match '(?s)if \(-not \$names\.Count -and -not \$cams\.Count\).*?return.*?New-TestWindow') $true
+Test-Eq 'Réglages caméra : imprimantes non comptées'      ([regex]::Matches($code, "PNPClass -eq 'Camera' -or `"\`$\(\`$_\.Service\)`" -match '\^\(usbvideo\|uvc\)'").Count) 2
+Test-Eq 'Confidentialité et extensions retirées'          ($code -match 'New-PrivCard|Update-ExtCard|Get-BrowserExt') $false
 # worker exécuté sur des éléments factices : états, octets libérés, pourcentage final et poids selon la taille
 $wkClean = Get-WorkerFunctionText 'Invoke-Task_Clean'
 Test-Eq 'Nettoyage : fonction du worker trouvée'          ($wkClean.Length -gt 500) $true
@@ -2088,8 +2109,6 @@ $dupS = Get-SrcFunctionText 'Show-DupGroup'; $dupC = Get-SrcFunctionText 'Add-Du
 Test-Eq 'D-08 : doublons par tranches de 40 groupes'   ($dupS -notmatch 'CheckBox' -and $dupC -match '\$n -lt 40' -and $dupC -match 'DispatcherPriority\]::Background' -and $dupC -match '\$Gen -ne \$DupUI\.Gen') $true
 Test-Eq 'D-08 : corbeille après la construction'       ((Get-SrcFunctionText 'Update-DupStatus') -match 'Del\.IsEnabled = .+-not \$DupUI\.Pending') $true
 # D-17 : extensions des navigateurs lues en tâche de fond
-$extU = Get-SrcFunctionText 'Update-ExtCard'
-Test-Eq 'D-17 : extensions hors du fil d''interface'   ($extU -notmatch 'Get-BrowserExt\)' -and $extU -match "Start-BgJob 'Ext'" -and $extU -match 'Lecture des extensions\.\.\.' -and $code -match "\`$BgJobDone\['Ext'\] = \{ Show-ExtCard \}") $true
 # D-19 : espace disque, catégorie mise en cache, légende hors du redessin, redimensionnement regroupé
 Test-Eq 'D-19 : légende hors de Show-TreeMap'          ((Get-SrcFunctionText 'Show-TreeMap') -match 'Show-TreeLegend') $false
 Test-Eq 'D-19 : redimensionnement regroupé'            ($code -match 'Map\.Add_SizeChanged\(\{ \$TreeUI\.SizeTimer\.Stop\(\); \$TreeUI\.SizeTimer\.Start\(\) \}\)') $true
@@ -2330,7 +2349,6 @@ Test-Eq 'D-06 : fichiers et sous-dossiers séparés'      ([regex]::Matches($dup
 Test-Eq 'D-03 : zoom des lignes ajoutées'               ((Get-SrcFunctionText 'Update-DupRowZoom') -match 'Update-WinTextZoom' -and $code -match 'Doublons = \{ @\(\$DupUI\.ListScroll') $true
 Test-Eq 'D-13 : administrateurs lus par ADSI'           ((Get-SrcFunctionText 'Invoke-AccAction') -match 'Get-LocalAdminSid' -and (Get-SrcFunctionText 'Invoke-AccAction') -notmatch '(?m)^\s*[^#\s][^#]*Get-LocalGroupMember') $true
 Test-Eq 'D-14 : valeur non reprise hors listes'         ((Get-SrcFunctionText 'Save-EnvBackup') -match 'if \(Test-EnvList \$Var\)') $true
-Test-Eq 'D-18 : adresse copiée, navigateur non lancé'   ((Get-SrcFunctionText 'Remove-BrowserExt') -match 'Invoke-CopyButton' -and (Get-SrcFunctionText 'Remove-BrowserExt') -notmatch 'Start-Process') $true
 Test-Eq 'D-25 / E-16 : caches écrits par fichier temporaire' ((Get-SrcFunctionText 'Save-ListCache') -match 'Write-FileAtomic' -and $code -match "constructeur\.json'; \`$ot = \`$of \+ '\.tmp'") $true
 Test-Eq 'E-17 : TLS 1.2 ajouté, jamais imposé seul'     ($code -notmatch 'SecurityProtocol = \[Net\.SecurityProtocolType\]::Tls12') $true
 # fonctions du worker : dans une chaîne ici-même, absentes de l'arbre du script principal (texte jusqu'à la fonction suivante)

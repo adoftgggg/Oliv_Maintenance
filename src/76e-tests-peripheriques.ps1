@@ -119,12 +119,25 @@ function Start-MicMeter([string]$Id) {
 
 # ---------- webcam : caméras présentes (PnP Camera / Image), état, autorisation Windows (ConsentStore webcam), applications
 # qui l'ont utilisée (dernière utilisation), aperçu dans l'application Caméra de Windows
+# caméras branchées : classe Camera, ou classe Image avec le pilote vidéo USB (usbvideo : webcams déclarées en « Image » sur
+# les anciens pilotes). Avant : toute la classe Image, qui contient aussi les scanners et les imprimantes multifonctions
+# (imprimante affichée comme webcam)
+function Get-CamDevice {
+    @(Get-PnpDevice -PresentOnly -Class Camera, Image -ErrorAction SilentlyContinue | Where-Object { $_.Class -eq 'Camera' -or "$($_.Service)" -match '^(usbvideo|uvc)' })
+}
 function Show-CamTest {
     if ($TestUI.Cam -and $TestUI.Cam.W.IsVisible) { $TestUI.Cam.W.Activate(); return }
-    $t = New-TestWindow 'Test de la webcam' 680 { [_OlivM.CamProxy]::Stop(0) }; $TestUI.Cam = $t; $b = $t.Body
     # aperçu : caméra au choix (Media Foundation, dans un processus séparé : native\CameraApercu.cs), image affichée dans la
     # zone noire ; IR (Windows Hello) proposée aussi
     $names = @(); try { $names = @([_OlivM.Cam]::List()) } catch { $names = @() }
+    # classes filtrées à la source (avant : tous les périphériques lus puis filtrés, ~1,9 s)
+    $cams = @(); try { $cams = @(Get-CamDevice) } catch { $cams = @() }
+    # aucune caméra (ni source vidéo, ni caméra désactivée ou en erreur) : rien à tester, fenêtre non ouverte
+    if (-not $names.Count -and -not $cams.Count) {
+        Write-UiLog 'Webcam : aucune caméra branchée sur ce poste.' 'INFO'
+        Show-Info 'Aucune webcam branchée sur ce poste.' 'Info'; return
+    }
+    $t = New-TestWindow 'Test de la webcam' 680 { [_OlivM.CamProxy]::Stop(0) }; $TestUI.Cam = $t; $b = $t.Body
     if ($names.Count) {
         $items = @(for ($i = 0; $i -lt $names.Count; $i++) { @{ L = $names[$i]; V = $i } })
         $def = @($items | Where-Object { $_.L -notmatch '\bIR\b' })[0]; if (-not $def) { $def = $items[0] }
@@ -138,8 +151,6 @@ function Show-CamTest {
         $t.Timer.Interval = [TimeSpan]::FromMilliseconds(33); $t.Timer.Add_Tick({ Update-CamFrame }); $t.Timer.Start()
         Start-CamPreview ([int]$def.V)
     }
-    # classes filtrées à la source (avant : tous les périphériques lus puis filtrés, ~1,9 s)
-    $cams = @(); try { $cams = @(Get-PnpDevice -PresentOnly -Class Camera, Image -ErrorAction Stop) } catch { $cams = @() }
     $h = New-TT 'Caméras'; $h.FontWeight = [Windows.FontWeights]::SemiBold; $h.Margin = New-Thickness 0 0 0 4; [void]$b.Children.Add($h)
     if (-not $cams.Count) { [void]$b.Children.Add((New-TT 'Aucune caméra détectée (débranchée, désactivée dans le BIOS ou interrupteur physique).' 'Warn')) }
     foreach ($c in $cams) { $x = New-TT ('{0}  ·  {1}' -f $c.FriendlyName, $(if ($c.Status -eq 'OK') { 'fonctionne' } elseif ($c.Status -eq 'Error') { 'désactivée ou en erreur' } else { "$($c.Status)" })) $(if ($c.Status -eq 'OK') { '' } else { 'Warn' }); [void]$b.Children.Add($x) }

@@ -91,7 +91,7 @@ function Complete-Run {
     $Ui.AbortBtn.IsEnabled = $false
     $Ui.RunTitle.Text = $(if ($Sync.Aborted) { 'Interrompu' } else { $Sync.Status })
     $Ui.RunPct.Text = ''
-    if (-not $Sync.Aborted -and -not $Sync.Cancel) { $Ui.RunBar.Value = 100; $Ui.ProgressBar.Value = 100 }
+    if (-not $Sync.Aborted -and -not $Sync.Cancel) { $Ui.RunBar.Value = 100; $Ui.ProgressBar.Value = Get-ChainPct 100 }
     Set-RunInfoLog ('Durée totale {0:hh\:mm\:ss}  ·  journal : ' -f ([DateTime]::Now - $Sync.RunStart)) $Sync.LogFile
     try { [void]$Sync.PS.EndInvoke($Sync.Handle) } catch {}
     try { $Sync.PS.Runspace.Dispose(); $Sync.PS.Dispose() } catch {}
@@ -166,7 +166,8 @@ function Complete-Run {
             foreach ($id in @($cr.Order)) { $e = $cr.Items[$id]; if ($e.State -eq 'run') { $e.State = 'stop' } elseif ($e.State -eq 'wait') { $e.State = 'skip' } }
             $cr.Cur = ''; $cr.End = [DateTime]::Now; $cr.Done = $true
         }
-        try { Update-CleanRun } catch { Write-Ignored 'Bilan du nettoyage' $_ }
+        # bilan dans une fenêtre, ouverte une fois la fin de tâche traitée (file d'attente non bloquée)
+        if ($cr) { $Script:CleanReport = $cr; [void]$Window.Dispatcher.BeginInvoke([Action]{ try { Show-CleanReport $Script:CleanReport } catch { Write-Ignored 'Bilan du nettoyage' $_ } }, [Windows.Threading.DispatcherPriority]::ApplicationIdle) }
         foreach ($c in $CleanUI.Values) { $c.Check.IsChecked = $false }
         foreach ($g in @($GroupUI.Keys)) { Update-GroupState $g }
         # décochage par code : pas d'événement Click, résumé, compteur et bouton recalculés ici

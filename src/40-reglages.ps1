@@ -379,7 +379,7 @@ function Test-Need([string]$Need) {
                 if ($null -ne $pre) { $v = $pre }
                 else {
                     switch ($Need) {
-                        'Camera' { $v = @(Get-CimInstance Win32_PnPEntity -Filter "PNPClass='Camera' OR PNPClass='Image'" -ErrorAction Stop | Where-Object { "$($_.Status)" -eq 'OK' }).Count -gt 0 }
+                        'Camera' { $v = @(Get-CimInstance Win32_PnPEntity -Filter "PNPClass='Camera' OR PNPClass='Image'" -ErrorAction Stop | Where-Object { "$($_.Status)" -eq 'OK' -and ($_.PNPClass -eq 'Camera' -or "$($_.Service)" -match '^(usbvideo|uvc)') }).Count -gt 0 }
                         'CopilotPlus' { $v = @(Get-CimInstance Win32_PnPEntity -Filter "PNPClass='ComputeAccelerator'" -ErrorAction Stop).Count -gt 0 }
                         'Widgets' { $v = @(Get-AppxPackage -AllUsers -Name 'MicrosoftWindows.Client.WebExperience' -ErrorAction Stop).Count -gt 0 }
                         'Notepad' { $v = @(Get-AppxPackage -AllUsers -Name 'Microsoft.WindowsNotepad' -ErrorAction Stop).Count -gt 0 }

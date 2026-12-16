@@ -109,7 +109,6 @@ function Invoke-LazyStepCore($s) {
         'Startup' { New-StartupCard }
         'Lang' {
             try { New-LangCard } catch { Write-Ignored 'Langues et claviers' $_ }
-            try { New-PrivCard } catch { Write-Ignored 'Caméra, micro, localisation et extensions' $_ }
         }
         'Debloat' { New-DebloatCard }
         'End' {
