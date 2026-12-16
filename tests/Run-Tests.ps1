@@ -1981,7 +1981,7 @@ Test-Eq 'Dell : arguments winget sans override'           ((@(Get-OemToolArg 'De
 $oemSrc = [IO.File]::ReadAllText((Join-Path (Join-Path $root 'src') '52-constructeur.ps1'), [Text.UTF8Encoding]::new($false))
 Test-Eq 'Outil constructeur : un seul jeu d''arguments winget' ([regex]::Matches($oemSrc, "'install', '-e', '--id'").Count -eq 1 -and [regex]::Matches($oemSrc, 'Get-OemToolArg (\$Id|\$Sync\.OemToolId)').Count -eq 2) $true
 Test-Eq 'HPIA hors Program Files : installation tentée'   ($code -match 'if \(-not \$pfHp -and \(Install-OemTool ''HP\.ImageAssistant''') $true
-Test-Eq 'HPIA 4096 (grand public) : pas une erreur'       ($code -match '(?s)elseif \(\$rc -eq 4096\) \{.*?\$res\.Note = .*?\}\s*elseif \(\$rc -ne 0 -and \$rc -ne 4104\)') $true
+Test-Eq 'HPIA 4096 (grand public) : pas une erreur'       ($code -match '(?s)elseif \(\$rc -in 4096, 16386\) \{.*?\$res\.Note = .*?\}\s*elseif \(\$rc -ne 0 -and \$rc -ne 4104\)') $true
 Test-Eq 'Outil constructeur en échec : pilotes WU lus'    ($code -match '(?s)\$res\.Error = \$_\.Exception\.Message; Write-TaskLog "Mises à jour constructeur.*?Get-WuDriverItem 3 4') $true
 Test-Eq 'Carte : pilotes WU listés sous l''erreur'        ($code -match 'if \(-not \$r\.WuDone\) \{ Add-OemAssistantLine \$p \$r; return \}') $true
 
@@ -2045,6 +2045,16 @@ Test-Eq 'Clavier : clic droit sur une touche'             ($code -match 'Add_Mou
 # tests de périphériques : même message quand rien n'est branché
 Test-Eq 'Tests : message commun sans périphérique'        ([regex]::Matches($code, "Show-NoDevice 'Aucun(e)? (manette|micro|webcam) branchée? sur ce poste\.'").Count) 3
 Test-Eq 'Outils : clé du BIOS absente non affichée'       ((Get-SrcFunctionText 'Update-LicCard') -match "'Clé du BIOS' 'aucune'") $false
+# HP grand public : HP Image Assistant ni installé ni lancé ; 16386 = modèle non suivi ; assistant enregistré pour la session
+Test-Eq 'HP grand public : HPIA évité'                    ($code -match '(?s)if \(Get-OemAssistant \$man \$res\.Model \$false\) \{.*?\$res\.HpConsumer = \$true.*?break\s*\}\s*Set-JobStep ''Oem'' 1 4 ''outil HP Image Assistant''') $true
+Test-Eq 'HPIA 16386 : modèle non suivi, pas une erreur'   ($code -match 'elseif \(\$rc -in 4096, 16386\)') $true
+Test-Eq 'Assistant : PFN HP et Lenovo'                    ((& { $x = Get-OemAssistant 'HP' 'HP Laptop 14s-fq0xxx' $false; $x.Pfn }) + '|' + (& { $x = Get-OemAssistant 'LENOVO' 'IdeaPad 3' $false; $x.Pfn })) 'AD2F1837.HPSupportAssistant_v10z8vjag6ke6|E046963F.LenovoCompanion_k1h2ywk1493x8'
+Test-Eq 'Assistant : enregistré pour la session'          ($code -match '(?s)function Register-OemAppForUser.*?-RunLevel Limited.*?Add-AppxPackage -RegisterByFamilyName') $true
+Test-Eq 'Assistant : présence vérifiée après winget'      ($code -match '(?s)Install-OemTool \$as\.Id \$as\.Name 5 5\).*?if \(& \$as\.Test\) \{ \$res\.Assistant\.State = ''installed''') $true
+# Store : 0x80073D02 (application ouverte) : processus du paquet fermés puis une nouvelle demande, message clair sinon
+Test-Eq 'Store : application ouverte, nouvelle demande'   ($code -match '(?s)-eq ''80073D02''\) \{\s*\$a\.InUse = \$true\s*\$nk = Stop-PackageProcess \$a\.X\.Pfn.*?UpdateAppByPackageFamilyNameAsync') $true
+Test-Eq 'Store : processus du dossier du paquet seuls'    ((Get-WorkerFunctionText 'Stop-PackageProcess') -match 'StartsWith\(\$l \+ ''\\'', \[StringComparison\]::OrdinalIgnoreCase\)') $true
+Test-Eq 'Store : message si l''application reste ouverte' ($code -match 'application encore ouverte \(0x80073D02\) : la fermer puis relancer') $true
 # worker exécuté sur des éléments factices : états, octets libérés, pourcentage final et poids selon la taille
 $wkClean = Get-WorkerFunctionText 'Invoke-Task_Clean'
 Test-Eq 'Nettoyage : fonction du worker trouvée'          ($wkClean.Length -gt 500) $true

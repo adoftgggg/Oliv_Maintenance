@@ -390,6 +390,20 @@ function Invoke-StoreUpdate($List, [double]$P0 = 0, [double]$P1 = 100) {
                     } catch { Write-Ignored 'Microsoft Store (nouvelle demande)' $_ }
                 }
             }
+            # 0x80073D02 (paquet en cours d'utilisation) : application ouverte, ou lancée seule juste après son installation (HP
+            # Support Assistant...) ; ses processus sont fermés puis une seule nouvelle demande est faite. Avant : échec direct
+            if ($st -eq 'Error' -and -not $a.InUse) {
+                $hr0 = 0; try { if ($s.ErrorCode) { $hr0 = [int]$s.ErrorCode.HResult } } catch { $null = $_ }
+                if (('{0:X8}' -f $hr0) -eq '80073D02') {
+                    $a.InUse = $true
+                    $nk = Stop-PackageProcess $a.X.Pfn
+                    Write-TaskLog ('{0} : application ouverte pendant la mise à jour, {1} {2}, nouvelle demande au Store.' -f $a.X.Name, $nk, (Get-Plural $nk 'processus fermé' 'processus fermés'))
+                    try {
+                        $t = $asTask.Invoke($null, @($mgr.UpdateAppByPackageFamilyNameAsync("$($a.X.Pfn)")))
+                        if ($t.Wait(60000) -and $t.Result) { $a.Item = $t.Result; continue }
+                    } catch { Write-Ignored 'Microsoft Store (nouvelle demande)' $_ }
+                }
+            }
             $pending.Remove($id)
             if ($st -eq 'Completed') {
                 $now = Get-StoreAppVersion $a.X.Pfn
@@ -400,7 +414,8 @@ function Invoke-StoreUpdate($List, [double]$P0 = 0, [double]$P1 = 100) {
                 $nKo++; $hr = 0; try {
                     if ($s.ErrorCode) { $hr = [int]$s.ErrorCode.HResult }
                 } catch { Write-Ignored 'Microsoft Store (code d''erreur)' $_ }
-                Set-SoftItem $id @{ State = 'fail'; Code = $hr; End = [DateTime]::Now }; Write-TaskLog ('{0} : {1} (0x{2:X8}).' -f $a.X.Name, $st, $hr) 'WARN'
+                Set-SoftItem $id @{ State = 'fail'; Code = $hr; End = [DateTime]::Now }
+                Write-TaskLog $(if (('{0:X8}' -f $hr) -eq '80073D02') { '{0} : mise à jour impossible, application encore ouverte (0x80073D02) : la fermer puis relancer la mise à jour.' -f $a.X.Name } else { '{0} : {1} (0x{2:X8}).' -f $a.X.Name, $st, $hr }) 'WARN'
             }
         }
         $Sync.TaskPct = [int]($P0 + ($P1 - $P0) * (0.5 + 0.5 * ($tot - $pending.Count) / [math]::Max([double]1, $tot)))
@@ -409,6 +424,22 @@ function Invoke-StoreUpdate($List, [double]$P0 = 0, [double]$P1 = 100) {
     foreach ($id in @($pending.Keys)) { Set-SoftItem $id @{ State = 'skip'; Phase = $(if ($Sync.Cancel) { 'interrompu' } else { 'délai dépassé' }); End = [DateTime]::Now } }
     $Sync.SoftRun.Ok += $nUp + $nOk + $nNo; $Sync.SoftRun.Fail += $nKo
     Write-TaskLog ('Microsoft Store : {0} {1}, {2} {3}, {4} à jour{5}{6}.' -f $List.Count, (Get-Plural $List.Count 'application vérifiée' 'applications vérifiées'), $nUp, (Get-Plural $nUp 'mise à jour installée' 'mises à jour installées'), $nOk, $(if ($nNo) { ", $nNo hors Store" } else { '' }), $(if ($nKo) { ", $nKo en échec" } else { '' })) $(if ($nKo) { 'WARN' } else { 'OK' })
+}
+# processus d'une application du Store (tous les comptes) : ceux lancés depuis le dossier du paquet, fermés pour que le Store
+# puisse le remplacer ; nombre de processus fermés
+function Stop-PackageProcess([string]$Pfn) {
+    $nm = ($Pfn -split '_')[0]; $n = 0
+    $locs = @(Get-AppxPackage -AllUsers -Name $nm -ErrorAction SilentlyContinue | ForEach-Object { "$($_.InstallLocation)".TrimEnd('\') } | Where-Object { $_ } | Select-Object -Unique)
+    if (-not $locs.Count) { return 0 }
+    foreach ($p in @(Get-Process -ErrorAction SilentlyContinue)) {
+        $path = try { "$($p.Path)" } catch { '' }
+        if (-not $path) { continue }
+        foreach ($l in $locs) {
+            if ($path.StartsWith($l + '\', [StringComparison]::OrdinalIgnoreCase)) { try { Stop-Process -Id $p.Id -Force -ErrorAction Stop; $n++ } catch { Write-Ignored "Fermeture de $($p.ProcessName)" $_ }; break }
+        }
+    }
+    if ($n) { Start-Sleep -Seconds 2 }
+    $n
 }
 # Installation d'applications du catalogue (onglet Applications) : même moteur que les mises à jour (winget install)
 function Invoke-Task_AppInstall { Invoke-Task_SoftUpgrade }

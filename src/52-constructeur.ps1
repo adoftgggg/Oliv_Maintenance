@@ -51,7 +51,7 @@ function Get-OemAssistant([string]$Vendor, [string]$Model, [bool]$HpConsumer) {
     switch -Regex ($Vendor) {
         '^(HP|Hewlett)' {
             if ($HpConsumer -or $Model -match '(?i)\b(Pavilion|Envy|OMEN|Victus|Spectre|Stream|Chromebook)\b|\bHP (Laptop|Desktop|All-in-One)\b|^HP \d{2}[a-z]?\b') {
-                return @{ Id = 'HP.SupportAssistant'; Name = 'HP Support Assistant'; Test = { (& $hasAppx 'AD2F1837.HPSupportAssistant') -or (Test-Path -LiteralPath "${env:ProgramFiles(x86)}\HP\HP Support Framework\HPSF.exe") }.GetNewClosure() }
+                return @{ Id = 'HP.SupportAssistant'; Name = 'HP Support Assistant'; Pfn = 'AD2F1837.HPSupportAssistant_v10z8vjag6ke6'; Test = { (& $hasAppx 'AD2F1837.HPSupportAssistant') -or (Test-Path -LiteralPath "${env:ProgramFiles(x86)}\HP\HP Support Framework\HPSF.exe") }.GetNewClosure() }
             }
         }
         '^Dell' {
@@ -63,14 +63,37 @@ function Get-OemAssistant([string]$Vendor, [string]$Model, [bool]$HpConsumer) {
             # gammes Think (ThinkPad, ThinkCentre, ThinkStation, ThinkBook...) : Lenovo.Client.Update ; IdeaPad, Yoga, Legion,
             # LOQ... : Lenovo Vantage
             if ($Model -and $Model -notmatch '(?i)\bThink[A-Za-z]+\b') {
-                return @{ Id = '9WZDNCRFJ4MV'; Name = 'Lenovo Vantage'; Test = { (& $hasAppx 'E046963F.LenovoCompanion') -or (& $hasAppx 'E046963F.LenovoSettingsforEnterprise') }.GetNewClosure() }
+                return @{ Id = '9WZDNCRFJ4MV'; Name = 'Lenovo Vantage'; Pfn = 'E046963F.LenovoCompanion_k1h2ywk1493x8'; Test = { (& $hasAppx 'E046963F.LenovoCompanion') -or (& $hasAppx 'E046963F.LenovoSettingsforEnterprise') }.GetNewClosure() }
             }
         }
     }
     $null
 }
+# Application MSIX de l'assistant (HP Support Assistant, Lenovo Vantage) installée en administrateur : enregistrée seulement
+# pour le compte administrateur. Utilisateur de la session différent (élévation avec un autre compte) : paquet enregistré
+# pour lui par une tâche planifiée à usage unique sous son compte, sans élévation (Add-AppxPackage -RegisterByFamilyName,
+# paquet déjà présent sur le poste). Vrai si l'application est disponible pour l'utilisateur de la session
+function Register-OemAppForUser([string]$Pfn) {
+    $sid = "$($Sync.OemUserSid)"; $nm = ($Pfn -split '_')[0]
+    $has = { [bool]@(Get-AppxPackage -User $sid -Name $nm -ErrorAction SilentlyContinue).Count }
+    if (-not $sid -or (& $has)) { return $true }
+    if ($sid -eq [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) { return $false }
+    Write-TaskLog "Enregistrement de $nm pour $($Sync.OemUserName) (compte de la session)."
+    $tn = 'Oliv_Maintenance-appx-' + [guid]::NewGuid().ToString('N').Substring(0, 12)
+    try {
+        $act = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\conhost.exe" -Argument ('--headless "{0}\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "Add-AppxPackage -RegisterByFamilyName -MainPackage {1}"' -f $env:SystemRoot, $Pfn)
+        $pr = New-ScheduledTaskPrincipal -UserId $Sync.OemUserName -LogonType Interactive -RunLevel Limited
+        $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 10) -Hidden
+        [void](Register-ScheduledTask -TaskName $tn -TaskPath '\Oliv_Maintenance\' -Action $act -Principal $pr -Settings $set -Force -ErrorAction Stop)
+        Start-ScheduledTask -TaskName $tn -TaskPath '\Oliv_Maintenance\' -ErrorAction Stop
+        $t0 = [DateTime]::Now
+        while (-not (& $has) -and ([DateTime]::Now - $t0).TotalSeconds -lt 180 -and -not $Sync.OemCancelled) { Start-Sleep -Seconds 2 }
+    } catch { Write-TaskLog "Enregistrement de $nm pour $($Sync.OemUserName) impossible : $($_.Exception.Message)" 'WARN' }
+    finally { try { Unregister-ScheduledTask -TaskName $tn -TaskPath '\Oliv_Maintenance\' -Confirm:$false -ErrorAction Stop } catch { $null = $_ } }
+    & $has
+}
 & {
-    $bios = Get-ItemProperty 'HKLM:\HARDWARE\DESCRIPTION\System\BIOS' -ErrorAction SilentlyContinue
+    $bios = Get-ItemProperty  'HKLM:\HARDWARE\DESCRIPTION\System\BIOS' -ErrorAction SilentlyContinue
     $man = "$($bios.SystemManufacturer)".Trim()
     $junk = '^(?i)(to be filled.*|default string|system (product name|version|family|manufacturer|serial number)|not (specified|applicable|available)|none|n/?a|oem|o\.e\.m\.?|unknown|invalid|empty|x+|0+|[\s.\-_0]*)$'
     $res = @{ Time = [DateTime]::Now.ToString('o'); Vendor = $man; Model = (@("$($bios.SystemFamily)".Trim(), "$($bios.SystemProductName)".Trim()) | Where-Object { $_ -and $_ -notmatch $junk } | Select-Object -Unique) -join ' · '; Tool = ''; Items = @(); Error = $null }
@@ -270,6 +293,16 @@ function Get-OemAssistant([string]$Vendor, [string]$Model, [bool]$HpConsumer) {
                 }
             }
             '^(HP|Hewlett)' {
+                # modèle grand public reconnu à son nom (Pavilion, HP Laptop 14s...) : HP Image Assistant ne le suit pas (code
+                # 4096 ou 16386), ni installé ni lancé ; pilotes Windows Update ici, mises à jour HP par HP Support Assistant
+                # (avant : HP Image Assistant installé pour rien, puis « code retour 16386 » affiché en erreur)
+                if (Get-OemAssistant $man $res.Model $false) {
+                    Write-TaskLog 'Modèle HP grand public : pas de HP Image Assistant (gammes professionnelles seulement), pilotes Windows Update ici, mises à jour HP par HP Support Assistant.'
+                    $res.HpConsumer = $true; $res.Tool = 'Windows Update (pilotes)'
+                    $res.Note = 'modèle HP grand public : pilotes Windows Update ici, mises à jour HP (BIOS, pilotes) par HP Support Assistant'
+                    $res.NoteTip = 'HP Image Assistant ne prend en charge que les gammes professionnelles HP. Pour ce modèle, HP publie ses mises à jour par HP Support Assistant, installé automatiquement s''il manque.'
+                    break
+                }
                 Set-JobStep 'Oem' 1 4 'outil HP Image Assistant'
                 # copies sous Program Files (dont l'installation winget faite en administrateur, protégées) avant celles des
                 # dossiers modifiables (C:\HPIA, WinGet du profil, C:\SWSetup), exécutées seulement après contrôle (Get-SafeHpia)
@@ -302,10 +335,10 @@ function Get-OemAssistant([string]$Vendor, [string]$Model, [bool]$HpConsumer) {
                 # codes de retour : guide utilisateur HP Image Assistant, tableau 7-1
                 $hpErr = @{ 4096 = 'modèle non pris en charge par HP Image Assistant'; 4097 = 'paramètres invalides'; 4098 = 'pas de connexion Internet'
                             4102 = 'TLS 1.2 ou supérieur requis'; 4103 = 'requête incomplète vers le serveur HP'; 8192 = 'échec de l''opération'
-                            8196 = 'échec du téléchargement de la liste des modèles pris en charge'; 8197 = 'échec du téléchargement de la base HP'
+                            8196 = 'échec du téléchargement de la liste des modèles pris en charge'; 8197 = 'échec du téléchargement de la base HP'; 16386 = 'modèle non pris en charge par HP Image Assistant'
                             16384 = 'fichier de référence illisible'; 16385 = 'fichier de référence invalide' }
                 if ($rc -eq 256) { Write-TaskLog 'HP Image Assistant : aucune recommandation.' 'OK' }
-                elseif ($rc -eq 4096) {
+                elseif ($rc -in 4096, 16386) {
                     # modèle grand public (Pavilion, Victus, OMEN, Envy...) : HP Image Assistant ne suit que les gammes
                     # professionnelles ; pilotes Windows Update seuls (ajoutés ensuite), pas une erreur
                     Write-TaskLog 'HP Image Assistant : modèle non pris en charge (gamme grand public) : pilotes Windows Update ici, mises à jour HP par HP Support Assistant.' 'WARN'
@@ -356,8 +389,17 @@ function Get-OemAssistant([string]$Vendor, [string]$Model, [bool]$HpConsumer) {
     if ($as) {
         $res.Assistant = @{ Name = $as.Name; State = 'present' }
         if (& $as.Test) { Write-TaskLog "$($as.Name) déjà installé (modèle grand public : mises à jour du constructeur par cet assistant)." 'OK' }
-        elseif ((Install-OemTool $as.Id $as.Name 5 5) -and -not $Sync.OemCancelled) { $res.Assistant.State = 'installed'; Write-TaskLog "$($as.Name) installé : mises à jour du constructeur (BIOS, pilotes) de ce modèle grand public." 'OK' }
-        else { $res.Assistant.State = 'failed' }
+        elseif ((Install-OemTool $as.Id $as.Name 5 5) -and -not $Sync.OemCancelled) {
+            # code 0 de winget sans programme réellement présent (installeur HP qui rend la main avant la fin...) : échec
+            if (& $as.Test) { $res.Assistant.State = 'installed'; Write-TaskLog "$($as.Name) installé : mises à jour du constructeur (BIOS, pilotes) de ce modèle grand public." 'OK' }
+            else { $res.Assistant.State = 'failed'; $res.Assistant.Msg = 'winget a terminé sans erreur, mais l''application est introuvable'; Write-TaskLog "$($as.Name) : winget a terminé sans erreur, mais l'application est introuvable sur le poste." 'ERROR' }
+        }
+        else { $res.Assistant.State = 'failed'; $res.Assistant.Msg = 'installation par winget en échec' }
+        # application du Store (MSIX) : disponible pour l'utilisateur de la session, pas seulement pour le compte administrateur
+        if ($as.Pfn -and $res.Assistant.State -ne 'failed' -and -not $Sync.OemCancelled -and -not (Register-OemAppForUser $as.Pfn)) {
+            $res.Assistant.State = 'failed'; $res.Assistant.Msg = "installé, mais pas disponible pour $($Sync.OemUserName)"
+            Write-TaskLog "$($as.Name) : installé sur le poste, mais pas disponible pour $($Sync.OemUserName)." 'ERROR'
+        }
     }
     if ($Sync.OemCancelled) { return }
     $Sync.OemResult = $res
@@ -602,6 +644,8 @@ function Start-OemScan([bool]$Auto = $false) {
     $Sync.OemCancelled = $false
     $Sync.OemStep = $null
     $Sync.OemAuto = $Auto
+    # compte de la session (assistant du constructeur, application du Store : enregistrée pour ce compte)
+    $Sync.OemUserSid = $UserSid; $Sync.OemUserName = $UserName
     $Sync.OemStart = [DateTime]::Now
     $Sync.LogRoot = $LogDir
     $d = Get-LogPath 'AccueilOem'; try { [void](New-Item -ItemType Directory -Path $d -Force) } catch { Write-Ignored 'Dossier des journaux constructeur' $_ }
@@ -669,7 +713,7 @@ function Get-OemToolTitle([string]$Tool) {
 # assistant du constructeur des modèles grand public (Get-OemAssistant) : présent, installé par la recherche, ou échec
 function Add-OemAssistantLine($Panel, $R) {
     $a = $R.Assistant; if (-not $a) { return }
-    $txt = switch ("$($a.State)") { 'installed' { "$($a.Name) installé" } 'failed' { "$($a.Name) : installation impossible (journal constructeur)" } default { "$($a.Name) présent" } }
+    $txt = switch ("$($a.State)") { 'installed' { "$($a.Name) installé" } 'failed' { "$($a.Name) : $(if ($a.Msg) { $a.Msg } else { 'installation impossible' }) (journal constructeur)" } default { "$($a.Name) présent" } }
     $v = Add-KV $Panel 'Assistant' $txt $(if ($a.State -eq 'failed') { 'ErrFgBrush' } else { 'OkFgBrush' })
     $v.ToolTip = "Modèle grand public : BIOS, pilotes et logiciels du constructeur mis à jour par $($a.Name) (installé automatiquement s'il manque, nouvelle tentative à la prochaine recherche)."
 }
