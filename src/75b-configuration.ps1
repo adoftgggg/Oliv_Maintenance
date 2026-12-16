@@ -193,7 +193,7 @@ function Show-CfgDialog([string]$Mode, $Man, [string]$Title, [string]$Intro) {
                 $b.Add_Click({ param($s, $e) foreach ($c in $CfgUI.D.Apps) { if ($c.Cb.IsEnabled -and $c.Cb.Visibility -eq 'Visible') { $c.Cb.IsChecked = [bool]$s.Tag } }; Update-CfgSum })
                 [void]$bar.Children.Add($b)
             }
-            $q = [Windows.Controls.TextBox]::new(); $q.Width = 220; $q.Height = 26; $q.Padding = New-Thickness 6 3 6 3; $q.ToolTip = 'Filtrer la liste'
+            $q = [Windows.Controls.TextBox]::new(); $q.Width = 220; $q.Height = 26; $q.Padding = New-Thickness 6 3 6 3; $q.ToolTip = 'Rechercher dans la liste'
             foreach ($pp in @(@([Windows.Controls.Control]::BackgroundProperty, 'BgBrush'), @([Windows.Controls.Control]::ForegroundProperty, 'FgBrush'), @([Windows.Controls.Control]::BorderBrushProperty, 'LineBrush'), @([Windows.Controls.Primitives.TextBoxBase]::CaretBrushProperty, 'FgBrush'))) { $q.SetResourceReference($pp[0], $pp[1]) }
             $q.Add_TextChanged({ param($s, $e) $t = "$($s.Text)".Trim(); foreach ($c in $CfgUI.D.Apps) { $c.Cb.Visibility = $(if (-not $t -or (Test-TextHas "$($c.A.Name)" $t) -or (Test-TextHas "$($c.A.Id)" $t)) { 'Visible' } else { 'Collapsed' }) } })
             [void]$bar.Children.Add($q)

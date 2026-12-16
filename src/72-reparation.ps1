@@ -20,9 +20,9 @@ function Update-RepairButton {
 $RepairAfter = { Update-RepairButton }
 # ordre affiché = ordre d'exécution : DISM répare d'abord le magasin de composants, puis SFC s'en sert pour réparer
 # les fichiers système (ordre recommandé par Microsoft, KB929833), CHKDSK programmé en dernier
-$RepDism = New-HoverCheck $Ui.RepairList 'DISM' 'Maintenance de l''image Windows. Analyser : /ScanHealth. Réparer : /RestoreHealth (source Windows Update / WSUS). Exécuté en premier.' $RepairAfter
-$RepSfc  = New-HoverCheck $Ui.RepairList 'SFC' 'Vérificateur des fichiers système. Analyser : /verifyonly. Réparer : /scannow, après DISM (réparation à partir de l''image Windows remise en état).' $RepairAfter
-$RepChk  = New-HoverCheck $Ui.RepairList 'CHKDSK' 'Vérification du disque système. Analyser : état du volume sans analyse disque (bit dirty, événements NTFS 55 / 98, dernier résultat CHKDSK). Réparer : CHKDSK /F programmé au prochain démarrage.' $RepairAfter
+$RepDism = New-HoverCheck $Ui.RepairList 'Image de Windows (DISM)' 'Maintenance de l''image Windows. Analyser : /ScanHealth. Réparer : /RestoreHealth (source Windows Update / WSUS). Exécuté en premier.' $RepairAfter
+$RepSfc  = New-HoverCheck $Ui.RepairList 'Fichiers système (SFC)' 'Vérificateur des fichiers système. Analyser : /verifyonly. Réparer : /scannow, après DISM (réparation à partir de l''image Windows remise en état).' $RepairAfter
+$RepChk  = New-HoverCheck $Ui.RepairList 'Disque système (CHKDSK)' 'Vérification du disque système. Analyser : état du volume sans analyse disque (bit dirty, événements NTFS 55 / 98, dernier résultat CHKDSK). Réparer : CHKDSK /F programmé au prochain démarrage.' $RepairAfter
 Update-RepairButton
 
 $LastRunFile = Join-Path (Get-LogPath 'Etat') 'dernieres-actions.json'
@@ -126,4 +126,14 @@ if ($LogStart.Old -gt 0) {
 }
 $Ui.LogPurgeOld.Add_Click({ Remove-LogFile 30 })
 $Ui.LogPurgeAll.Add_Click({ Remove-LogFile 0 })
+# un seul bouton « Supprimer des journaux... » : menu des 2 suppressions (état et détail repris des boutons d'origine)
+$Ui.LogPurgeMenu.Add_Click({
+    $m = [Windows.Controls.ContextMenu]::new()
+    foreach ($b in $Ui.LogPurgeOld, $Ui.LogPurgeAll) {
+        $mi = [Windows.Controls.MenuItem]::new(); $mi.Header = $b.Content; $mi.IsEnabled = $b.IsEnabled; $mi.ToolTip = $b.ToolTip; $mi.Tag = $b
+        $mi.Add_Click({ param($s, $e) $s.Tag.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent)) })
+        [void]$m.Items.Add($mi)
+    }
+    $m.PlacementTarget = $Ui.LogPurgeMenu; $m.Placement = 'Bottom'; $m.IsOpen = $true
+})
 

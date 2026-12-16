@@ -68,7 +68,6 @@ $NavInfo = [ordered]@{
     Hw    = @('Périphériques', 'Périph.', 0xE772)
     Apps  = @('Applications', 'Apps', 0xE71D)
     Svc   = @('Services et tâches', 'Services', 0xE912)
-    Tools = @('Outils', 'Outils', 0xEC7A)
     Net   = @('Réseau', 'Réseau', 0xE968)
     Log   = @('Journal', 'Journal', 0xE81C)
 }
@@ -249,7 +248,6 @@ function Update-Responsive {
         Set-TwoCol $Ui.PerfLeft.Parent $Ui.PerfLeft $Ui.PerfRight 0 $one $false
         Set-TwoCol $Ui.PersoLeft.Parent $Ui.PersoLeft $Ui.PersoRight 0 $one $false
         Set-TwoCol $Ui.HwLeft.Parent $Ui.HwLeft $Ui.HwRight 0 $one $false
-        Set-TwoCol $Ui.ToolsLeft.Parent $Ui.ToolsLeft $Ui.ToolsRight 0 $one $false
     }
     # Sécurité : 3 colonnes sur grand écran (tout visible sans défiler), 2 puis 1 en dessous
     # 3 colonnes sur grand écran (Sécurité | Confidentialité | Publicités), 2 puis 1 en dessous
@@ -277,14 +275,18 @@ $Window.Add_LocationChanged({ if ($Window.WindowState -eq 'Maximized') { $Ui.Roo
 # Sécurité : 3 colonnes (Sécurité + Réseau | Confidentialité | Publicités), 2 colonnes (Publicités sous les 2 premières,
 # pleine largeur) ou 1 colonne (empilées)
 function Set-SecuLayout([int]$Cols) {
+    # 2 colonnes au plus, comme les autres onglets de réglages (avant : 3 sur grand écran) : Confidentialité puis
+    # Publicités et suggestions à gauche, Sécurité (réglages plus techniques) à droite ; 1 colonne : même ordre
+    if ($Cols -gt 2) { $Cols = 2 }
     $g = $Ui.SecuGrid
-    $wd = $(switch ($Cols) { 3 { @(1, 12, 1, 12, 1) } 2 { @(1, 12, 1, 0, 0) } default { @(1, 0, 0, 0, 0) } })
+    $wd = $(if ($Cols -eq 2) { @(1, 12, 1, 0, 0) } else { @(1, 0, 0, 0, 0) })
     for ($i = 0; $i -lt 5; $i++) { $g.ColumnDefinitions[$i].Width = $(if ($i % 2) { [Windows.GridLength]::new($wd[$i]) } elseif ($wd[$i]) { [Windows.GridLength]::new(1, 'Star') } else { [Windows.GridLength]::new(0) }) }
-    $pos = $(switch ($Cols) { 3 { @(@(0, 0, 1), @(0, 2, 1), @(0, 4, 1)) } 2 { @(@(0, 0, 1), @(0, 2, 1), @(1, 0, 3)) } default { @(@(0, 0, 1), @(1, 0, 1), @(2, 0, 1)) } })
+    # [ligne, colonne, lignes couvertes] pour Confidentialité, Publicités, Sécurité
+    $pos = $(if ($Cols -eq 2) { @(@(0, 0, 1), @(1, 0, 1), @(0, 2, 2)) } else { @(@(0, 0, 1), @(1, 0, 1), @(2, 0, 1)) })
     $i = 0
-    foreach ($p in $Ui.SecuLeft, $Ui.SecuMid, $Ui.SecuRight) {
-        [Windows.Controls.Grid]::SetRow($p, $pos[$i][0]); [Windows.Controls.Grid]::SetColumn($p, $pos[$i][1]); [Windows.Controls.Grid]::SetColumnSpan($p, $pos[$i][2])
-        # 2 colonnes : Sécurité sur toute la hauteur à gauche
+    foreach ($p in $Ui.SecuMid, $Ui.SecuRight, $Ui.SecuLeft) {
+        [Windows.Controls.Grid]::SetRow($p, $pos[$i][0]); [Windows.Controls.Grid]::SetColumn($p, $pos[$i][1])
+        [Windows.Controls.Grid]::SetColumnSpan($p, 1); [Windows.Controls.Grid]::SetRowSpan($p, $pos[$i][2])
         $i++
     }
 }

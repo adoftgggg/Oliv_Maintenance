@@ -181,7 +181,7 @@ function New-GameCard {
     $lnk.Add_Click({ New-GameShortcut })
     [void]$bp.Children.Add($GameUI.Btn); [void]$bp.Children.Add($lnk); [void]$g.Children.Add($bp)
     [void]$c.Body.Children.Add($g); Add-Spacer $c.Body
-    [void]$Ui.PerfLeft.Children.Insert(0, $c.Card)
+    [void]$Ui.PerfRight.Children.Add($c.Card)
     Update-GameCard
 }
 # raccourcis du Bureau de l'utilisateur ciblé : PowerShell masqué sur le script, « exécuter en tant qu'administrateur »

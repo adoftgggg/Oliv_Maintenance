@@ -54,19 +54,18 @@ function New-DebloatCard {
 }
 function Initialize-LazyStep {
     $q = [System.Collections.Queue]::new()
-    $q.Enqueue(@{ K = 'GameMode' })
     $q.Enqueue(@{ K = 'Startup' })
     foreach ($g in @($Tweaks | Where-Object { $_.Page -eq 'Perf' } | ForEach-Object { $_.Group } | Select-Object -Unique)) {
         $q.Enqueue(@{ K = 'T'; Page = 'Perf'; Group = $g })
     }
+    # mode jeu sous les réglages de Système (usage rare, avant : première carte de l'onglet)
+    $q.Enqueue(@{ K = 'GameMode' })
     foreach ($g in @($Tweaks | Where-Object { $_.Page -eq 'Secu' } | ForEach-Object { $_.Group } | Select-Object -Unique)) {
         $q.Enqueue(@{ K = 'T'; Page = 'Secu'; Group = $g })
     }
     foreach ($g in @($Tweaks | Where-Object { $_.Page -eq 'Perso' } | ForEach-Object { $_.Group } | Select-Object -Unique)) {
         $q.Enqueue(@{ K = 'T'; Page = 'Perso'; Group = $g })
     }
-    $q.Enqueue(@{ K = 'Lang' })
-    $q.Enqueue(@{ K = 'Debloat' })
     $q.Enqueue(@{ K = 'End' })
     $Lazy.Steps = $q
     $Lazy.Clock = [Diagnostics.Stopwatch]::StartNew()
@@ -117,6 +116,8 @@ function Invoke-LazyStepCore($s) {
             Update-ApplyButton; Update-PendingBar
             # page de réglages ouverte pendant l'attente : « Lecture des réglages... » retiré, cartes affichées ; index de
             # recherche refait (construit sans ces pages pendant l'attente)
+            # cartes de l'ancien onglet Outils, réparties dans les onglets de leur sujet (avant la recherche)
+            try { New-ToolsPage } catch { Write-Ignored 'Cartes Licence, comptes, Wi-Fi, hosts, menu clic droit' $_ }
             Hide-LazyWait
             if ($SearchUI) { $SearchUI.Dirty = $true }
             # libération de la mémoire du démarrage, une fois les premières collectes terminées

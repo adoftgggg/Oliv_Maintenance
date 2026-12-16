@@ -1,5 +1,5 @@
 # Page Paramètres (roue crantée) : thème, onglet d'ouverture, instantanés des réglages, à propos
-$StartPages = [ordered]@{ Info = 'Accueil'; Maint = 'Maintenance'; Perf = 'Système'; Secu = 'Sécurité'; Perso = 'Personnalisation'; Hw = 'Périphériques'; Apps = 'Applications'; Svc = 'Services et tâches'; Tools = 'Outils'; Net = 'Réseau'; Log = 'Journal' }
+$StartPages = [ordered]@{ Info = 'Accueil'; Maint = 'Maintenance'; Perf = 'Système'; Secu = 'Sécurité'; Perso = 'Personnalisation'; Hw = 'Périphériques'; Apps = 'Applications'; Svc = 'Services et tâches'; Net = 'Réseau'; Log = 'Journal' }
 function Add-SettingsChoice($Body, [string]$Label, [string]$Desc, $Options, [string]$Current, [scriptblock]$OnPick) {
     # option aérée : retrait de 46 px sous le titre de la carte, 12 px entre options, filet de séparation sous chaque option
     $hb = [Windows.Controls.Border]::new(); $hb.Style = $Window.FindResource('HoverPlain'); $hb.Margin = New-Thickness 46 4 16 12; $hb.Uid = 'setchoice'
@@ -746,6 +746,11 @@ function New-SettingsHero {
     $gl.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'AccentBrush'); $gl.ToolTip = 'Ouvrir la page des versions publiées dans le navigateur'
     $gl.Add_MouseLeftButtonUp({ try { Open-WebPage "https://github.com/$UpdRepo/releases" } catch { Write-UiLog "Ouverture de la page GitHub : $($_.Exception.Message)" 'ERROR' } })
     [void]$sp.Children.Add($gl)
+    # rapport de problème à tout moment (avant : seulement possible en recopiant le journal à la main)
+    $rl = New-Text 'Signaler un problème'; $rl.Cursor = [Windows.Input.Cursors]::Hand; $rl.TextDecorations = [Windows.TextDecorations]::Underline; $rl.Margin = New-Thickness 0 0 0 6; $rl.HorizontalAlignment = 'Left'
+    $rl.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'AccentBrush'); $rl.ToolTip = 'Rapport anonymisé à copier ou à envoyer sur GitHub'
+    $rl.Add_MouseLeftButtonUp({ Show-ErrorReport '' })
+    [void]$sp.Children.Add($rl)
     $SetUI.HeroStatus = New-Text '' 'Muted'; $SetUI.HeroStatus.TextWrapping = 'Wrap'; [void]$sp.Children.Add($SetUI.HeroStatus)
     [void]$g.Children.Add($sp)
     $bt = New-Button 'Rechercher une mise à jour' 'PrimaryBtn'; $bt.Height = 34; $bt.Padding = New-Thickness 16 0 16 0; $bt.VerticalAlignment = 'Center'; $bt.Margin = New-Thickness 16 0 0 0

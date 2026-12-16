@@ -213,7 +213,7 @@ $Tweaks = @(
         Desc='Affiche directement toutes les options, sans passer par « Afficher plus d''options ».'
         Tip='HKCU\Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32 (défaut vide).'
         Reg=@( @{ P='HKCU\Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32'; T='Key'; KillPath='HKCU\Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}' }) }
-    [pscustomobject]@{ Id='SyncAds'; Page='Perso'; Group='Explorateur, souris et presse-papiers'; MinBuild=0; Effect='I'
+    [pscustomobject]@{ Id='SyncAds'; Page='Secu'; Group='Publicités et suggestions'; MinBuild=0; Effect='I'
         Label='Bandeaux publicitaires OneDrive / Microsoft 365'
         Desc='Messages promotionnels affichés en haut des fenêtres de l''Explorateur.'
         Tip='Explorer\Advanced\ShowSyncProviderNotifications.'
@@ -431,7 +431,7 @@ $Tweaks = @(
         Tip='HKCU\...\UserProfileEngagement\ScoobeSystemSettingEnabled.'
         Reg=@( @{ P='HKCU\Software\Microsoft\Windows\CurrentVersion\UserProfileEngagement'; N='ScoobeSystemSettingEnabled'; T='DWord'; On=1; Off=0; D=1 }) }
     [pscustomobject]@{ Id='GameModeWin'; Page='Perf'; Group='Performances et alimentation'; MinBuild=0; Effect='I'
-        Label='Mode jeu de Windows'
+        Label='Priorité aux jeux (réglage de Windows)'
         Desc='Windows donne la priorité au jeu au premier plan et suspend certaines tâches de fond (mises à jour, notifications) pendant la partie.'
         Tip='HKCU\Software\Microsoft\GameBar\AutoGameModeEnabled : 1 activé (défaut), 0 désactivé.'
         Reg=@( @{ P='HKCU\Software\Microsoft\GameBar'; N='AutoGameModeEnabled'; T='DWord'; On=1; Off=0; D=1 }) }
@@ -443,18 +443,18 @@ $Tweaks = @(
         GetV={ Get-DnsProvider }
         SetV={ param($v) Set-DnsProvider "$v" } }
     [pscustomobject]@{ Id='Smb1'; Def=$false; Page='Secu'; Group='Sécurité'; MinBuild=0; Effect='I'
-        Label='SMBv1 (ancien protocole de partage)'
+        Label='Ancien partage de fichiers (SMBv1)'
         Desc='Protocole de 1984 exploité par WannaCry. Recommandé : désactivé (seuls de très vieux NAS ou imprimantes en ont besoin).'
         Tip='Set-SmbServerConfiguration -EnableSMB1Protocol (serveur SMB du poste).'
         Get={ [bool](Get-SmbServerConfiguration -ErrorAction Stop).EnableSMB1Protocol }
         Set={ param($on) Set-SmbServerConfiguration -EnableSMB1Protocol $on -Force -Confirm:$false -ErrorAction Stop } }
     [pscustomobject]@{ Id='Llmnr'; Page='Secu'; Group='Sécurité'; MinBuild=0; Effect='I'
-        Label='LLMNR (résolution de noms locale)'
+        Label='Résolution de noms locale (LLMNR)'
         Desc='Permet à un appareil du réseau de se faire passer pour un autre et de capter des identifiants. Recommandé : désactivé (DNS suffit).'
         Tip='HKLM\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient\EnableMulticast = 0.'
         Reg=@( @{ P='HKLM\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient'; N='EnableMulticast'; T='DWord'; On=$null; Off=0; D=1 }) }
     [pscustomobject]@{ Id='NetBios'; Def=$true; Page='Secu'; Group='Sécurité'; MinBuild=0; Effect='R'
-        Label='NetBIOS sur TCP/IP'
+        Label='Ancienne résolution de noms (NetBIOS)'
         Desc='Ancienne résolution de noms, même risque que LLMNR. Recommandé : désactivé (sauf vieux partages réseau accédés par nom NetBIOS).'
         Tip='HKLM\SYSTEM\CurrentControlSet\Services\NetBT\Parameters\Interfaces\Tcpip_{carte}\NetbiosOptions : 2 désactivé, 0 selon le DHCP (défaut).'
         Get={ $k = Open-RegKey 'HKLM\SYSTEM\CurrentControlSet\Services\NetBT\Parameters\Interfaces'; $off = $true; $n = 0
@@ -463,7 +463,7 @@ $Tweaks = @(
         Set={ param($on) $k = Open-RegKey 'HKLM\SYSTEM\CurrentControlSet\Services\NetBT\Parameters\Interfaces'
               if ($k) { try { foreach ($i in $k.GetSubKeyNames()) { Set-RegValue "HKLM\SYSTEM\CurrentControlSet\Services\NetBT\Parameters\Interfaces\$i" 'NetbiosOptions' $(if ($on) { 0 } else { 2 }) } } finally { $k.Close() } } } }
     [pscustomobject]@{ Id='WDigest'; Page='Secu'; Group='Sécurité'; MinBuild=0; Effect='L'
-        Label='WDigest (mots de passe en clair en mémoire)'
+        Label='Mots de passe en clair en mémoire (WDigest)'
         Desc='Garde le mot de passe de session lisible en mémoire, récupérable par un logiciel malveillant. Recommandé : désactivé (défaut de Windows 10 / 11).'
         Tip='HKLM\SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest\UseLogonCredential : 0 / absent désactivé, 1 activé.'
         Reg=@( @{ P='HKLM\SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest'; N='UseLogonCredential'; T='DWord'; On=1; Off=0; D=0 }) }
@@ -523,7 +523,7 @@ $Tweaks = @(
         Tip='HKLM\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ScriptBlockLogging\EnableScriptBlockLogging = 1.'
         Reg=@( @{ P='HKLM\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ScriptBlockLogging'; N='EnableScriptBlockLogging'; T='DWord'; On=1; Off=$null; D=0 }) }
     [pscustomobject]@{ Id='LsaPpl'; Page='Secu'; Group='Sécurité'; MinBuild=0; Effect='R'
-        Label='Protection LSA'
+        Label='Protection des identifiants (LSA)'
         Desc='Empêche les programmes de lire les secrets d''ouverture de session (outils du type Mimikatz). Peut bloquer d''anciens pilotes de lecteurs de cartes ou de sécurité. Windows 11 22H2 et suivants : recommandé, activée sans verrou UEFI. Windows 10 : activée avec verrou UEFI, la désactiver demande ensuite l''outil Microsoft LSA Protected Process Opt-out, à réserver à un besoin précis.'
         Tip='HKLM\SYSTEM\CurrentControlSet\Control\Lsa\RunAsPPL : 2 activé sans verrou UEFI (pris en compte à partir de Windows 11 22H2 seulement, posé par l''outil), 1 activé avec verrou UEFI (Windows 10), 0 / absent désactivé.'
         # 2 n'est pris en compte qu'à partir de Windows 11 22H2 (Microsoft) : lu « désactivé » avant
@@ -547,7 +547,7 @@ $Tweaks = @(
         # règles du pare-feu (module CIM, une à plusieurs secondes) réglées en arrière-plan : Start-RdpFirewall (40-reglages.ps1)
         PostSet={ Start-RdpFirewall ("$(Get-RegValue 'HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server' 'fDenyTSConnections')" -eq '0') } }
     [pscustomobject]@{ Id='SmbSign'; Need='OldSmb'; Def=$false; Page='Secu'; Group='Sécurité'; MinBuild=0; Effect='R'
-        Label='Signature SMB obligatoire'
+        Label='Partages de fichiers signés (signature SMB)'
         Desc='Chaque échange de partage de fichiers est signé : empêche l''interception et la modification en route (attaque par relais). Exigée par défaut depuis Windows 11 24H2. Recommandé : activé ; d''anciens NAS ou accès invité peuvent ne plus répondre.'
         Tip='HKLM\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters et LanmanServer\Parameters : RequireSecuritySignature = 1 / 0.'
         Reg=@( @{ P='HKLM\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters'; N='RequireSecuritySignature'; T='DWord'; On=1; Off=0; D=0 }

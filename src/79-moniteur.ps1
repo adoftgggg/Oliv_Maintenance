@@ -30,7 +30,7 @@ $MonXaml = @'
           <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
           <TextBlock Text="&#xE721;" FontFamily="Segoe MDL2 Assets" FontSize="12" Foreground="{DynamicResource AccentBrush}" Margin="12,0,8,0" VerticalAlignment="Center"/>
           <TextBox x:Name="Find" Grid.Column="1" BorderThickness="0" Background="Transparent" Foreground="{DynamicResource FgBrush}" CaretBrush="{DynamicResource FgBrush}" VerticalAlignment="Center" Margin="0,0,12,0" FontSize="13"/>
-          <TextBlock x:Name="FindHint" Grid.Column="1" Text="Filtrer les processus" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" IsHitTestVisible="False"/>
+          <TextBlock x:Name="FindHint" Grid.Column="1" Text="Rechercher un processus" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" IsHitTestVisible="False"/>
         </Grid>
       </Border>
       <Button x:Name="EndTask" DockPanel.Dock="Right" Content="Terminer la tâche" Style="{DynamicResource ActionBtn}" Height="30" Padding="14,0" Margin="0,0,10,0" IsEnabled="False"/>
@@ -155,8 +155,8 @@ function Show-ResourceMonitor([string]$Tab = 'Cpu') {
         })
     $MonUI.TempN = 0; $MonUI.TempTimer.Start(); Request-TempReading
 }
-# Températures (relevé de fond toutes les 2 s sur l'Accueil, 3 s dans le moniteur) : processeur = zone thermique ACPI la
-# plus chaude, sinon (Ryzen de bureau) capteur Tctl, puces de cœurs et cœurs par le pilote PawnIO ; cartes graphiques
+# Températures (relevé de fond toutes les 2 s sur l'Accueil, 3 s dans le moniteur) : processeur = charge par cœur et
+# capteurs internes par le pilote PawnIO (Intel : cœurs et boîtier ; AMD : Tctl, puces de cœurs, cœurs) ; cartes graphiques
 # NVIDIA = NVAPI ou nvidia-smi (température, ventilateur), autres = données de performance du pilote ; disques = journal
 # NVMe, SMART (SATA) ou compteurs de fiabilité (toutes les 30 s) ; batterie = IOCTL_BATTERY
 # Un seul fil permanent pour les capteurs (avant : runspace neuf à chaque relevé, bibliothèque et module CIM rechargés,
@@ -190,12 +190,35 @@ $cs = $null
 try { $cs = New-CimSession -ErrorAction Stop; $PSDefaultParameterValues['Get-CimInstance:CimSession'] = $cs } catch { $cs = $null; Write-Ignored 'Températures (session CIM)' $_ }
 $TempRead = {
 $r = @{ Cpu = $null; Gpu = @() }
+# processeur : charge de chaque cœur (toujours) ; température par les capteurs internes du processeur seulement, lus par
+# le pilote signé PawnIO (Intel : capteurs numériques par cœur et boîtier ; AMD : Tctl, puces de cœurs, cœurs). Plus de
+# zone thermique ACPI (sonde de la carte mère, présentée comme le processeur : trompeuse)
 try {
-    $z = @(Get-CimInstance Win32_PerfFormattedData_Counters_ThermalZoneInformation -ErrorAction Stop | ForEach-Object { [double]$_.HighPrecisionTemperature / 10 - 273.15 } | Where-Object { $_ -gt 5 -and $_ -lt 125 })
-    if (-not $z.Count) { $z = @(Get-CimInstance -Namespace root\wmi -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction Stop | ForEach-Object { [double]$_.CurrentTemperature / 10 - 273.15 } | Where-Object { $_ -gt 5 -and $_ -lt 125 }) }
-    if ($z.Count) { $r.Cpu = [int][math]::Round(($z | Measure-Object -Maximum).Maximum) }
-} catch { $null = $_ }
-# processeur AMD Ryzen sans zone ACPI (cartes mères de bureau) : pilote signé PawnIO + module AMDFamily17.bin
+    if ($null -eq $Sync.CpuName) { $Sync.CpuName = "$((Get-CimInstance Win32_Processor -Property Name | Select-Object -First 1).Name)".Trim() }
+    if ($null -eq $Sync.CoreNames) { $Sync.CoreNames = @([_OlivM.CpuCores]::Names()) }
+    $r.Loads = @([_OlivM.CpuCores]::Loads())
+    if ($r.Loads.Count) { $r.Load = [int][math]::Round(($r.Loads | Measure-Object -Average).Average) }
+} catch { $r.CpuDiag = "$($_.Exception.Message)" }
+$pawnOk = Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PawnIO'
+if ($Sync.CpuName -match 'Intel') {
+    if (-not $pawnOk) { $r.PawnMissing = $true; $r.CpuDiag = 'PawnIO non installé' }
+    else {
+        try {
+            if (-not $Sync.MsrMod) {
+                if ($Sync.MsrModErrAt -and ([DateTime]::UtcNow - $Sync.MsrModErrAt).TotalMinutes -lt 10) { throw "$($Sync.MsrModErr)" }
+                try { $Sync.MsrMod = Get-PawnModule 'IntelMSR.bin' '30A5A302283DE1E080DFEE99E686ECA91D7E53E911095CB91A320FB961F1CE12' }
+                catch { $Sync.MsrModErrAt = [DateTime]::UtcNow; $Sync.MsrModErr = $_.Exception.Message; throw }
+            }
+            $it = [_OlivM.CpuTemp]::ReadIntel($Sync.MsrMod)
+            if ($it) {
+                if (-not [double]::IsNaN($it[0])) { $r.Cpu = [int][math]::Round($it[0]); $r.CpuSrc = 'PawnIO' }
+                $r.Cores = @(for ($k = 1; $k -lt $it.Count; $k++) { @{ N = "$($Sync.CoreNames[$k - 1])"; T = $(if ([double]::IsNaN($it[$k])) { $null } else { [int][math]::Round($it[$k]) }); L = $(if ($r.Loads.Count -ge $k) { [int][math]::Round($r.Loads[$k - 1]) } else { $null }) } })
+            }
+            $r.CpuDiag = "$([_OlivM.CpuTemp]::IntelDiag)"
+        } catch { $r.CpuDiag = "$($_.Exception.Message)" }
+    }
+}
+# processeur AMD Ryzen : pilote signé PawnIO + module AMDFamily17.bin
 # (release officielle namazso/PawnIO.Modules 0.2.12, empreinte SHA-256 vérifiée, téléchargée une fois dans ProgramData)
 if ($null -eq $r.Cpu) {
     try {
@@ -228,7 +251,7 @@ if ($null -eq $r.Cpu) {
                     if ($null -eq $Sync.SmuMod) { try { $Sync.SmuMod = Get-PawnModule 'RyzenSMU.bin' '301D9CA397108E09F31BFBD5AC4C9BB4F352A5DE68532C32DB3BA7DDCDE93450' } catch { $Sync.SmuMod = [byte[]]@(); $r.SmuDiag = "$($_.Exception.Message)" } }
                     if ($Sync.SmuMod.Length) {
                         $co = [_OlivM.CpuTemp]::ReadCores($Sync.SmuMod); $r.SmuDiag = "$([_OlivM.CpuTemp]::SmuDiag)"
-                        if ($co) { $k = 0; $r.Cores = @(foreach ($v in $co) { $k++; if (-not [double]::IsNaN($v)) { @{ N = "Cœur $k"; T = [int][math]::Round($v) } } }) }
+                        if ($co) { $k = 0; $r.Cores = @(foreach ($v in $co) { $k++; if (-not [double]::IsNaN($v)) { @{ N = $(if ($Sync.CoreNames.Count -ge $k) { "$($Sync.CoreNames[$k - 1])" } else { "Cœur $k" }); T = [int][math]::Round($v); L = $(if ($r.Loads.Count -ge $k) { [int][math]::Round($r.Loads[$k - 1]) } else { $null }) } } }) }
                     }
                 }
                 $r.CpuDiag = "$([_OlivM.CpuTemp]::Diag)"
@@ -236,6 +259,8 @@ if ($null -eq $r.Cpu) {
         }
     } catch { $r.CpuDiag = "$($_.Exception.Message)" }
 }
+# cœurs sans température lue (pas de PawnIO, modèle non pris en charge) : charge seule
+if (-not @($r.Cores).Count -and @($r.Loads).Count) { $k = 0; $r.Cores = @(foreach ($v in $r.Loads) { $k++; @{ N = $(if ($Sync.CoreNames.Count -ge $k) { "$($Sync.CoreNames[$k - 1])" } else { "Cœur $k" }); T = $null; L = [int][math]::Round($v) } }) }
 # noms réels des cartes (Win32_VideoController, lus une fois) : NVIDIA pour NVAPI, sinon carte dédiée puis toute carte
 if ($null -eq $Sync.GpuNames) { try { $Sync.GpuNames = @(Get-CimInstance Win32_VideoController -Property Name -ErrorAction Stop | ForEach-Object { "$($_.Name)".Trim() } | Where-Object { $_ -and $_ -notmatch 'Basic|Microsoft|Remote|Virtual|Parsec|Meta' }) } catch { $Sync.GpuNames = @() } }
 $nvN = @($Sync.GpuNames | Where-Object { $_ -match 'NVIDIA' }); $anyN = @($Sync.GpuNames)
@@ -368,7 +393,7 @@ function Show-TempReading {
         $l = [Windows.Documents.Run]::new("$Lab "); $l.SetResourceReference([Windows.Documents.TextElement]::ForegroundProperty, 'MutedBrush'); $t.Inlines.Add($l)
         $run = [Windows.Documents.Run]::new("$Deg °C"); $run.FontWeight = [Windows.FontWeights]::SemiBold
         $run.SetResourceReference([Windows.Documents.TextElement]::ForegroundProperty, $(if ($Deg -ge 90) { 'ErrFgBrush' } elseif ($Deg -ge 75) { 'WarnFgBrush' } else { 'OkFgBrush' })); $t.Inlines.Add($run) }
-    if ($null -ne $r.Cpu) { & $add 'Processeur' $r.Cpu; $tip += $(if ($r.CpuSrc -eq 'PawnIO') { 'Processeur : capteur interne Tctl, lu par le pilote PawnIO.' } else { 'Processeur : zone thermique la plus chaude signalée par la carte mère (ACPI).' }) }
+    if ($null -ne $r.Cpu) { & $add 'Processeur' $r.Cpu; $tip += $(if ($r.CpuSrc -eq 'PawnIO') { 'Processeur : capteurs internes, lus par le pilote PawnIO.' } else { '' }) }
     foreach ($g in @($r.Gpu)) { & $add 'Carte graphique' $g.T; $tip += "Carte graphique : $($g.N) (pilote NVIDIA)." }
     $t.ToolTip = $(if ($tip.Count) { ($tip + 'Orange dès 75 °C, rouge dès 90 °C.') -join "`n" } else { $null })
 }
@@ -715,7 +740,7 @@ function Stop-MonTarget($R, [bool]$Tree) {
     Update-MonData
 }
 
-# PawnIO absent sur un Ryzen sans zone ACPI : lien sur la ligne Processeur de l'Accueil.
+# PawnIO absent (processeur Intel ou AMD) : pastille sous la ligne Processeur de l'Accueil.
 # Installateur officiel 2.2.0 (namazso/PawnIO.Setup, empreinte du manifeste winget vérifiée), mode silencieux.
 function Start-PawnIoInstall {
     if ($Sync.PawnBusy) { return }
@@ -755,9 +780,9 @@ function Update-TempCard($R) {
     $p = $InfoUI.TempPanel; if (-not $p) { return }
     $sec = [Collections.Generic.List[object]]::new()
     $cn = ("$($InfoUI.F['Processeur'].Text)" -split '\s+·\s+')[0].Trim(); if (-not $cn) { $cn = 'Processeur' }
-    # zone thermique ACPI (sans PawnIO) : souvent une sonde de la carte mère, pas le processeur lui-même
-    if (-not $R.CpuSrc) { $cn = 'Zone thermique ACPI (carte mère)' }
-    $cpu = @(); if ($null -ne $R.Cpu) { $cpu += @{ N = $cn; T = $R.Cpu } }
+    # processeur : ligne principale (température du boîtier ou Tctl, charge totale), détail par cœur (température si lue,
+    # charge) ; sans PawnIO : charge seule et pastille d'installation du pilote (plus de zone thermique ACPI)
+    $cpu = @(); if ($null -ne $R.Cpu -or $null -ne $R.Load) { $cpu += @{ N = $cn; T = $R.Cpu; L = $R.Load } }
     foreach ($x in @($R.Ccd)) { if ($x) { $cpu += @{ N = "$($x.N)"; T = $x.T; Sub = $true } } }
     foreach ($x in @($R.Cores)) { if ($x) { $cpu += @{ N = "$($x.N)"; T = $x.T; Sub = $true } } }
     if ($cpu.Count -or $R.PawnMissing) { $sec.Add(@{ H = 'Processeur'; L = $cpu; Pawn = [bool]$R.PawnMissing; Lim = 90 }) }
@@ -785,7 +810,7 @@ function Update-TempCard($R) {
         $InfoUI.TempSig = $sig; $p.Children.Clear(); $InfoUI.TempRows = @{}
         if ($st) { [void]$p.Children.Add((New-StressBanner)) }
         $hg = New-TempGrid; $hg.Margin = New-Thickness 8 0 8 2
-        $i = 3; foreach ($hh in 'Actuel', 'Min', 'Max') { $tb = [Windows.Controls.TextBlock]::new(); $tb.Text = $hh; $tb.FontSize = 11; $tb.TextAlignment = 'Right'; $tb.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush'); [Windows.Controls.Grid]::SetColumn($tb, $i); [void]$hg.Children.Add($tb); $i++ }
+        $i = 3; foreach ($hh in 'Actuel', 'Min', 'Max', 'Charge') { $tb = [Windows.Controls.TextBlock]::new(); $tb.Text = $hh; $tb.FontSize = 11; $tb.TextAlignment = 'Right'; $tb.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush'); [Windows.Controls.Grid]::SetColumn($tb, $i); [void]$hg.Children.Add($tb); $i++ }
         $tb = [Windows.Controls.TextBlock]::new(); $tb.Text = '60 s'; $tb.FontSize = 11; $tb.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush'); [Windows.Controls.Grid]::SetColumn($tb, 1); [void]$hg.Children.Add($tb)
         [void]$p.Children.Add($hg)
         foreach ($s0 in $sec) {
@@ -814,9 +839,9 @@ function Update-TempCard($R) {
                 $fill = [Windows.Controls.Border]::new(); $fill.CornerRadius = [Windows.CornerRadius]::new(3); $fill.HorizontalAlignment = 'Left'; $bg.Child = $fill
                 $bg.Add_SizeChanged({ param($s1) $f1 = $s1.Child; if ($f1.Tag -is [double]) { $f1.Width = [math]::Max([double]4, $s1.ActualWidth * $f1.Tag) } })
                 [Windows.Controls.Grid]::SetColumn($bg, 2); [void]$rg.Children.Add($bg)
-                $v = @(); foreach ($ci in 3, 4, 5) { $tb = [Windows.Controls.TextBlock]::new(); $tb.TextAlignment = 'Right'; $tb.VerticalAlignment = 'Center'; if ($ci -eq 3) { $tb.FontWeight = [Windows.FontWeights]::SemiBold } else { $tb.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush') }; [Windows.Controls.Grid]::SetColumn($tb, $ci); [void]$rg.Children.Add($tb); $v += $tb }
+                $v = @(); foreach ($ci in 3, 4, 5, 6) { $tb = [Windows.Controls.TextBlock]::new(); $tb.TextAlignment = 'Right'; $tb.VerticalAlignment = 'Center'; if ($ci -eq 3) { $tb.FontWeight = [Windows.FontWeights]::SemiBold } else { $tb.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush') }; [Windows.Controls.Grid]::SetColumn($tb, $ci); [void]$rg.Children.Add($tb); $v += $tb }
                 [void]$p.Children.Add($hb)
-                $InfoUI.TempRows["$($s0.H)|$($x.N)"] = @{ Fill = $fill; Bg = $bg; Cur = $v[0]; Min = $v[1]; Max = $v[2]; Line = $pl; Cv = $cv }
+                $InfoUI.TempRows["$($s0.H)|$($x.N)"] = @{ Fill = $fill; Bg = $bg; Cur = $v[0]; Min = $v[1]; Max = $v[2]; Load = $v[3]; Line = $pl; Cv = $cv }
             }
             if ($s0.Pawn) { [void]$p.Children.Add((New-PawnPill)) }
         }
@@ -827,6 +852,8 @@ function Update-TempCard($R) {
         $k = "$($s0.H)|$($x.N)"; $w = $InfoUI.TempRows[$k]; if (-not $w) { continue }
         # disque sans capteur (USB, carte SD, RAID, SATA sans attribut 194 / 190) : jamais de valeur, relevé fait (avant :
         # « lecture... » toute la session)
+        $w.Load.Text = $(if ($null -ne $x.L) { "$($x.L) %" } else { '' })
+        if ($null -eq $x.T -and $s0.H -eq 'Processeur') { $w.Cur.Text = [string][char]0x2014; $w.Cur.ToolTip = $(if ($R.PawnMissing) { 'Température non lue : Windows ne la fournit pas, elle se lit par le pilote signé PawnIO (bouton « Afficher la température »).' } else { 'Ce cœur ne fournit pas de température.' }); $w.Cur.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush'); $w.Min.Text = ''; $w.Max.Text = ''; continue }
         if ($null -eq $x.T) { $w.Cur.Text = 'non fournie'; $w.Cur.ToolTip = 'Ce disque ne communique pas sa température à Windows.'; $w.Cur.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush'); $w.Min.Text = ''; $w.Max.Text = ''; continue }
         $w.Cur.ToolTip = $null
         $isC = $x.U -eq '°C'
@@ -856,7 +883,7 @@ function Set-UniqueSensorName([object[]]$List) {
 }
 function New-TempGrid {
     $g = [Windows.Controls.Grid]::new()
-    foreach ($wd in 160, 90, -1, 70, 50, 50) { $cd = [Windows.Controls.ColumnDefinition]::new(); $cd.Width = $(if ($wd -lt 0) { [Windows.GridLength]::new(1, 'Star') } else { [Windows.GridLength]::new($wd) }); [void]$g.ColumnDefinitions.Add($cd) }
+    foreach ($wd in 160, 90, -1, 70, 50, 50, 64) { $cd = [Windows.Controls.ColumnDefinition]::new(); $cd.Width = $(if ($wd -lt 0) { [Windows.GridLength]::new(1, 'Star') } else { [Windows.GridLength]::new($wd) }); [void]$g.ColumnDefinitions.Add($cd) }
     $g
 }
 # ---------- test de charge du processeur (5 min) : tous les processeurs logiques à 100 %, min/max remis à zéro au départ,
@@ -903,7 +930,7 @@ function New-PawnPill {
         $pill.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'AccentBrush')
         $ic.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'OnAccentBrush'); $tx.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'OnAccentBrush')
         $pill.Cursor = 'Hand'
-        $pill.ToolTip = "Windows ne fournit pas la température de ce processeur AMD. Elle se lit par le pilote signé PawnIO (celui de LibreHardwareMonitor, FanControl et OpenRGB depuis que Defender bloque WinRing0).`nClic : installation silencieuse de PawnIO 2.2.0, installateur officiel à l'empreinte vérifiée."
+        $pill.ToolTip = "Windows ne fournit pas la température de ce processeur. Elle se lit par le pilote signé PawnIO (celui de LibreHardwareMonitor, FanControl et OpenRGB depuis que Defender bloque WinRing0).`nClic : installation silencieuse de PawnIO 2.2.0, installateur officiel à l'empreinte vérifiée."
         $pill.Add_MouseEnter({ param($s0) $s0.Opacity = 0.85 }); $pill.Add_MouseLeave({ param($s0) $s0.Opacity = 1 })
         $pill.Add_MouseLeftButtonDown({ param($s0, $e0) $e0.Handled = $true })
         $pill.Add_MouseLeftButtonUp({ param($s0, $e0) $e0.Handled = $true; Start-PawnIoInstall })

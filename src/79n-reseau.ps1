@@ -115,7 +115,9 @@ function Get-NetTarget {
 }
 function New-NetCard([string]$Title, [string]$Desc, [int]$Glyph) {
     $c = New-Card $Title $Desc ([string][char]$Glyph)
-    [void]$Ui.NetLeft.Children.Add($c.Card)
+    # sous « Dépannage de la connexion », au-dessus des cartes Wi-Fi et hosts (construites avant, à la fin du démarrage)
+    $ix = [int]$ShellUI.NetN; if ($ix -gt $Ui.NetLeft.Children.Count) { $ix = $Ui.NetLeft.Children.Count }
+    [void]$Ui.NetLeft.Children.Insert($ix, $c.Card); $ShellUI.NetN = $ix + 1
     $c.Body
 }
 function New-NetButton($Panel, [string]$Text, [string]$Tip, [scriptblock]$Click) {
@@ -124,7 +126,7 @@ function New-NetButton($Panel, [string]$Text, [string]$Tip, [scriptblock]$Click)
 }
 function New-NetPage {
     if ($ShellUI.Built) { return }
-    $ShellUI.Built = $true; $ShellUI.Buttons = @()
+    $ShellUI.Built = $true; $ShellUI.Buttons = @(); $ShellUI.NetN = 1
     # ---- cible
     $body = New-NetCard 'Diagnostic' 'Cible : nom de domaine, nom de poste ou adresse IP' 0xE968
     $g = [Windows.Controls.Grid]::new(); $g.Margin = New-Thickness 38 0 16 10
@@ -135,11 +137,11 @@ function New-NetPage {
     $ShellUI.Port = & $mk '443' 'Port TCP (test de port)'; $ShellUI.Port.Margin = New-Thickness 8 0 0 0; [Windows.Controls.Grid]::SetColumn($ShellUI.Port, 1)
     [void]$g.Children.Add($ShellUI.Target); [void]$g.Children.Add($ShellUI.Port); [void]$body.Children.Add($g)
     $w = [Windows.Controls.WrapPanel]::new(); $w.Margin = New-Thickness 38 0 10 8; [void]$body.Children.Add($w)
-    New-NetButton $w 'Ping' 'ping -n 4 <cible>' { $t = Get-NetTarget; if ($t) { Invoke-ShellCommand "ping -n 4 $t" 'CMD' } }
-    New-NetButton $w 'Ping continu' 'ping -t <cible> : bouton Arrêter pour finir' { $t = Get-NetTarget; if ($t) { Invoke-ShellCommand "ping -t $t" 'CMD' } }
-    New-NetButton $w 'Tracert' 'tracert -d <cible> : chemin jusqu''à la cible, sans résolution des noms' { $t = Get-NetTarget; if ($t) { Invoke-ShellCommand "tracert -d -w 1000 $t" 'CMD' } }
-    New-NetButton $w 'PathPing' 'pathping -n <cible> : chemin et pertes par routeur (plusieurs minutes)' { $t = Get-NetTarget; if ($t) { Invoke-ShellCommand "pathping -n -q 25 $t" 'CMD' } }
-    New-NetButton $w 'NSLookup' 'nslookup <cible> : résolution DNS' { $t = Get-NetTarget; if ($t) { Invoke-ShellCommand "nslookup $t" 'CMD' } }
+    New-NetButton $w 'Tester (ping)' 'ping -n 4 <cible>' { $t = Get-NetTarget; if ($t) { Invoke-ShellCommand "ping -n 4 $t" 'CMD' } }
+    New-NetButton $w 'Tester en continu' 'ping -t <cible> : bouton Arrêter pour finir' { $t = Get-NetTarget; if ($t) { Invoke-ShellCommand "ping -t $t" 'CMD' } }
+    New-NetButton $w 'Chemin (tracert)' 'tracert -d <cible> : chemin jusqu''à la cible, sans résolution des noms' { $t = Get-NetTarget; if ($t) { Invoke-ShellCommand "tracert -d -w 1000 $t" 'CMD' } }
+    New-NetButton $w 'Pertes par routeur (pathping)' 'pathping -n <cible> : chemin et pertes par routeur (plusieurs minutes)' { $t = Get-NetTarget; if ($t) { Invoke-ShellCommand "pathping -n -q 25 $t" 'CMD' } }
+    New-NetButton $w 'Résoudre le nom (nslookup)' 'nslookup <cible> : résolution DNS' { $t = Get-NetTarget; if ($t) { Invoke-ShellCommand "nslookup $t" 'CMD' } }
     New-NetButton $w 'Test du port' 'Test-NetConnection <cible> -Port <port>' {
         $t = Get-NetTarget; if (-not $t) { return }
         $p = "$($ShellUI.Port.Text)".Trim(); if ($p -notmatch '^\d{1,5}$' -or [int]$p -gt 65535) { Show-Toast 'Port invalide (1 à 65535)' $false; return }
@@ -148,13 +150,13 @@ function New-NetPage {
     # ---- configuration du poste
     $body = New-NetCard 'Configuration réseau' 'Cartes, adresses, DNS, routes et connexions' 0xE839
     $w = [Windows.Controls.WrapPanel]::new(); $w.Margin = New-Thickness 38 0 10 8; [void]$body.Children.Add($w)
-    New-NetButton $w 'IPConfig' 'ipconfig /all' { Invoke-ShellCommand 'ipconfig /all' 'CMD' }
+    New-NetButton $w 'Ma configuration (ipconfig)' 'ipconfig /all' { Invoke-ShellCommand 'ipconfig /all' 'CMD' }
     New-NetButton $w 'IP publique' 'Adresse IP publique du poste (api.ipify.org)' { Invoke-ShellCommand "'IP publique : ' + (Invoke-RestMethod -Uri 'https://api.ipify.org' -TimeoutSec 10)" 'PS' 'IP publique' }
     New-NetButton $w 'Serveurs DNS' 'Get-DnsClientServerAddress (IPv4)' { Invoke-ShellCommand "Get-DnsClientServerAddress -AddressFamily IPv4 | Where-Object { `$_.ServerAddresses } | Format-Table InterfaceAlias, ServerAddresses -AutoSize" 'PS' 'Serveurs DNS' }
     New-NetButton $w 'Vider le cache DNS' 'ipconfig /flushdns' { Invoke-ShellCommand 'ipconfig /flushdns' 'CMD' }
     New-NetButton $w 'Renouveler l''IP' 'ipconfig /renew : nouvelle demande au serveur DHCP' { if (Confirm-Action "Renouveler l'adresse IP des cartes en DHCP ?`n`nLa connexion réseau peut être coupée quelques secondes.") { Invoke-ShellCommand 'ipconfig /renew' 'CMD' } }
     New-NetButton $w 'Wi-Fi' 'netsh wlan show interfaces : réseau, signal, débit' { Invoke-ShellCommand 'netsh wlan show interfaces' 'CMD' }
-    New-NetButton $w 'Table ARP' 'arp -a' { Invoke-ShellCommand 'arp -a' 'CMD' }
+    New-NetButton $w 'Appareils voisins (ARP)' 'arp -a' { Invoke-ShellCommand 'arp -a' 'CMD' }
     New-NetButton $w 'Routes' 'route print' { Invoke-ShellCommand 'route print' 'CMD' }
     New-NetButton $w 'Connexions' 'netstat -ano : connexions et ports en écoute, avec le PID' { Invoke-ShellCommand 'netstat -ano' 'CMD' }
     New-NetButton $w 'Partages' 'net use : lecteurs réseau connectés' { Invoke-ShellCommand 'net use' 'CMD' }
@@ -179,3 +181,16 @@ function New-NetPage {
     Add-ShellText ''
     Update-ShellState
 }
+# Dépannage de la connexion : test et réinitialisation réseau en tête de l'onglet Réseau (avant : carte Dépannage de
+# Maintenance, loin des outils réseau). Lignes du XAML déplacées au chargement, mêmes boutons et mêmes états.
+function Move-NetRepairRow {
+    $c = New-Card 'Dépannage de la connexion' 'Pas d''accès au réseau ou à Internet' ([string][char]0xE90F)
+    foreach ($nm in 'NetCheckBtn', 'NetResetBtn') {
+        $row = $Ui[$nm]; while ($row -and -not ($row -is [Windows.Controls.Border])) { $row = [Windows.LogicalTreeHelper]::GetParent($row) }
+        if (-not $row) { continue }
+        [void]$row.Parent.Children.Remove($row); [void]$c.Body.Children.Add($row)
+    }
+    Add-Spacer $c.Body
+    [void]$Ui.NetLeft.Children.Insert(0, $c.Card)
+}
+try { Move-NetRepairRow } catch { Write-Ignored 'Dépannage de la connexion' $_ }

@@ -512,7 +512,7 @@ $SoftXaml = @'
             <TextBox x:Name="Find" Grid.Column="1" BorderThickness="0" Background="Transparent" Foreground="{DynamicResource FgBrush}" CaretBrush="{DynamicResource FgBrush}" VerticalAlignment="Center" Margin="0,0,12,0" FontSize="13">
               <TextBox.Template><ControlTemplate TargetType="TextBox"><ScrollViewer x:Name="PART_ContentHost" Focusable="False" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden" Background="Transparent"/></ControlTemplate></TextBox.Template>
             </TextBox>
-            <TextBlock x:Name="FindHint" Grid.Column="1" Text="Filtrer la liste" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" IsHitTestVisible="False"/>
+            <TextBlock x:Name="FindHint" Grid.Column="1" Text="Rechercher dans la liste" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" IsHitTestVisible="False"/>
           </Grid>
         </Border>
         <Button x:Name="Stop" Content="Annuler la recherche" Style="{DynamicResource WarnBtn}" Height="30" Margin="6,0,0,0" Visibility="Collapsed"/>

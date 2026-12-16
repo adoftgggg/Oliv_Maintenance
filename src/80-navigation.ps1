@@ -4,7 +4,8 @@ $verTop = if ($cvTop.DisplayVersion) { $cvTop.DisplayVersion } else { $cvTop.Rel
 $Ui.AppInfo.Text = ('Oliv_Maintenance v{0}   ·   Poste {1}   ·   {2} {3} (build {4}.{5})   ·   Utilisateur ciblé : {6}' -f `
     $AppVersion, $env:COMPUTERNAME, $OsCaption, $verTop, $cvTop.CurrentBuild, $cvTop.UBR, $UserName)
 
-$PageNames = 'Info', 'Maint', 'Perf', 'Secu', 'Perso', 'Hw', 'Apps', 'Svc', 'Tools', 'Net', 'Log'
+# onglets dans l'ordre (Ctrl+1 à Ctrl+9) ; Journal sans onglet depuis la 1.21.50 (icône de l'en-tête, $NoTabPages)
+$PageNames = 'Info', 'Maint', 'Perf', 'Secu', 'Perso', 'Hw', 'Apps', 'Svc', 'Net', 'Log'
 # Trait sous l'onglet actif : glisse d'un onglet à l'autre (animation de Canvas.Left, 260 ms, décélération)
 function Move-TabIndicator([string]$Name, [bool]$Animate = $true) {
     $b = $Ui["Nav$Name"]; $ind = $Ui.TabIndicator; $cv = $Ui.TabCanvas
@@ -37,6 +38,8 @@ function Show-PageCore([string]$Name) {
     Update-Footer
     if ($Name -eq 'Settings') { $Ui.TabIndicator.Opacity = 0; Show-PageContent $Name; return }
     $Sync.LastPage = $Name
+    # page sans onglet (Journal, ouvert par l'icône de l'en-tête) : trait masqué, comme pour les Paramètres
+    if ($Name -in $NoTabPages) { $Ui.TabIndicator.Opacity = 0; Show-PageContent $Name; return }
     $back = $Ui.TabIndicator.Opacity -eq 0; $Ui.TabIndicator.Opacity = 1
     $Sync.TabMoveTime = [DateTime]::Now
     # page d'abord (sa mise en page est faite avant le départ des horloges), puis le trait : les 2 effets partent ensemble
@@ -58,7 +61,6 @@ function Show-PageContent([string]$Name) {
     if ($Name -eq 'Maint' -and -not $Sync.CleanScanAt -and $Sync.Started) { try { Start-CleanScan } catch { Write-Ignored 'Calcul du nettoyage' $_ } }
     if ($Name -eq 'Settings' -and -not $SetUI.Built) { New-SettingsPage }
     if ($Name -eq 'Svc' -and -not $SvcUI.Fresh -and -not $SvcUI.Reading) { Start-SvcRead }
-    if ($Name -eq 'Tools' -and -not $ToolsUI.Built) { New-ToolsPage }
     if ($Name -eq 'Hw' -and -not $HwUI.Built) { New-HwPage }
     if ($Name -eq 'Net') { New-NetPage }
     # Applications : ouverture sur les applications installées (Mes applications)
@@ -90,4 +92,5 @@ function Show-PageContent([string]$Name) {
         }
     }
 }
-
+# Journal : icône de l'en-tête (avant : onglet)
+$Ui.LogIconBtn.Add_Click({ Show-Page 'Log' })

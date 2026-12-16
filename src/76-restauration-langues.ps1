@@ -93,11 +93,11 @@ function Get-KlidName([string]$Klid) {
 function Test-KeyboardRemovable([int]$LangIndex, [int]$LangKb, [int]$TotalKb) { $TotalKb -gt 1 -and -not ($LangIndex -eq 0 -and $LangKb -le 1) }
 function New-LangCard {
     # « Langues » : dispositions de clavier rattachées à chaque langue ; réglages du clavier lui-même (répétition,
-    # touches rémanentes) dans la carte Périphériques
+    # touches rémanentes) dans la carte Clavier juste au-dessus (onglet Périphériques depuis la 1.21.50)
     $c = New-Card 'Langues' 'Langues, dispositions de clavier et formats' ([string][char]0xE775)
     $LangUI.Body = [Windows.Controls.StackPanel]::new(); $LangUI.Body.Margin = New-Thickness 38 0 10 8
     [void]$c.Body.Children.Add($LangUI.Body)
-    [void]$Ui.PersoLeft.Children.Add($c.Card)
+    [void]$Ui.HwRight.Children.Add($c.Card)
     Update-LangCard
 }
 function Update-LangCard {

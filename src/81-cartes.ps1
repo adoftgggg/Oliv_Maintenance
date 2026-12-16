@@ -2,21 +2,36 @@
 # Clé Page|Titre enregistrée dans HKCU\Software\Oliv_Maintenance\Affichage\CartesMasquees (hors réglages vidés à la
 # 1re installation : le choix survit même à une réinitialisation). Carte masquée : repliée (hauteur maximale 0, sans marge) en plus de
 # Collapsed, pour qu'un affichage décidé ailleurs (carte qui se montre quand elle a du contenu) ne la fasse pas revenir.
-$CardPages = [ordered]@{ Info = 'Accueil'; Maint = 'Maintenance'; Perf = 'Système'; Secu = 'Sécurité'; Perso = 'Personnalisation'; Hw = 'Périphériques'; Tools = 'Outils'; Net = 'Réseau' }
+$CardPages = [ordered]@{ Info = 'Accueil'; Maint = 'Maintenance'; Perf = 'Système'; Secu = 'Sécurité'; Perso = 'Personnalisation'; Hw = 'Périphériques'; Net = 'Réseau' }
 $CardRegKey = 'HKCU\Software\Oliv_Maintenance\Affichage'
 $HiddenCards = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 try { foreach ($x in @((Get-RegValue $CardRegKey 'CartesMasquees'))) { if ($x) { [void]$HiddenCards.Add("$x") } } } catch { Write-Ignored 'Cartes masquées' $_ }
-# carte Réseau « Configuration du poste » renommée « Configuration réseau » (1.21.38 : même nom que la carte des Paramètres,
-# deux résultats homonymes dans la recherche) : choix enregistrés (carte masquée, disposition) repris sous le nouveau nom
-try {
-    $ren = @{ Old = 'Net|Configuration du poste'; New = 'Net|Configuration réseau' }
-    if ($HiddenCards.Remove($ren.Old)) { [void]$HiddenCards.Add($ren.New); $k = Open-RegKey $CardRegKey $true $true; try { $k.SetValue('CartesMasquees', [string[]]@($HiddenCards), [Microsoft.Win32.RegistryValueKind]::MultiString) } finally { $k.Close() } }
-    $ol = @((Get-RegValue $CardRegKey 'CartesOrdre_Net') | Where-Object { $_ })
-    if (@($ol | Where-Object { "$_".StartsWith($ren.Old + '|', [StringComparison]::OrdinalIgnoreCase) }).Count) {
-        $nl = [string[]]@($ol | ForEach-Object { if ("$_".StartsWith($ren.Old + '|', [StringComparison]::OrdinalIgnoreCase)) { $ren.New + "$_".Substring($ren.Old.Length) } else { "$_" } })
-        $k = Open-RegKey $CardRegKey $true $true; try { $k.SetValue('CartesOrdre_Net', $nl, [Microsoft.Win32.RegistryValueKind]::MultiString) } finally { $k.Close() }
-    }
-} catch { Write-Ignored 'Cartes : reprise du nom « Configuration réseau »' $_ }
+# cartes renommées ou déplacées d'onglet : choix enregistrés (carte masquée ; ordre, même onglet seulement) repris sous la
+# nouvelle clé. 1.21.38 : « Configuration du poste » renommée « Configuration réseau ». 1.21.50 : onglet Outils réparti
+# dans les onglets de son sujet, Langues dans Périphériques, cartes Système et Réseau de l'Accueil renommées.
+$CardRenames = @(
+    @{ Old = 'Net|Configuration du poste'; New = 'Net|Configuration réseau' }
+    @{ Old = 'Info|Système'; New = 'Info|Ce PC' }
+    @{ Old = 'Info|Réseau'; New = 'Info|Connexion' }
+    @{ Old = 'Perso|Langues'; New = 'Hw|Langues' }
+    @{ Old = 'Tools|Licence Windows'; New = 'Perf|Licence Windows' }
+    @{ Old = 'Tools|Variables d''environnement'; New = 'Perf|Variables d''environnement' }
+    @{ Old = 'Tools|Comptes locaux'; New = 'Secu|Comptes locaux' }
+    @{ Old = 'Tools|Réseaux Wi-Fi enregistrés'; New = 'Net|Réseaux Wi-Fi enregistrés' }
+    @{ Old = 'Tools|Fichier hosts'; New = 'Net|Fichier hosts' }
+    @{ Old = 'Tools|Menu clic droit de l''Explorateur'; New = 'Perso|Menu clic droit de l''Explorateur' }
+)
+foreach ($ren in $CardRenames) {
+    try {
+        if ($HiddenCards.Remove($ren.Old)) { [void]$HiddenCards.Add($ren.New); $k = Open-RegKey $CardRegKey $true $true; try { $k.SetValue('CartesMasquees', [string[]]@($HiddenCards), [Microsoft.Win32.RegistryValueKind]::MultiString) } finally { $k.Close() } }
+        $pg = $ren.Old.Split('|')[0]; if ($pg -ne $ren.New.Split('|')[0]) { continue }
+        $ol = @((Get-RegValue $CardRegKey "CartesOrdre_$pg") | Where-Object { $_ })
+        if (@($ol | Where-Object { "$_".StartsWith($ren.Old + '|', [StringComparison]::OrdinalIgnoreCase) }).Count) {
+            $nl = [string[]]@($ol | ForEach-Object { if ("$_".StartsWith($ren.Old + '|', [StringComparison]::OrdinalIgnoreCase)) { $ren.New + "$_".Substring($ren.Old.Length) } else { "$_" } })
+            $k = Open-RegKey $CardRegKey $true $true; try { $k.SetValue("CartesOrdre_$pg", $nl, [Microsoft.Win32.RegistryValueKind]::MultiString) } finally { $k.Close() }
+        }
+    } catch { Write-Ignored "Cartes : reprise de « $($ren.Old) »" $_ }
+}
 $CardState = @{}
 function Save-HiddenCard {
     try { $k = Open-RegKey $CardRegKey $true $true; try { $k.SetValue('CartesMasquees', [string[]]@($HiddenCards), [Microsoft.Win32.RegistryValueKind]::MultiString) } finally { $k.Close() } }
@@ -467,7 +482,7 @@ function Update-CardCount {
 
 # Onglets masqués (Paramètres > Onglets et cartes affichés) : HKCU\Software\Oliv_Maintenance\Affichage\OngletsMasques,
 # conservés d'une version à l'autre. Accueil et Paramètres toujours accessibles ; onglet affiché masqué = retour à l'Accueil.
-$TabLabels = [ordered]@{ Maint = 'Maintenance'; Perf = 'Système'; Secu = 'Sécurité'; Perso = 'Personnalisation'; Hw = 'Périphériques'; Apps = 'Applications'; Svc = 'Services et tâches'; Tools = 'Outils'; Net = 'Réseau'; Log = 'Journal' }
+$TabLabels = [ordered]@{ Maint = 'Maintenance'; Perf = 'Système'; Secu = 'Sécurité'; Perso = 'Personnalisation'; Hw = 'Périphériques'; Apps = 'Applications'; Svc = 'Services et tâches'; Net = 'Réseau' }
 $HiddenTabs = [Collections.Generic.HashSet[string]]::new()
 try { foreach ($x in @((Get-RegValue $CardRegKey 'OngletsMasques'))) { if ($x) { [void]$HiddenTabs.Add("$x") } } } catch { Write-Ignored 'Onglets masqués' $_ }
 function Save-HiddenTab {
@@ -476,7 +491,7 @@ function Save-HiddenTab {
     if ($SearchUI) { $SearchUI.Dirty = $true }
 }
 function Update-TabVisibility {
-    foreach ($pg in $TabLabels.Keys) { $n = $Ui["Nav$pg"]; if ($n) { $n.Visibility = $(if ($HiddenTabs.Contains($pg)) { 'Collapsed' } else { 'Visible' }) } }
+    foreach ($pg in $TabLabels.Keys) { $n = $Ui["Nav$pg"]; if ($n) { $n.Visibility = $(if (Test-NavShown $pg $OvUI.Mode) { 'Visible' } else { 'Collapsed' }) } }
     # largeur des onglets remesurée (onglets masqués non comptés) et format recalculé, pastilles remises (avant : largeur
     # du lancement gardée toute la session, onglets réaffichés coupés ou recouverts par la recherche)
     if ($Resp) {

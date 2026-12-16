@@ -91,7 +91,7 @@ function Update-ScreenCard {
     # éclairage nocturne : fenêtre de l'application (76d-eclairage-nocturne.ps1)
     $nl = [Windows.Controls.StackPanel]::new(); $nl.Orientation = 'Horizontal'; $nl.Margin = New-Thickness 0 12 0 0
     $nt = New-Text 'Éclairage nocturne (activation, intensité, horaires)' 'Muted'; $nt.VerticalAlignment = 'Center'; $nt.Margin = New-Thickness 0 0 12 0; [void]$nl.Children.Add($nt)
-    $nb = New-Button 'Régler'; $nb.Height = 30; $nb.Padding = New-Thickness 12 0 12 0; $nb.ToolTip = 'Activation, intensité et horaires de l''éclairage nocturne'
+    $nb = New-Button 'Régler l''éclairage'; $nb.Height = 30; $nb.Padding = New-Thickness 12 0 12 0; $nb.ToolTip = 'Activation, intensité et horaires de l''éclairage nocturne'
     $nb.Add_Click({ Show-NightLightWindow }); [void]$nl.Children.Add($nb)
     [void]$b.Children.Add($nl)
     Show-ScreenLayout; Show-ScreenDetail; Update-ScreenDirty

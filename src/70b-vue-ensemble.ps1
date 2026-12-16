@@ -1,7 +1,7 @@
 # ---------- Accueil, vue d'ensemble : une carte par besoin du poste (mises à jour Windows, constructeur, logiciels,
-# nettoyage, performances, état du poste), état en une ligne colorée et l'action qui y répond, en haut de l'Accueil dans
-# les deux modes. Mode Simple (sélecteur de l'en-tête) : seulement cette vue d'ensemble et le Journal ; mode Expert : tous
-# les onglets. Choix enregistré dans HKCU\Software\Oliv_Maintenance\Affichage (valeur Mode, gardé aux mises à jour)
+# nettoyage, performances, état du poste), état en une ligne colorée et l'action qui y répond. Mode Simple (sélecteur de
+# l'en-tête) : Accueil = cette vue d'ensemble seule, et le Journal ; mode Expert : tous les onglets, Accueil d'origine
+# (moniteur d'activité et cartes détaillées, sans vue d'ensemble). Choix enregistré dans HKCU\Software\Oliv_Maintenance\Affichage (valeur Mode, gardé aux mises à jour)
 $OvUI = @{ Cards = @{}; Mode = 'Expert' }
 $OvRegKey = 'HKCU\Software\Oliv_Maintenance\Affichage'
 # nettoyage en un clic : tout ce qui est mesuré, sauf ce qui n'a pas de retour arrière ou sert encore (corbeilles,
@@ -9,6 +9,8 @@ $OvRegKey = 'HKCU\Software\Oliv_Maintenance\Affichage'
 $OvCleanSkip = @('Recycle', 'WindowsOld', 'RestorePoints', 'RecallData', 'Prefetch')
 # onglets du mode Simple
 $OvSimplePages = @('Info', 'Log', 'Settings')
+# pages sans onglet : Journal, ouvert par l'icône de l'en-tête
+$NoTabPages = @('Log')
 
 function Format-OvAge($T) {
     if (-not $T) { return '' }
@@ -143,7 +145,7 @@ function Get-OvState([string]$Key) {
 }
 # rafraîchissement (minuteur, Accueil affiché) : textes et couleurs changés seulement si l'état a changé
 function Update-Overview {
-    if (-not $OvUI.Root) { return }
+    if (-not $OvUI.Root -or $OvUI.Mode -ne 'Simple') { return }
     # mesure du nettoyage lancée à la 1re ouverture de l'Accueil (comme l'onglet Maintenance)
     if (-not $Sync.CleanScanAt -and $Sync.Started) { try { Start-CleanScan } catch { Write-Ignored 'Vue d''ensemble (calcul du nettoyage)' $_ } }
     $nWarn = 0; $nBusy = 0
@@ -236,9 +238,10 @@ function Show-OvDetail([string]$Page) {
 function Get-AppMode { $v = "$(Get-RegValue $OvRegKey 'Mode')"; $(if ($v -eq 'Simple') { 'Simple' } else { 'Expert' }) }
 function Set-AppMode([string]$Mode, [switch]$Quiet) {
     $OvUI.Mode = $(if ($Mode -eq 'Simple') { 'Simple' } else { 'Expert' }); $simple = $OvUI.Mode -eq 'Simple'
-    foreach ($p in $PageNames) { $Ui["Nav$p"].Visibility = $(if (-not $simple -or $p -in $OvSimplePages) { 'Visible' } else { 'Collapsed' }) }
+    foreach ($p in $PageNames) { $Ui["Nav$p"].Visibility = $(if (Test-NavShown $p $OvUI.Mode) { 'Visible' } else { 'Collapsed' }) }
     # Accueil en mode Simple : vue d'ensemble seulement (moniteur d'activité et cartes détaillées masqués)
     $Ui.ActGrid.Visibility = $(if ($simple) { 'Collapsed' } else { 'Visible' }); $Ui.InfoGrid.Visibility = $Ui.ActGrid.Visibility
+    if ($OvUI.Root) { $OvUI.Root.Visibility = $(if ($simple) { 'Visible' } else { 'Collapsed' }) }
     foreach ($k in 'Simple', 'Expert') {
         $on = $OvUI.Mode -eq $k
         $Ui["Mode$k"].SetResourceReference([Windows.Controls.Border]::BackgroundProperty, $(if ($on) { 'AccentBrush' } else { 'BgBrush' }))
@@ -257,6 +260,11 @@ function Set-AppMode([string]$Mode, [switch]$Quiet) {
 }
 # onglet demandé hors du mode Simple (raccourci Ctrl+chiffre, recherche, notification) : passage au mode Expert
 function Test-PageAllowed([string]$Name, [string]$Mode) { $Mode -ne 'Simple' -or $Name -in $OvSimplePages }
+# onglet affiché : page avec onglet, permise par le mode, non masquée dans les Paramètres (avant : le mode Expert
+# réaffichait les onglets masqués, et les Paramètres réaffichaient en mode Simple les onglets du mode Expert)
+function Test-NavShown([string]$Page, [string]$Mode) {
+    [bool]($Page -notin $NoTabPages -and -not ($HiddenTabs -and $HiddenTabs.Contains($Page)) -and (Test-PageAllowed $Page $Mode))
+}
 function Initialize-AppMode {
     $Ui.ModeSimple.Add_MouseLeftButtonUp({ if ($OvUI.Mode -ne 'Simple') { Set-AppMode 'Simple' } })
     $Ui.ModeExpert.Add_MouseLeftButtonUp({ if ($OvUI.Mode -ne 'Expert') { Set-AppMode 'Expert' } })

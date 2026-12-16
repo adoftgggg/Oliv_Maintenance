@@ -67,12 +67,15 @@ function Show-ErrorBanner([string]$Msg) {
         $t.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'ErrFgBrush'); [void]$g.Children.Add($t)
         $sp = [Windows.Controls.StackPanel]::new(); $sp.Orientation = 'Horizontal'; [Windows.Controls.Grid]::SetColumn($sp, 1)
         $b1 = New-Button 'Voir le journal'; $b1.Height = 30; $b1.Margin = New-Thickness 12 0 0 0; $b1.Add_Click({ Show-Page 'Log' })
+        # rapport anonymisé à copier ou à envoyer sur GitHub (95b-rapport-erreur)
+        $b3 = New-Button 'Signaler'; $b3.Height = 30; $b3.Margin = New-Thickness 6 0 0 0; $b3.ToolTip = 'Envoyer un rapport de cette erreur pour qu''elle soit corrigée'
+        $b3.Add_Click({ Show-ErrorReport "$($ErrBanner.Last)" })
         $b2 = New-Button 'Fermer'; $b2.Height = 30; $b2.Margin = New-Thickness 6 0 0 0
         $b2.Add_Click({ [void]$Ui.BgList.Children.Remove($ErrBanner.Row); $ErrBanner.Row = $null; $ErrBanner.N = 0; if (-not $Ui.BgList.Children.Count) { $Ui.BgBar.Visibility = 'Collapsed' } })
-        [void]$sp.Children.Add($b1); [void]$sp.Children.Add($b2); [void]$g.Children.Add($sp)
+        [void]$sp.Children.Add($b1); [void]$sp.Children.Add($b3); [void]$sp.Children.Add($b2); [void]$g.Children.Add($sp)
         $Ui.BgList.Children.Insert(0, $g); $ErrBanner.Row = $g; $ErrBanner.Text = $t
     }
-    $ErrBanner.N++
+    $ErrBanner.N++; $ErrBanner.Last = $Msg
     $ErrBanner.Text.Text = 'Erreur : ' + $Msg + $(if ($ErrBanner.N -gt 1) { '  (et {0} autre{1})' -f ($ErrBanner.N - 1), $(if ($ErrBanner.N -gt 2) { 's' } else { '' }) } else { '' })
     $ErrBanner.Row.ToolTip = $Msg
     $Ui.BgBar.Visibility = 'Visible'

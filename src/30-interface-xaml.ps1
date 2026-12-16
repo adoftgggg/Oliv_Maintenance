@@ -660,13 +660,10 @@
           <Button x:Name="NavSvc" Style="{StaticResource TabBtn}">
             <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE912;" FontFamily="Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center" Margin="0,0,8,0"/><TextBlock TextWrapping="Wrap" Text="Services et tâches" VerticalAlignment="Center"/></StackPanel>
           </Button>
-          <Button x:Name="NavTools" Style="{StaticResource TabBtn}">
-            <StackPanel Orientation="Horizontal"><TextBlock Text="&#xEC7A;" FontFamily="Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center" Margin="0,0,8,0"/><TextBlock TextWrapping="Wrap" Text="Outils" VerticalAlignment="Center"/></StackPanel>
-          </Button>
           <Button x:Name="NavNet" Style="{StaticResource TabBtn}">
             <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE968;" FontFamily="Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center" Margin="0,0,8,0"/><TextBlock TextWrapping="Wrap" Text="Réseau" VerticalAlignment="Center"/></StackPanel>
           </Button>
-          <Button x:Name="NavLog" Style="{StaticResource TabBtn}">
+          <Button x:Name="NavLog" Style="{StaticResource TabBtn}" Visibility="Collapsed">
             <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE81C;" FontFamily="Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center" Margin="0,0,8,0"/><TextBlock TextWrapping="Wrap" Text="Journal" VerticalAlignment="Center"/></StackPanel>
           </Button>
         </StackPanel>
@@ -713,6 +710,7 @@
               </Border>
             </StackPanel>
           </Border>
+          <Button x:Name="LogIconBtn" Content="&#xE81C;" Style="{StaticResource IconBtn}" ToolTip="Journal : actions de la session et historique du poste"/>
           <Button x:Name="SearchIconBtn" Content="&#xE721;" Style="{StaticResource IconBtn}" ToolTip="Rechercher dans l&apos;application (Ctrl+F)" Visibility="Collapsed"/>
           <Button x:Name="ThemeBtn" Content="&#xE713;" Style="{StaticResource IconBtn}" ToolTip="Paramètres"/>
           <Button x:Name="MinBtn" Content="&#xE921;" Style="{StaticResource IconBtn}" ToolTip="Réduire"/>
@@ -869,12 +867,12 @@
                   <Grid Margin="8,4">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                     <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
-                      <TextBlock TextWrapping="Wrap" Text="Composants Windows Update" FontWeight="SemiBold"/>
+                      <TextBlock TextWrapping="Wrap" Text="Windows Update bloqué" FontWeight="SemiBold"/>
                       <TextBlock TextWrapping="Wrap" x:Name="WuResetStatus" Style="{StaticResource Muted}" Tag="Mises à jour bloquées ou en échec : services, files BITS, DataStore, Download et catroot2 réinitialisés" Text="Mises à jour bloquées ou en échec : services, files BITS, DataStore, Download et catroot2 réinitialisés"/>
                     </StackPanel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                       <TextBlock x:Name="WuResetLast" Style="{StaticResource Muted}" FontSize="11" TextAlignment="Left" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Width="150" VerticalAlignment="Center" Margin="0,0,12,0"/>
-                      <Button x:Name="WuResetBtn" Content="Réinitialiser" Style="{StaticResource WarnBtn}"/>
+                      <Button x:Name="WuResetBtn" Content="Réparer" Style="{StaticResource WarnBtn}"/>
                     </StackPanel>
                   </Grid>
                 </Border>
@@ -882,7 +880,7 @@
                   <Grid Margin="8,4">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                     <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
-                      <TextBlock TextWrapping="Wrap" Text="Diagnostic réseau" FontWeight="SemiBold"/>
+                      <TextBlock TextWrapping="Wrap" Text="Tester la connexion" FontWeight="SemiBold"/>
                       <TextBlock TextWrapping="Wrap" x:Name="NetCheckStatus" Style="{StaticResource Muted}" Tag="Pas d&apos;accès réseau ou Internet : carte, passerelle, DNS, domaine et Internet testés pas à pas" Text="Pas d&apos;accès réseau ou Internet : carte, passerelle, DNS, domaine et Internet testés pas à pas"/>
                     </StackPanel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
@@ -908,12 +906,12 @@
                   <Grid Margin="8,4">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                     <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
-                      <TextBlock TextWrapping="Wrap" Text="Pilote graphique" FontWeight="SemiBold"/>
+                      <TextBlock TextWrapping="Wrap" Text="Affichage figé (pilote graphique)" FontWeight="SemiBold"/>
                       <TextBlock TextWrapping="Wrap" x:Name="GpuResetStatus" Style="{StaticResource Muted}" Tag="Écran figé, artefacts ou scintillement : pilote de la carte graphique redémarré" Text="Écran figé, artefacts ou scintillement : pilote de la carte graphique redémarré"/>
                     </StackPanel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                       <TextBlock x:Name="GpuResetLast" Style="{StaticResource Muted}" FontSize="11" TextAlignment="Left" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Width="150" VerticalAlignment="Center" Margin="0,0,12,0"/>
-                      <Button x:Name="GpuResetBtn" Content="Redémarrer" Style="{StaticResource WarnBtn}"/>
+                      <Button x:Name="GpuResetBtn" Content="Relancer" Style="{StaticResource WarnBtn}"/>
                     </StackPanel>
                   </Grid>
                 </Border>
@@ -921,12 +919,12 @@
                   <Grid Margin="8,4">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                     <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
-                      <TextBlock TextWrapping="Wrap" Text="Réinitialisation réseau" FontWeight="SemiBold"/>
+                      <TextBlock TextWrapping="Wrap" Text="Connexion en échec (réinitialisation réseau)" FontWeight="SemiBold"/>
                       <TextBlock TextWrapping="Wrap" x:Name="NetResetStatus" Style="{StaticResource Muted}" Tag="Connexion ou résolution DNS en échec : cache DNS vidé et Winsock réinitialisé (redémarrage requis)" Text="Connexion ou résolution DNS en échec : cache DNS vidé et Winsock réinitialisé (redémarrage requis)"/>
                     </StackPanel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                       <TextBlock x:Name="NetResetLast" Style="{StaticResource Muted}" FontSize="11" TextAlignment="Left" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Width="150" VerticalAlignment="Center" Margin="0,0,12,0"/>
-                      <Button x:Name="NetResetBtn" Content="Réinitialiser" Style="{StaticResource WarnBtn}"/>
+                      <Button x:Name="NetResetBtn" Content="Réparer" Style="{StaticResource WarnBtn}"/>
                     </StackPanel>
                   </Grid>
                 </Border>
@@ -934,12 +932,12 @@
                   <Grid Margin="8,4">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                     <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
-                      <TextBlock TextWrapping="Wrap" Text="Spouleur d&apos;impression" FontWeight="SemiBold"/>
+                      <TextBlock TextWrapping="Wrap" Text="Impression bloquée" FontWeight="SemiBold"/>
                       <TextBlock TextWrapping="Wrap" x:Name="SpoolResetStatus" Style="{StaticResource Muted}" Tag="Impressions bloquées : file d&apos;attente vidée et service redémarré" Text="Impressions bloquées : file d&apos;attente vidée et service redémarré"/>
                     </StackPanel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                       <TextBlock x:Name="SpoolResetLast" Style="{StaticResource Muted}" FontSize="11" TextAlignment="Left" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Width="150" VerticalAlignment="Center" Margin="0,0,12,0"/>
-                      <Button x:Name="SpoolResetBtn" Content="Purger" Style="{StaticResource WarnBtn}"/>
+                      <Button x:Name="SpoolResetBtn" Content="Débloquer" Style="{StaticResource WarnBtn}"/>
                     </StackPanel>
                   </Grid>
                 </Border>
@@ -965,7 +963,7 @@
                     </StackPanel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                       <TextBlock x:Name="GpForceLast" Style="{StaticResource Muted}" FontSize="11" TextAlignment="Left" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Width="150" VerticalAlignment="Center" Margin="0,0,12,0"/>
-                      <Button x:Name="GpForceBtn" Content="Appliquer" Style="{StaticResource WarnBtn}"/>
+                      <Button x:Name="GpForceBtn" Content="Appliquer maintenant" Style="{StaticResource WarnBtn}"/>
                     </StackPanel>
                   </Grid>
                 </Border>
@@ -978,7 +976,7 @@
                     </StackPanel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                       <TextBlock x:Name="AadResetLast" Style="{StaticResource Muted}" FontSize="11" TextAlignment="Left" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Width="150" VerticalAlignment="Center" Margin="0,0,12,0"/>
-                      <Button x:Name="AadResetBtn" Content="Réinitialiser" Style="{StaticResource WarnBtn}"/>
+                      <Button x:Name="AadResetBtn" Content="Réparer" Style="{StaticResource WarnBtn}"/>
                     </StackPanel>
                   </Grid>
                 </Border>
@@ -1102,7 +1100,7 @@
               <StackPanel>
                 <DockPanel LastChildFill="True">
                   <Button x:Name="AppsInstall" DockPanel.Dock="Right" Style="{StaticResource PrimaryBtn}" Height="36" MinWidth="200" Padding="16,0" FontSize="14" Content="Installer la sélection" IsEnabled="False"/>
-                  <Button x:Name="AppsPortable" DockPanel.Dock="Right" Style="{StaticResource ActionBtn}" Height="36" Padding="14,0" Margin="0,0,8,0" FontSize="14" Content="Ouvrir en portable" Visibility="Collapsed"/>
+                  <Button x:Name="AppsPortable" DockPanel.Dock="Right" Style="{StaticResource ActionBtn}" Height="36" Padding="14,0" Margin="0,0,8,0" FontSize="14" Content="Lancer sans installer" Visibility="Collapsed"/>
                   <Button x:Name="AppsClear" DockPanel.Dock="Right" Style="{StaticResource ActionBtn}" Height="36" Padding="14,0" Margin="0,0,8,0" Content="Tout désélectionner" Visibility="Collapsed"/>
                   <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                     <TextBlock Text="&#xE71D;" FontFamily="Segoe MDL2 Assets" FontSize="22" VerticalAlignment="Center" Foreground="{DynamicResource AccentBrush}" Margin="0,0,12,0"/>
@@ -1163,11 +1161,11 @@
                     <TextBox x:Name="SvcFind" Grid.Column="1" BorderThickness="0" Background="Transparent" Foreground="{DynamicResource FgBrush}" CaretBrush="{DynamicResource FgBrush}" VerticalAlignment="Center" Margin="0,0,12,0" FontSize="13">
                       <TextBox.Template><ControlTemplate TargetType="TextBox"><ScrollViewer x:Name="PART_ContentHost" Focusable="False" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden" Background="Transparent"/></ControlTemplate></TextBox.Template>
                     </TextBox>
-                    <TextBlock x:Name="SvcFindHint" Grid.Column="1" Text="Filtrer les services" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" IsHitTestVisible="False"/>
+                    <TextBlock x:Name="SvcFindHint" Grid.Column="1" Text="Rechercher un service" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" IsHitTestVisible="False"/>
                   </Grid>
                 </Border>
-                <Button x:Name="SvcRefresh" Style="{StaticResource ActionBtn}" Height="34" Padding="14,0" Margin="8,0,0,0" ToolTip="Relire l'état des services (F5)">
-                  <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE72C;" FontFamily="Segoe MDL2 Assets" FontSize="13" VerticalAlignment="Center" Margin="0,0,8,0"/><TextBlock Text="Actualiser" VerticalAlignment="Center"/></StackPanel>
+                <Button x:Name="SvcRefresh" Style="{StaticResource ActionBtn}" Height="34" Width="34" Padding="0" Margin="8,0,0,0" ToolTip="Relire l'état des services (F5)">
+                  <TextBlock Text="&#xE72C;" FontFamily="Segoe MDL2 Assets" FontSize="13" VerticalAlignment="Center"/>
                 </Button>
               </StackPanel>
               <WrapPanel VerticalAlignment="Center">
@@ -1215,11 +1213,11 @@
                     <TextBox x:Name="TskFind" Grid.Column="1" BorderThickness="0" Background="Transparent" Foreground="{DynamicResource FgBrush}" CaretBrush="{DynamicResource FgBrush}" VerticalAlignment="Center" Margin="0,0,12,0" FontSize="13">
                       <TextBox.Template><ControlTemplate TargetType="TextBox"><ScrollViewer x:Name="PART_ContentHost" Focusable="False" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden" Background="Transparent"/></ControlTemplate></TextBox.Template>
                     </TextBox>
-                    <TextBlock x:Name="TskFindHint" Grid.Column="1" Text="Filtrer les tâches" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" IsHitTestVisible="False"/>
+                    <TextBlock x:Name="TskFindHint" Grid.Column="1" Text="Rechercher une tâche" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" IsHitTestVisible="False"/>
                   </Grid>
                 </Border>
-                <Button x:Name="TskRefresh" Style="{StaticResource ActionBtn}" Height="34" Padding="14,0" Margin="8,0,0,0" ToolTip="Relire les tâches planifiées (F5)">
-                  <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE72C;" FontFamily="Segoe MDL2 Assets" FontSize="13" VerticalAlignment="Center" Margin="0,0,8,0"/><TextBlock Text="Actualiser" VerticalAlignment="Center"/></StackPanel>
+                <Button x:Name="TskRefresh" Style="{StaticResource ActionBtn}" Height="34" Width="34" Padding="0" Margin="8,0,0,0" ToolTip="Relire les tâches planifiées (F5)">
+                  <TextBlock Text="&#xE72C;" FontFamily="Segoe MDL2 Assets" FontSize="13" VerticalAlignment="Center"/>
                 </Button>
               </StackPanel>
               <WrapPanel VerticalAlignment="Center">
@@ -1254,14 +1252,6 @@
           </Grid>
         </Grid>
 
-        <!-- Outils : licence, Wi-Fi, hosts, menu clic droit, variables d'environnement (cartes construites à la 1re ouverture) -->
-        <ScrollViewer x:Name="PageTools" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
-          <Grid Margin="0,0,6,0">
-            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="12"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-            <StackPanel x:Name="ToolsLeft"/>
-            <StackPanel x:Name="ToolsRight" Grid.Column="2"/>
-          </Grid>
-        </ScrollViewer>
 
         <Grid x:Name="PageNet" Visibility="Collapsed">
           <Grid.ColumnDefinitions><ColumnDefinition Width="400"/><ColumnDefinition Width="12"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
@@ -1315,7 +1305,7 @@
                              Foreground="{DynamicResource AccentBrush}" Background="{DynamicResource BgBrush}" BorderThickness="0"/>
                 <TextBlock TextWrapping="Wrap" x:Name="RunInfo" Style="{StaticResource Muted}" FontSize="13"/>
               </StackPanel>
-              <Button x:Name="AbortBtn" Grid.Column="1" Content="Interrompre" Style="{StaticResource ActionBtn}" Margin="16,0,0,0" VerticalAlignment="Center"/>
+              <Button x:Name="AbortBtn" Grid.Column="1" Visibility="Collapsed" Content="Interrompre" Style="{StaticResource ActionBtn}" Margin="16,0,0,0" VerticalAlignment="Center"/>
             </Grid>
           </Border>
           <Border Grid.Row="1" Style="{StaticResource Panel}" Padding="16,12" Margin="0,0,0,10">
@@ -1324,8 +1314,9 @@
                 <Button x:Name="HistoryBtn" Content="Historique du poste" Style="{StaticResource PrimaryBtn}" Margin="0,0,8,0" ToolTip="Toutes les actions faites par l'application sur ce poste, jour par jour"/>
                 <Button x:Name="OpenLogDir" Content="Dossier des journaux" Style="{StaticResource ActionBtn}" Margin="0,0,8,0"/>
                 <Border Width="1" Height="22" Margin="4,0,12,0" Background="{DynamicResource LineBrush}" VerticalAlignment="Center"/>
-                <Button x:Name="LogPurgeOld" Content="Supprimer les journaux de plus de 30 jours" Style="{StaticResource ActionBtn}" Margin="0,0,8,0"/>
-                <Button x:Name="LogPurgeAll" Content="Tout supprimer" Style="{StaticResource WarnBtn}"/>
+                <Button x:Name="LogPurgeOld" Content="Supprimer les journaux de plus de 30 jours" Style="{StaticResource ActionBtn}" Visibility="Collapsed"/>
+                <Button x:Name="LogPurgeAll" Content="Supprimer tous les journaux" Style="{StaticResource WarnBtn}" Visibility="Collapsed"/>
+                <Button x:Name="LogPurgeMenu" Content="Supprimer des journaux..." Style="{StaticResource ActionBtn}" ToolTip="Anciens journaux ou tous les journaux et rapports"/>
               </StackPanel>
               <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
                 <DockPanel><TextBlock Text="&#xE81C;" Style="{StaticResource CardIcon}" DockPanel.Dock="Left"/><TextBlock Text="Journal de la session" Style="{StaticResource Section}"/></DockPanel>

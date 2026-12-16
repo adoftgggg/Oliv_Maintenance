@@ -145,5 +145,133 @@ public static class CpuTemp {
         finally { PciLeave(mx, got); }
         }
     }
+    // ---------- Intel : capteurs numériques par cœur (MSR IA32_THERM_STATUS 0x19C), boîtier (IA32_PACKAGE_THERM_STATUS
+    // 0x1B1), Tjmax (MSR_TEMPERATURE_TARGET 0x1A2), module IntelMSR.bin (fonction ioctl_read_msr, lue sur le cœur où
+    // tourne le fil : fil épinglé cœur par cœur), comme LibreHardwareMonitor. Température = Tjmax - écart lu (bits 22:16),
+    // valide si bit 31. Résultat : [0] = boîtier, [1..n] = cœurs dans l'ordre de CpuCores ; NaN si non lu ; null si échec
+    static SafeFileHandle M;
+    public static string IntelDiag = "";
+    static long ReadMsr(uint msr) {
+        long[] o = Exec(M, "ioctl_read_msr", new long[] { msr }, 1);
+        return o.Length > 0 ? o[0] : -1;
+    }
+    public static double[] ReadIntel(byte[] module) {
+        lock (L) {
+        try {
+            if (M == null || M.IsInvalid || M.IsClosed) {
+                SafeFileHandle h = Open();
+                if (h.IsInvalid) { IntelDiag = "pilote PawnIO non ouvrable (erreur " + Marshal.GetLastWin32Error() + ")"; return null; }
+                uint r0;
+                if (!DeviceIoControl(h, LOAD, module, (uint)module.Length, null, 0, out r0, IntPtr.Zero)) { IntelDiag = "module MSR refusé (erreur " + Marshal.GetLastWin32Error() + ")"; h.Dispose(); return null; }
+                M = h;
+            }
+            int n = CpuCores.Count;
+            double[] o = new double[n + 1];
+            for (int i = 0; i <= n; i++) o[i] = double.NaN;
+            double tj = 100;
+            System.Threading.Thread.BeginThreadAffinity();
+            try {
+                for (int c = 0; c < Math.Max(1, n); c++) {
+                    if (n > 0 && !CpuCores.Pin(c)) continue;
+                    if (c == 0) {
+                        long t = ReadMsr(0x1A2); if (t >= 0) { int v = (int)((t >> 16) & 0xFF); if (v >= 60 && v <= 125) tj = v; }
+                        long p = ReadMsr(0x1B1); if (p >= 0 && (p & 0x80000000L) != 0) o[0] = tj - ((p >> 16) & 0x7F);
+                    }
+                    if (n == 0) break;
+                    long s = ReadMsr(0x19C); if (s >= 0 && (s & 0x80000000L) != 0) o[c + 1] = tj - ((s >> 16) & 0x7F);
+                }
+            } finally { CpuCores.Unpin(); System.Threading.Thread.EndThreadAffinity(); }
+            // pas de capteur de boîtier (anciens modèles) : cœur le plus chaud
+            if (double.IsNaN(o[0])) { for (int i = 1; i <= n; i++) if (!double.IsNaN(o[i]) && (double.IsNaN(o[0]) || o[i] > o[0])) o[0] = o[i]; }
+            for (int i = 0; i <= n; i++) if (o[i] < 1 || o[i] > 125) o[i] = double.NaN;
+            IntelDiag = "PawnIO, Tjmax " + tj + " °C";
+            return o;
+        } catch (Exception e) { IntelDiag = e.Message; if (M != null) { M.Dispose(); M = null; } return null; }
+        }
+    }
+}
+// ---------- cœurs physiques du processeur (groupe 0 : 64 processeurs logiques au plus) : processeurs logiques de chaque
+// cœur, type (P / E sur les processeurs hybrides, classe d'efficacité), charge par cœur (temps d'activité des processeurs
+// logiques entre deux appels, NtQuerySystemInformation classe 8, comme le Gestionnaire des tâches)
+public static class CpuCores {
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetLogicalProcessorInformationEx(int rel, IntPtr buf, ref int len);
+    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentThread();
+    [StructLayout(LayoutKind.Sequential)] struct GroupAff { public UIntPtr Mask; public ushort Group, R1, R2, R3; }
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetThreadGroupAffinity(IntPtr th, ref GroupAff ga, out GroupAff prev);
+    [DllImport("ntdll.dll")] static extern int NtQuerySystemInformation(int cls, byte[] buf, int len, out int ret);
+    static ulong[] Masks; static byte[] Eff; static bool Hybrid;
+    static readonly object K = new object();
+    [ThreadStatic] static GroupAff Prev; [ThreadStatic] static bool Pinned;
+    static void Topo() {
+        if (Masks != null) return;
+        System.Collections.Generic.List<ulong> m = new System.Collections.Generic.List<ulong>(); System.Collections.Generic.List<byte> e = new System.Collections.Generic.List<byte>();
+        int len = 0; GetLogicalProcessorInformationEx(0, IntPtr.Zero, ref len);
+        if (len > 0) {
+            IntPtr buf = Marshal.AllocHGlobal(len);
+            try {
+                if (GetLogicalProcessorInformationEx(0, buf, ref len)) {
+                    int off = 0;
+                    while (off < len) {
+                        IntPtr p = new IntPtr(buf.ToInt64() + off);
+                        int size = Marshal.ReadInt32(p, 4); if (size <= 0) break;
+                        // PROCESSOR_RELATIONSHIP : Flags (8), EfficiencyClass (9), GroupCount (30), GroupMask (32 : Mask, Group)
+                        ushort grp = (ushort)Marshal.ReadInt16(p, 40);
+                        if (grp == 0) { m.Add((ulong)Marshal.ReadInt64(p, 32)); e.Add(Marshal.ReadByte(p, 9)); }
+                        off += size;
+                    }
+                }
+            } finally { Marshal.FreeHGlobal(buf); }
+        }
+        byte mx = 0; foreach (byte b in e) if (b > mx) mx = b;
+        Eff = e.ToArray(); Hybrid = mx > 0; Masks = m.ToArray();
+    }
+    public static int Count { get { lock (K) { Topo(); return Masks.Length; } } }
+    // nom de chaque cœur : « Cœur 1 »..., ou « Cœur P1 » / « Cœur E1 » sur un processeur hybride
+    public static string[] Names() {
+        lock (K) {
+            Topo(); string[] o = new string[Masks.Length]; int p = 0, ef = 0; byte mx = 0; foreach (byte b in Eff) if (b > mx) mx = b;
+            for (int i = 0; i < o.Length; i++) o[i] = !Hybrid ? "Cœur " + (i + 1) : (Eff[i] == mx ? "Cœur P" + (++p) : "Cœur E" + (++ef));
+            return o;
+        }
+    }
+    // fil courant épinglé sur le 1er processeur logique du cœur (lecture des MSR de ce cœur)
+    public static bool Pin(int core) {
+        Topo(); if (core < 0 || core >= Masks.Length || Masks[core] == 0) return false;
+        ulong bit = Masks[core] & (~Masks[core] + 1);
+        GroupAff ga = new GroupAff(); ga.Mask = new UIntPtr(bit); ga.Group = 0; GroupAff prev;
+        if (!SetThreadGroupAffinity(GetCurrentThread(), ref ga, out prev)) return false;
+        if (!Pinned) { Prev = prev; Pinned = true; }
+        System.Threading.Thread.Sleep(0);
+        return true;
+    }
+    public static void Unpin() { if (!Pinned) return; GroupAff ga = Prev, o; SetThreadGroupAffinity(GetCurrentThread(), ref ga, out o); Pinned = false; }
+    static long[] PBusy, PTotal;
+    // charge par cœur en % depuis l'appel précédent (1er appel : mesure sur 200 ms)
+    public static double[] Loads() {
+        lock (K) {
+            Topo();
+            long[] busy, total; if (!Sample(out busy, out total)) return new double[0];
+            if (PBusy == null) { System.Threading.Thread.Sleep(200); PBusy = busy; PTotal = total; if (!Sample(out busy, out total)) return new double[0]; }
+            double[] o = new double[Masks.Length];
+            for (int c = 0; c < Masks.Length; c++) {
+                double b = 0, t = 0;
+                for (int l = 0; l < 64 && l < busy.Length; l++) if ((Masks[c] & (1UL << l)) != 0 && l < PBusy.Length) { b += busy[l] - PBusy[l]; t += total[l] - PTotal[l]; }
+                o[c] = t > 0 ? Math.Max(0, Math.Min(100, 100 * b / t)) : 0;
+            }
+            PBusy = busy; PTotal = total;
+            return o;
+        }
+    }
+    static bool Sample(out long[] busy, out long[] total) {
+        int n = Environment.ProcessorCount; byte[] buf = new byte[48 * Math.Max(64, n)]; int ret;
+        busy = null; total = null;
+        if (NtQuerySystemInformation(8, buf, buf.Length, out ret) != 0) return false;
+        int k = ret / 48; busy = new long[k]; total = new long[k];
+        for (int i = 0; i < k; i++) {
+            long idle = BitConverter.ToInt64(buf, i * 48), kern = BitConverter.ToInt64(buf, i * 48 + 8), user = BitConverter.ToInt64(buf, i * 48 + 16);
+            total[i] = kern + user; busy[i] = kern + user - idle;
+        }
+        return true;
+    }
 }
 }

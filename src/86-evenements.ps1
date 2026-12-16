@@ -201,7 +201,6 @@ function Invoke-PageRefresh {
         # de visible ne changeait, et « Rien à actualiser » dans Applications)
         'Apps'  { if ($AppsUI.Mode -eq 'Pre' -and $AppxList) { Update-AppxList; Write-FileLog 'Applications préinstallées relues (F5).' 'APP' } else { $done = $false } }
         'Svc'   { if ($SvcUI.Mode -eq 'Tsk') { Start-TskRead } else { Start-SvcRead } }
-        'Tools' { Update-ToolsPage }
         'Log'   { [void](Update-LogStatistic) }
         default { $done = $false }
     }

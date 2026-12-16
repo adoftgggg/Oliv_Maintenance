@@ -228,7 +228,7 @@ function Initialize-InfoPage {
     # Système : Windows, démarrage et session regroupés (une seule carte au lieu de Système + Session). Champs de données
     # masqués (Édition, Version, Dernier démarrage, Allumé depuis, Domaine) gardés pour le rapport d'intervention et
     # recomposés en lignes lisibles par Update-InfoMerged.
-    $c = New-Card 'Système' '' ([string][char]0xE770)
+    $c = New-Card 'Ce PC' '' ([string][char]0xE770)
     foreach ($k in 'Poste', 'Windows', 'Installé le', 'Démarré le', 'Redémarrage en attente', 'Compte') { $f[$k] = Add-KV $c.Body $k '' }
     foreach ($k in 'Édition', 'Version', 'Dernier démarrage', 'Allumé depuis', 'Domaine') { $f[$k] = Add-KV $c.Body $k ''; $f[$k].Parent.Parent.Visibility = 'Collapsed'; $f[$k].Tag = 'data' }
     $f['Poste'].Text = $env:COMPUTERNAME
@@ -304,7 +304,7 @@ function Initialize-InfoPage {
     [void](Add-CardIcon $c 0xE72C 'Actualiser' { Start-DiagCollector; Write-FileLog 'Diagnostic rapide relancé.' 'APP' })
     Add-InfoCard $c $Ui.InfoMid
 
-    $c = New-Card 'Réseau' '' ([string][char]0xE968)
+    $c = New-Card 'Connexion' '' ([string][char]0xE968)
     $InfoUI.NetPanel = [Windows.Controls.StackPanel]::new(); [void]$c.Body.Children.Add($InfoUI.NetPanel)
     # ports ouverts sur le réseau (75-installation-reseau.ps1), lus une fois l'interface affichée
     New-NetPortSection $c.Body

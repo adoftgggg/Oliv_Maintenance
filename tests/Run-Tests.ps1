@@ -2079,6 +2079,31 @@ Import-SrcFunction Test-AppModeChosen
 Test-Eq 'Mode : question au 1er démarrage'               ((Test-AppModeChosen ''), (Test-AppModeChosen 'Simple'), (Test-AppModeChosen 'Expert'), (Test-AppModeChosen 'autre') -join ',') 'False,True,True,False'
 Test-Eq 'Mode : question avec la façon d''en changer'     ($code -match '(?s)function Request-AppModeChoice.*?Pour changer plus tard : sélecteur « Simple \| Expert ».*?if \("\$r" -in ''Simple'', ''Expert''\) \{ Set-AppMode "\$r" \}') $true
 Test-Eq 'Mode : question posée fenêtre affichée'          ($code -match '(?s)if \(\$OvUI\.AskMode\) \{ Invoke-TickStep ''mode d''''affichage \(question\)'' \{ Watch-AppModeChoice \} \}') $true
+Test-Eq 'Mode Expert : Accueil sans vue d''ensemble'      ($code -match '\$OvUI\.Root\.Visibility = \$\(if \(\$simple\) \{ ''Visible'' \} else \{ ''Collapsed'' \}\)') $true
+Test-Eq 'Vue d''ensemble : rafraîchie en mode Simple seul' ($code -match 'if \(-not \$OvUI\.Root -or \$OvUI\.Mode -ne ''Simple''\) \{ return \}') $true
+# Températures : plus de zone thermique ACPI ; Intel par PawnIO (module IntelMSR, empreinte), charge par cœur
+$mon = Get-Content -Raw -Encoding UTF8 (Join-Path $root 'src\79-moniteur.ps1')
+Test-Eq 'Températures : plus de zone thermique ACPI'      ($mon -match 'ThermalZoneInformation|MSAcpi_ThermalZone|Zone thermique ACPI \(carte') $false
+Test-Eq 'Températures : Intel par PawnIO (IntelMSR)'      ($mon -match "Get-PawnModule 'IntelMSR\.bin' '30A5A302283DE1E080DFEE99E686ECA91D7E53E911095CB91A320FB961F1CE12'") $true
+Test-Eq 'Températures : charge par cœur affichée'          ($mon -match '(?s)foreach \(\$hh in ''Actuel'', ''Min'', ''Max'', ''Charge''\).*?Load = \$v\[3\]') $true
+$cpuCs = Get-Content -Raw -Encoding UTF8 (Join-Path $root 'native\CpuTemp.cs')
+Test-Eq 'Températures : MSR Intel lus cœur par cœur'       ($cpuCs -match '(?s)CpuCores\.Pin\(c\).*?ReadMsr\(0x19C\)') $true
+# 1.21.50 : rapport d'erreur anonymisé, envoyé par l'utilisateur (ticket GitHub prérempli) ; onglets simplifiés
+Import-SrcFunction 'Protect-ReportText'
+$rp = Protect-ReportText 'C:\Users\jdupont\AppData\x.log ; poste PC-COMPTA ; jdupont@exemple.fr ; jdupont2' @('jdupont', 'PC-COMPTA') @('C:\Users\jdupont')
+Test-Eq 'Rapport : profil, utilisateur, poste et e-mail masqués' $rp '%USERPROFILE%\AppData\x.log ; poste <masqué> ; <adresse e-mail> ; jdupont2'
+Test-Eq 'Rapport : ticket GitHub prérempli, adresse bornée'      ($code -match '(?s)issues/new\?title=\{1\}&body=\{2\}.*?\$url\.Length -le 7500') $true
+Test-Eq 'Rapport : bouton Signaler sur le bandeau d''erreur'     ($code -match "(?s)New-Button 'Signaler'.{0,300}?Show-ErrorReport") $true
+Test-Eq 'Rapport : aucun jeton GitHub dans l''application'       ($code -match 'Authorization.{0,20}(token|Bearer)') $false
+Test-Eq 'Onglets : Outils réparti, Journal en icône'             ($code -match "\`$PageNames = 'Info', 'Maint', 'Perf', 'Secu', 'Perso', 'Hw', 'Apps', 'Svc', 'Net', 'Log'" -and $code -match 'x:Name="LogIconBtn"' -and $code -notmatch 'x:Name="NavTools"') $true
+Import-SrcFunction 'Test-PageAllowed'; Import-SrcFunction 'Test-NavShown'
+$OvSimplePages = @('Info', 'Log', 'Settings'); $NoTabPages = @('Log'); $HiddenTabs = [Collections.Generic.HashSet[string]]::new(); [void]$HiddenTabs.Add('Apps')
+Test-Eq 'Onglets : mode, onglets masqués et Journal respectés'   ('{0}|{1}|{2}|{3}|{4}' -f (Test-NavShown 'Perf' 'Expert'), (Test-NavShown 'Apps' 'Expert'), (Test-NavShown 'Log' 'Expert'), (Test-NavShown 'Perf' 'Simple'), (Test-NavShown 'Info' 'Simple')) 'True|False|False|False|True'
+Test-Eq 'Onglets : choix enregistrés des cartes déplacées repris' ($code -match "@\{ Old = 'Tools\|Comptes locaux'; New = 'Secu\|Comptes locaux' \}") $true
+if (Test-Prereq ([bool]('_OlivM.CpuCores' -as [type])) 'Charge par cœur : code natif non compilé') {
+    $cn = @([_OlivM.CpuCores]::Names()); $ld = @([_OlivM.CpuCores]::Loads())
+    Test-Eq 'Cœurs : un nom et une charge par cœur'        ('{0}|{1}|{2}' -f ($cn.Count -ge 1), ($cn.Count -eq $ld.Count), (@($ld | Where-Object { $_ -lt 0 -or $_ -gt 100 }).Count)) 'True|True|0'
+}
 # worker exécuté sur des éléments factices : états, octets libérés, pourcentage final et poids selon la taille
 $wkClean = Get-WorkerFunctionText 'Invoke-Task_Clean'
 Test-Eq 'Nettoyage : fonction du worker trouvée'          ($wkClean.Length -gt 500) $true

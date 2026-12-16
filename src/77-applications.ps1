@@ -493,7 +493,7 @@ function Update-AppsSelection {
     # version portable : bouton affiché si la sélection contient au moins une application qui en a une
     $np = @($AppsUI.Sel | Where-Object { $AppPortable.Contains("$_") }).Count
     $Ui.AppsPortable.Visibility = $(if ($np) { 'Visible' } else { 'Collapsed' })
-    $Ui.AppsPortable.Content = $(if ($np -eq $n) { 'Ouvrir en portable ({0})' -f $np } else { 'Ouvrir en portable ({0} sur {1})' -f $np, $n })
+    $Ui.AppsPortable.Content = $(if ($np -eq $n) { 'Lancer sans installer ({0})' -f $np } else { 'Lancer sans installer ({0} sur {1})' -f $np, $n })
     $Ui.AppsPortable.IsEnabled = -not $Sync.PortRunning
     $Ui.AppsPortable.ToolTip = 'Sans installation : téléchargée par winget dans ' + $PortableRoot + ', puis lancée' + $(if ($np -lt $n) { "`nSans version portable : " + (@($AppsUI.Sel | Where-Object { -not $AppPortable.Contains("$_") } | ForEach-Object { $AppsUI.Tiles["$_"].A[0] }) -join ', ') } else { '' })
     if ($busy) { return }

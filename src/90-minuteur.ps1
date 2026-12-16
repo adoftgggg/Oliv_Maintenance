@@ -70,6 +70,8 @@ function Receive-LogQueue {
     $sb = [System.Text.StringBuilder]::new(); $line = $null
     while ($Sync.Queue.TryDequeue([ref]$line)) {
         [void]$sb.AppendLine($line)
+        # dernières lignes gardées pour le rapport d'erreur (95b-rapport-erreur)
+        if ($ReportRing) { $ReportRing.Enqueue($line); if ($ReportRing.Count -gt $ReportMax) { [void]$ReportRing.Dequeue() } }
         # toute erreur (interface, tâches, recherches) rendue visible : bandeau rouge avec accès au journal
         if ($line -match '^\S+ \[ERROR\] (.+)$') { try { Show-ErrorBanner $Matches[1] } catch { $null = $_ } }
     }

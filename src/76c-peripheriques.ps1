@@ -22,6 +22,8 @@ function New-HwPage {
         $b = [Windows.Controls.StackPanel]::new(); if ($k[2] -ne 'Bt') { $b.Margin = New-Thickness 30 0 10 8 }; [void]$c.Body.Children.Add($b); $PeriUI[$k[2]] = $b
         if ($k[2] -eq 'Bt') { [void](Add-CardIcon $c 0xE72C 'Actualiser' { Start-BtRead }) }
         [void]$Ui.HwRight.Children.Add($c.Card)
+        # langues et dispositions de clavier sous la carte Clavier (avant : onglet Personnalisation)
+        if ($k[2] -eq 'Keys') { try { New-LangCard } catch { Write-Ignored 'Langues' $_ } }
     }
     try { New-SoundCard } catch { Write-Ignored 'Son' $_ }
     try { New-TestCard } catch { Write-Ignored 'Tests' $_ }

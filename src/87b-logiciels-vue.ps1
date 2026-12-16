@@ -855,7 +855,7 @@ function Update-SoftView {
     # Mes applications : bascule « Bloatwares » (applications préinstallées par Windows seulement)
     $nBl = @($apps | Where-Object { Get-SoftAppx $_ }).Count
     $SoftUI.FBloat.Visibility = $(if ($SoftUI.Filter -eq 'All' -and $nBl) { 'Visible' } else { 'Collapsed' })
-    $SoftUI.FBloat.Content = 'Bloatwares ({0})' -f $nBl; $SoftUI.FBloat.Tag = $(if ($SoftUI.BloatOnly) { 'on' } else { '' })
+    $SoftUI.FBloat.Content = 'Préinstallées ({0})' -f $nBl; $SoftUI.FBloat.Tag = $(if ($SoftUI.BloatOnly) { 'on' } else { '' })
     if ($SoftUI.Filter -eq 'All' -and $SoftUI.BloatOnly) { $show = @($show | Where-Object { Get-SoftAppx $_ }) }
     # Mes applications : tri et affichage choisis (liste détaillée, vignettes, tableau), détails lus en arrière-plan si absents
     Update-SoftViewBar
