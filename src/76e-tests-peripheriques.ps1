@@ -18,6 +18,8 @@ function New-TestCard {
     # colonne de gauche, sous la carte Écrans
     $c.Card.Margin = New-Thickness 0 14 0 0; [void]$Ui.HwLeft.Children.Add($c.Card)
 }
+# périphérique absent : même message pour tous les tests (manette, micro, webcam), fenêtre de test non ouverte
+function Show-NoDevice([string]$Text) { Write-UiLog ($Text -replace '\.$', '') 'INFO'; Show-Info $Text 'Info' }
 # fenêtre de test : titre, corps, fermeture qui arrête le minuteur et appelle OnClose
 function New-TestWindow([string]$Title, [int]$Width, [scriptblock]$OnClose) {
     $w = [Windows.Window]::new(); $w.Title = "Oliv_Maintenance - $Title"; $w.Width = $Width; $w.SizeToContent = 'Height'; $w.ResizeMode = 'NoResize'
@@ -40,6 +42,8 @@ function New-TestBar([double]$W, [double]$H) {
 $PadXNames = @(@(0x1000, 'A'), @(0x2000, 'B'), @(0x4000, 'X'), @(0x8000, 'Y'), @(0x0100, 'LB'), @(0x0200, 'RB'), @(0x0020, 'View'), @(0x0010, 'Menu'), @(0x0040, 'Stick G'), @(0x0080, 'Stick D'), @(0x0001, 'Haut'), @(0x0002, 'Bas'), @(0x0004, 'Gauche'), @(0x0008, 'Droite'))
 function Show-PadTest {
     if ($TestUI.Pad -and $TestUI.Pad.W.IsVisible) { $TestUI.Pad.W.Activate(); return }
+    $n = 0; try { $n = @([_OlivM.Pads]::Read()).Count } catch { $n = 0 }
+    if (-not $n) { Show-NoDevice 'Aucune manette branchée sur ce poste.'; return }
     $t = New-TestWindow 'Test des manettes' 620 $null; $TestUI.Pad = $t; $TestUI.PadSig = $null
     $t.Timer.Interval = [TimeSpan]::FromMilliseconds(40)
     $t.Timer.Add_Tick({ Update-PadTest })
@@ -51,7 +55,7 @@ function Update-PadTest {
     $sig = (@($pads | ForEach-Object { "$($_.Src)$($_.I)" }) -join ',')
     if ($sig -ne $TestUI.PadSig) {
         $TestUI.PadSig = $sig; $b.Children.Clear(); $TestUI.PadW = @{}
-        if (-not $pads.Count) { $x = New-TT 'Aucune manette détectée : brancher la manette (ou l''allumer en Bluetooth), elle apparaît ici automatiquement.' 'Muted'; $x.TextWrapping = 'Wrap'; [void]$b.Children.Add($x); return }
+        if (-not $pads.Count) { $x = New-TT 'Manette débranchée : la rebrancher (ou la rallumer en Bluetooth), elle réapparaît ici automatiquement.' 'Muted'; $x.TextWrapping = 'Wrap'; [void]$b.Children.Add($x); return }
         foreach ($p in $pads) {
             $h = New-TT $p.N; $h.FontWeight = [Windows.FontWeights]::SemiBold; $h.Margin = New-Thickness 0 6 0 6; [void]$b.Children.Add($h)
             $wp = [Windows.Controls.WrapPanel]::new(); [void]$b.Children.Add($wp); $bl = @()
@@ -89,7 +93,7 @@ function Update-PadTest {
 function Show-MicTest {
     if ($TestUI.Mic -and $TestUI.Mic.W.IsVisible) { $TestUI.Mic.W.Activate(); return }
     $mics = @(); try { $mics = @([_OlivM.Son]::List() | ForEach-Object { $p = $_ -split '\|'; if ($p[0] -eq '1') { @{ L = $p[2] + $(if ($p[3] -eq '1') { '  (par défaut)' } else { '' }); V = $p[1]; Def = $p[3] -eq '1' } } }) } catch { $mics = @() }
-    if (-not $mics.Count) { Show-Info 'Aucun micro actif détecté.' 'Warn'; return }
+    if (-not $mics.Count) { Show-NoDevice 'Aucun micro branché sur ce poste.'; return }
     $t = New-TestWindow 'Test du micro' 560 { [_OlivM.Son]::MicStop() }; $TestUI.Mic = $t
     $cur = @($mics | Where-Object { $_.Def })[0]; if (-not $cur) { $cur = $mics[0] }
     $pick = New-PickBox $mics $cur.V { param($V) Start-MicMeter $V } $null 420; [void]$t.Body.Children.Add($pick)
@@ -134,8 +138,7 @@ function Show-CamTest {
     $cams = @(); try { $cams = @(Get-CamDevice) } catch { $cams = @() }
     # aucune caméra (ni source vidéo, ni caméra désactivée ou en erreur) : rien à tester, fenêtre non ouverte
     if (-not $names.Count -and -not $cams.Count) {
-        Write-UiLog 'Webcam : aucune caméra branchée sur ce poste.' 'INFO'
-        Show-Info 'Aucune webcam branchée sur ce poste.' 'Info'; return
+        Show-NoDevice 'Aucune webcam branchée sur ce poste.'; return
     }
     $t = New-TestWindow 'Test de la webcam' 680 { [_OlivM.CamProxy]::Stop(0) }; $TestUI.Cam = $t; $b = $t.Body
     if ($names.Count) {
@@ -190,9 +193,37 @@ $KeyNav = @(
 $KeyPad = @(
     @(@('Verr num', 0x90, 1), @('/', 0x6F, 1), @('*', 0x6A, 1), @('-', 0x6D, 1)), @(@('7', 0x67, 1), @('8', 0x68, 1), @('9', 0x69, 1), @('+', 0x6B, 1)),
     @(@('4', 0x64, 1), @('5', 0x65, 1), @('6', 0x66, 1)), @(@('1', 0x61, 1), @('2', 0x62, 1), @('3', 0x63, 1)), @(@('0', 0x60, 2), @('.', 0x6E, 1)))
+# touches absentes de beaucoup de claviers (portables, compacts) : pavé numérique, Inser, Menu ; comptées seulement une fois
+# appuyées. Windows ne dit pas quelles touches existent sur le clavier (un pilote annonce toujours un clavier standard) :
+# clic droit sur une touche absente, retirée du compte (avant : 100 touches attendues, test jamais terminé sans pavé
+# numérique ni touche Menu)
+$KeyOptional = @(0x2D, 0x5D) + @($KeyPad | ForEach-Object { $_ } | ForEach-Object { [int]$_[1] } | Where-Object { $_ })
+# touches du schéma à tester : facultatives seulement si appuyées, absentes (clic droit) jamais
+function Get-KeyTestCount($Keys, $Seen, $Absent, $Optional) {
+    $tot = 0; $ok = 0
+    foreach ($vk in @($Keys)) {
+        if ($Absent.ContainsKey([int]$vk)) { continue }
+        $s = $Seen.ContainsKey([int]$vk)
+        if (-not $s -and @($Optional) -contains [int]$vk) { continue }
+        $tot++; if ($s) { $ok++ }
+    }
+    @{ Ok = $ok; Tot = $tot }
+}
+function Update-KeyTestInfo([string]$Extra) {
+    $c = Get-KeyTestCount @($TestUI.Keys.Keys) $TestUI.KeySeen $TestUI.KeyAbsent $KeyOptional
+    $done = $c.Tot -gt 0 -and $c.Ok -eq $c.Tot
+    $TestUI.KeyInfo.Text = $(if ($done) { 'Clavier entièrement testé : {0} touches sur {0}.' -f $c.Tot } else { 'Touches testées : {0} sur {1}' -f $c.Ok, $c.Tot }) + $Extra
+    $TestUI.KeyInfo.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $(if ($done) { 'OkFgBrush' } else { 'MutedBrush' }))
+}
+function Switch-KeyAbsent([int]$Vk) {
+    $on = -not $TestUI.KeyAbsent.ContainsKey($Vk)
+    if ($on) { $TestUI.KeyAbsent[$Vk] = 1 } else { [void]$TestUI.KeyAbsent.Remove($Vk) }
+    foreach ($x in @($TestUI.Keys[$Vk])) { if ($x) { $x.B.Opacity = $(if ($on) { 0.3 } else { 1 }); $x.B.ToolTip = $(if ($on) { 'Absente de ce clavier (clic droit : la remettre dans le compte)' } else { $null }) } }
+    Update-KeyTestInfo ''
+}
 function Show-KeyTest {
     if ($TestUI.Key -and $TestUI.Key.W.IsVisible) { $TestUI.Key.W.Activate(); return }
-    $t = New-TestWindow 'Test du clavier' 1180 $null; $TestUI.Key = $t; $TestUI.Keys = @{}
+    $t = New-TestWindow 'Test du clavier' 1180 $null; $TestUI.Key = $t; $TestUI.Keys = @{}; $TestUI.KeyAbsent = @{}
     $u = 44.0
     $mk = { param($Rows, $Dst)
         $sp = [Windows.Controls.StackPanel]::new(); $sp.Margin = New-Thickness 0 0 18 0
@@ -204,6 +235,7 @@ function Show-KeyTest {
                     $bd.CornerRadius = [Windows.CornerRadius]::new(6); $bd.BorderThickness = New-Thickness 1.5 1.5 1.5 1.5
                     $bd.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'PanelBrush'); $bd.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'LineBrush')
                     $tx = [Windows.Controls.TextBlock]::new(); $tx.Text = $k[0]; $tx.FontSize = $(if ($k[0].Length -gt 3) { 11 } else { 13 }); $tx.HorizontalAlignment = 'Center'; $tx.VerticalAlignment = 'Center'; $bd.Child = $tx
+                    $bd.Tag = [int]$k[1]; $bd.Add_MouseRightButtonUp({ param($s, $e) Switch-KeyAbsent ([int]$s.Tag); $e.Handled = $true })
                     if (-not $TestUI.Keys.ContainsKey([int]$k[1])) { $TestUI.Keys[[int]$k[1]] = [Collections.ArrayList]::new() }
                     [void]$TestUI.Keys[[int]$k[1]].Add(@{ B = $bd; T = $tx })
                 }
@@ -217,8 +249,9 @@ function Show-KeyTest {
     $nv = [Windows.Controls.StackPanel]::new(); $sp0 = [Windows.Controls.Border]::new(); $sp0.Height = $u + 4; [void]$nv.Children.Add($sp0); & $mk $KeyNav $nv; [void]$all.Children.Add($nv)
     $np = [Windows.Controls.StackPanel]::new(); $sp1 = [Windows.Controls.Border]::new(); $sp1.Height = $u + 4; [void]$np.Children.Add($sp1); & $mk $KeyPad $np; [void]$all.Children.Add($np)
     [void]$t.Body.Children.Add($all)
-    $TestUI.KeyInfo = New-TT 'Appuyer sur les touches : touche allumée tant qu''elle est enfoncée, encadrée en vert une fois testée.' 'Muted'; $TestUI.KeyInfo.Margin = New-Thickness 0 8 0 0; [void]$t.Body.Children.Add($TestUI.KeyInfo)
-    $TestUI.KeySeen = @{}
+    $hint = New-TT 'Appuyer sur les touches : touche allumée tant qu''elle est enfoncée, encadrée en vert une fois testée. Pavé numérique, Inser et Menu comptés seulement s''ils sont appuyés ; clic droit sur une touche absente de ce clavier pour la retirer du compte.' 'Muted'; $hint.Margin = New-Thickness 0 8 0 0; [void]$t.Body.Children.Add($hint)
+    $TestUI.KeyInfo = New-TT '' 'Muted'; $TestUI.KeyInfo.FontWeight = [Windows.FontWeights]::SemiBold; $TestUI.KeyInfo.Margin = New-Thickness 0 6 0 0; [void]$t.Body.Children.Add($TestUI.KeyInfo)
+    $TestUI.KeySeen = @{}; Update-KeyTestInfo ''
     $t.W.Add_PreviewKeyDown({ param($s, $e) Set-KeyTestState $e $true })
     $t.W.Add_PreviewKeyUp({ param($s, $e) Set-KeyTestState $e $false })
     $t.W.Show()
@@ -246,9 +279,7 @@ function Set-KeyTestState($E, [bool]$Down) {
             $x.B.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'OkFgBrush')
         }
     }
-    $tot = 0; foreach ($kk in $TestUI.Keys.Keys) { $tot++ }
-    $ok = @($TestUI.KeySeen.Keys | Where-Object { $TestUI.Keys.ContainsKey($_) }).Count
-    $TestUI.KeyInfo.Text = 'Touches testées : {0} sur {1}{2}' -f $ok, $tot, $(if ($Down -and -not $l) { "   ·   dernière touche hors schéma : $k" } else { '' })
+    Update-KeyTestInfo $(if ($Down -and -not $l) { "   ·   dernière touche hors schéma : $k" } else { '' })
 }
 # aspect d'une touche du schéma : enfoncée (accent) ou non ; contour vert si déjà testée
 function Set-KeyLook([int]$Vk, [bool]$Down, [bool]$Seen) {

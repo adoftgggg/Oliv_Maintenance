@@ -91,7 +91,7 @@ function Update-LicCard($R) {
     else { [void](Add-KV $b 'Clé installée' 'aucune') }
     if ($R.Oa3 -and -not $same) { Add-LicKeyRow $b 'Clé du BIOS' $R.Oa3 $(if ($R.Oa3Desc) { "$($R.Oa3Desc)" } else { $null }) }
     elseif ($R.Cached -and $R.HasOa3) { [void](Add-KV $b 'Clé du BIOS' 'lecture...') }
-    elseif (-not $R.Oa3) { $v = Add-KV $b 'Clé du BIOS' 'aucune'; $v.ToolTip = 'PC assemblé, ou licence numérique liée au matériel' }
+    # pas de clé dans le BIOS (PC assemblé, licence numérique liée au matériel) : ligne non affichée (avant : « aucune »)
     $ToolsUI.LicKey = $R.Oa3
     # actions : activation en premier quand Windows n'est pas activé
     $btns = @()

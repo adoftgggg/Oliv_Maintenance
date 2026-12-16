@@ -2034,6 +2034,17 @@ Test-Eq 'Webcam : classe Image limitée aux webcams USB'   ((Get-SrcFunctionText
 Test-Eq 'Webcam : aucune caméra, fenêtre non ouverte'     ((Get-SrcFunctionText 'Show-CamTest') -match '(?s)if \(-not \$names\.Count -and -not \$cams\.Count\).*?return.*?New-TestWindow') $true
 Test-Eq 'Réglages caméra : imprimantes non comptées'      ([regex]::Matches($code, "PNPClass -eq 'Camera' -or `"\`$\(\`$_\.Service\)`" -match '\^\(usbvideo\|uvc\)'").Count) 2
 Test-Eq 'Confidentialité et extensions retirées'          ($code -match 'New-PrivCard|Update-ExtCard|Get-BrowserExt') $false
+# test du clavier : touches facultatives comptées seulement si appuyées, touche absente (clic droit) retirée du compte
+Import-SrcFunction Get-KeyTestCount
+$kk = @(0x41, 0x42, 0x5D, 0x67)
+Test-Eq 'Clavier : Menu et pavé non comptés sans appui'   ((Get-KeyTestCount $kk @{ 0x41 = 1 } @{} @(0x5D, 0x67)).Tot) 2
+Test-Eq 'Clavier : touche facultative appuyée comptée'    ((Get-KeyTestCount $kk @{ 0x41 = 1; 0x67 = 1 } @{} @(0x5D, 0x67)).Tot) 3
+Test-Eq 'Clavier : touche absente retirée'                ('{0}/{1}' -f (Get-KeyTestCount $kk @{ 0x41 = 1 } @{ 0x42 = 1 } @(0x5D, 0x67)).Ok, (Get-KeyTestCount $kk @{ 0x41 = 1 } @{ 0x42 = 1 } @(0x5D, 0x67)).Tot) '1/1'
+Test-Eq 'Clavier : Menu, Inser et pavé facultatifs'       ($code -match [regex]::Escape('$KeyOptional = @(0x2D, 0x5D) + @($KeyPad')) $true
+Test-Eq 'Clavier : clic droit sur une touche'             ($code -match 'Add_MouseRightButtonUp\(\{ param\(\$s, \$e\) Switch-KeyAbsent') $true
+# tests de périphériques : même message quand rien n'est branché
+Test-Eq 'Tests : message commun sans périphérique'        ([regex]::Matches($code, "Show-NoDevice 'Aucun(e)? (manette|micro|webcam) branchée? sur ce poste\.'").Count) 3
+Test-Eq 'Outils : clé du BIOS absente non affichée'       ((Get-SrcFunctionText 'Update-LicCard') -match "'Clé du BIOS' 'aucune'") $false
 # worker exécuté sur des éléments factices : états, octets libérés, pourcentage final et poids selon la taille
 $wkClean = Get-WorkerFunctionText 'Invoke-Task_Clean'
 Test-Eq 'Nettoyage : fonction du worker trouvée'          ($wkClean.Length -gt 500) $true
