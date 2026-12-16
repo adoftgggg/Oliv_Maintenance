@@ -68,11 +68,14 @@ function Restore-ToPoint($P) {
 $LangUI = @{}
 # Set-WinUserLanguageList agit sur le compte qui exécute l'application : élevée avec un autre compte administrateur que celui
 # de la session, la modification partait sur ce compte-là sans le dire ; refusée dans ce cas
-function Test-LangSameUser {
+# Même règle pour tout réglage appliqué au compte qui exécute l'application (souris, clavier, éclairage nocturne) : message
+# au nom du réglage et de sa page de Paramètres (avant : « Langues et claviers » pour tous)
+function Test-SameUser([string]$What, [string]$Where) {
     if ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value -eq $UserSid) { return $true }
-    Show-Info ("Langues et claviers : modification impossible pour $UserName.`n`nL'application tourne sous le compte administrateur $env:USERDOMAIN\$env:USERNAME, et Windows n'applique ce réglage qu'au compte qui le fait. À changer depuis la session de $UserName, dans Paramètres > Heure et langue.") 'Warn'
+    Show-Info ("$What : modification impossible pour $UserName.`n`nL'application tourne sous le compte administrateur $env:USERDOMAIN\$env:USERNAME, et Windows n'applique ce réglage qu'au compte qui le fait. À changer depuis la session de $UserName, dans $Where.") 'Warn'
     $false
 }
+function Test-LangSameUser { Test-SameUser 'Langues et claviers' 'Paramètres > Heure et langue' }
 function Get-KeyboardName([string]$Tip) {
     $klid = ($Tip -split ':')[-1]
     if ($klid -match '^\{') { return 'méthode de saisie' }
@@ -271,6 +274,8 @@ function Add-OfficeLangSection($B) {
 $OfficeLangScript = @'
 $p = $Sync.OffLangReq; $st = $Sync.OffLang
 try {
+    # dossier aux droits non conformes : setup.exe (lancé en administrateur) remplaçable avant son lancement, refusé
+    if (-not $Sync.AppDirSafe) { throw "dossier de l'application ($env:ProgramData\Oliv_Maintenance) non sécurisé : outil de déploiement d'Office non exécuté." }
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     # dossier protégé de l'application (écriture réservée aux administrateurs), vidé avant le téléchargement : dans %TEMP%,
     # un programme sans élévation pouvait déposer une DLL chargée par setup.exe ou le remplacer après le contrôle de signature
@@ -316,7 +321,7 @@ function Start-OffLangJob {
     Start-BgJob 'OffLang' $OfficeLangScript
     if (-not $LangUI.OffTimer) {
         $LangUI.OffTimer = [Windows.Threading.DispatcherTimer]::new(); $LangUI.OffTimer.Interval = [TimeSpan]::FromSeconds(1)
-        $LangUI.OffTimer.Add_Tick({ if ($LangUI.OffState -and $Sync.OffLang) { $LangUI.OffState.Text = '{0} : {1}  ·  {2:mm\:ss}' -f $LangUI.OffBusy, $Sync.OffLang.Phase, ([DateTime]::Now - $LangUI.OffT0) } })
+        $LangUI.OffTimer.Add_Tick({ if ($LangUI.OffState -and $Sync.OffLang) { $LangUI.OffState.Text = '{0} : {1}  ·  {2}' -f $LangUI.OffBusy, $Sync.OffLang.Phase, (Format-Elapsed ([DateTime]::Now - $LangUI.OffT0)) } })
     }
     $LangUI.OffTimer.Start()
 }
@@ -327,12 +332,13 @@ $BgJobDone['OffLang'] = {
     if ($st -and $st.Ok) {
         $w = $(if ($add) { 'ajoutée' } else { 'retirée' })
         Write-UiLog "Office : langue $l $w." 'OK'; Add-SessionEvent 'Réglages' 'Langue d''Office' "$l $w" 'ok'
-        if ($add) { Show-Info "Langue $l ajoutée à Office : bouton « Afficher Office en ... » pour l'utiliser." 'Ok' }
+        # boîtes ouvertes après le passage du minuteur (suite de tâche de fond : Invoke-OutOfTick)
+        if ($add) { Invoke-OutOfTick { param($a) Show-Info $a.M 'Ok' } @{ M = "Langue $l ajoutée à Office : bouton « Afficher Office en ... » pour l'utiliser." } }
     } else {
         $m = $(if ($st -and $st.Msg) { $st.Msg } else { 'tâche interrompue' })
         $w = $(if ($add) { 'Ajout' } else { 'Retrait' })
         Write-UiLog "Office : $($w.ToLower()) de la langue $l en échec - $m" 'ERROR'; Add-SessionEvent 'Réglages' 'Langue d''Office' "échec : $m" 'error'
-        Show-Info "$w de la langue $l pour Office impossible.`n`n$m" 'Error'
+        Invoke-OutOfTick { param($a) Show-Info $a.M 'Error' } @{ M = "$w de la langue $l pour Office impossible.`n`n$m" }
     }
     Update-LangCard
 }
@@ -493,24 +499,37 @@ function Set-PrimaryUserLanguage([string]$Tag) {
     Update-LangCard
 }
 # packs d'affichage installés (LanguagePackManagement : Windows 11 et Windows 10 21H2+) ; lu une fois, relu après installation
-function Get-WinLangPacks {
+# Lecture en tâche de fond (runspaces de Start-BgJob : MTA, cmdlet refusé sur le fil d'interface STA) ; avant : runspace
+# MTA créé, ouvert et exécuté en synchrone sur le fil d'interface (1,8 s de fenêtre figée au démarrage et après chaque
+# installation de pack). En attendant : langue d'affichage actuelle (valeur provisoire, non retenue), carte redessinée à
+# l'arrivée.
+$WinPackScript = @'
+$r = @{ Packs = @(); Error = $null }
+try { $r.Packs = @(Get-InstalledLanguage -ErrorAction Stop | Where-Object { "$($_.LanguagePacks)" -match 'LpCab|LXP' } | ForEach-Object { "$($_.LanguageId)" }) } catch { $r.Error = $_.Exception.Message }
+$Sync.WinPacks = $r
+'@
+function Get-WinLangPack {
     if ($null -ne $LangUI.Packs) { return $LangUI.Packs }
-    $LangUI.Packs = @()
-    if (Get-Command Get-InstalledLanguage -ErrorAction SilentlyContinue) {
-        try { $LangUI.Packs = @(Get-InstalledLanguage -ErrorAction Stop | Where-Object { "$($_.LanguagePacks)" -match 'LpCab|LXP' } | ForEach-Object { "$($_.LanguageId)" }) } catch { Write-Ignored 'Packs de langue' $_ }
-    }
-    if (-not $LangUI.Packs.Count) { $LangUI.Packs = @("$((Get-UICulture).Name)") }
-    $LangUI.Packs
+    if (-not (Get-Command Get-InstalledLanguage -ErrorAction SilentlyContinue)) { $LangUI.Packs = @("$((Get-UICulture).Name)"); return $LangUI.Packs }
+    if (-not $BgJobs.ContainsKey('WinPacks')) { $Sync.WinPacks = $null; Start-BgJob 'WinPacks' $WinPackScript }
+    @("$((Get-UICulture).Name)")
 }
-function Test-WinLangPack([string]$Tag) { @(Get-WinLangPacks | Where-Object { $_ -eq $Tag }).Count -gt 0 }
+$BgJobDone['WinPacks'] = {
+    $r = $Sync.WinPacks
+    if ($r -and $r.Error) { Write-Ignored 'Packs de langue' $r.Error }
+    $LangUI.Packs = $(if ($r -and @($r.Packs).Count) { @($r.Packs | ForEach-Object { "$_" }) } else { @("$((Get-UICulture).Name)") })
+    try { Update-LangCard } catch { Write-Ignored 'Langues et claviers' $_ }
+}
+function Test-WinLangPack([string]$Tag) { @(Get-WinLangPack | Where-Object { $_ -eq $Tag }).Count -gt 0 }
 function Add-WinLangSection($B, $List) {
     $null = New-LangRow $B 'Windows' $true | ForEach-Object { $_.Margin = New-Thickness 8 14 8 2 }
     # affichage
     $ui = "$((Get-UICulture).Name)"; $ov = "$((Get-WinUILanguageOverride -ErrorAction SilentlyContinue).Name)"; $first = "$($List[0].LanguageTag)"
-    $packs = Get-WinLangPacks
-    $r = New-LangRow $B ('Affichage : {0}  ·  packs installés : {1}' -f (Get-CultureName $(if ($ov) { $ov } else { $ui })), ($packs -join ', '))
+    $packs = Get-WinLangPack; $read = $null -ne $LangUI.Packs
+    $r = New-LangRow $B ('Affichage : {0}  ·  packs installés : {1}' -f (Get-CultureName $(if ($ov) { $ov } else { $ui })), $(if ($read) { $packs -join ', ' } else { 'lecture...' }))
     $r.Children[0].ToolTip = 'Langue des menus et fenêtres de Windows. Un changement prend effet à la prochaine ouverture de session.'
-    if ($first -and -not (Test-WinLangPack $first) -and (Get-Command Install-Language -ErrorAction SilentlyContinue)) {
+    # installation proposée seulement une fois les packs lus (pas sur la valeur provisoire)
+    if ($read -and $first -and -not (Test-WinLangPack $first) -and (Get-Command Install-Language -ErrorAction SilentlyContinue)) {
         $ib = New-Button $(if ($BgJobs.ContainsKey('WinLang')) { 'Installation en cours...' } else { "Installer le pack d'affichage ($first)" }); $ib.Height = 30; $ib.Padding = New-Thickness 10 0 10 0
         $ib.IsEnabled = -not $BgJobs.ContainsKey('WinLang'); $ib.Tag = $first
         $ib.ToolTip = 'Télécharge le pack d''affichage de la langue principale chez Microsoft (Windows Update) et en fait la langue de Windows à la prochaine ouverture de session. Plusieurs minutes.'
@@ -572,11 +591,11 @@ $BgJobDone['WinLang'] = {
         try { Set-WinUILanguageOverride -Language $r.Tag -ErrorAction Stop } catch { Write-Ignored 'Langue d''affichage' $_ }
         Write-UiLog "Windows : pack d'affichage $($r.Tag) installé, actif à la prochaine ouverture de session." 'OK'
         Add-SessionEvent 'Réglages' 'Pack d''affichage' "$($r.Tag) installé" 'ok'
-        Show-Info "Pack d'affichage $($r.Tag) installé : Windows passe dans cette langue à la prochaine ouverture de session." 'Ok'
+        Invoke-OutOfTick { param($a) Show-Info $a.M 'Ok' } @{ M = "Pack d'affichage $($r.Tag) installé : Windows passe dans cette langue à la prochaine ouverture de session." }
     } else {
         $m = $(if ($r -and $r.Msg) { $r.Msg } else { 'tâche interrompue' })
         Write-UiLog "Windows : pack d'affichage $($r.Tag) en échec - $m" 'ERROR'; Add-SessionEvent 'Réglages' 'Pack d''affichage' "échec : $m" 'error'
-        Show-Info "Installation du pack d'affichage impossible.`n`n$m" 'Error'
+        Invoke-OutOfTick { param($a) Show-Info $a.M 'Error' } @{ M = "Installation du pack d'affichage impossible.`n`n$m" }
     }
     Update-LangCard
 }

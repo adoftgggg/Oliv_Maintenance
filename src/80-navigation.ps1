@@ -24,7 +24,11 @@ function Move-TabIndicator([string]$Name, [bool]$Animate = $true) {
 }
 # Changement d'onglet : page affichée (avec son effet de glissement) puis trait déplacé sous l'onglet
 function Show-Page([string]$Name) {
+    # étape remise à vide à la fin (avant : gardée, un blocage suivant hors minuteur était attribué à l'ouverture de l'onglet)
     $Sync.UiStep = "ouverture de l'onglet $Name"
+    try { Show-PageCore $Name } finally { $Sync.UiLast = "ouverture de l'onglet $Name"; $Sync.UiStep = '' }
+}
+function Show-PageCore([string]$Name) {
     Write-PerfMark 'page' $Name; Write-PerfIdle 'page-idle' $Name
     foreach ($p in $PageNames) { $Ui["Nav$p"].Tag = $(if ($p -eq $Name) { 'on' } else { '' }) }
     $Sync.CurPage = $Name
@@ -39,14 +43,17 @@ function Show-Page([string]$Name) {
 }
 function Show-PageContent([string]$Name) {
     if ($Name -in 'Perf', 'Secu', 'Perso' -and -not $Lazy.Done) {
-        # lecture anticipée des réglages lents encore en cours : page affichée avec « Lecture des réglages... », complétée
-        # à l'arrivée (fenêtre libre) ; sinon construction immédiate
-        if ($Lazy.Steps -and (Test-LazyPreWait (Get-LazyElapsed))) { Show-LazyWait $Name }
+        # détections d'arrière-plan ou lecture anticipée des réglages lents encore en cours : page affichée avec « Lecture
+        # des réglages... », complétée à l'arrivée (fenêtre libre) ; sinon construction immédiate (avant : seule la lecture
+        # anticipée était attendue, les détections WMI / Appx étaient refaites ici sur le fil d'interface)
+        if ($Lazy.Steps -and (Test-LazyWait)) { Show-LazyWait $Name }
         else {
             $Window.Cursor = [Windows.Input.Cursors]::Wait
             try { New-DeferredPage } finally { $Window.Cursor = $null }
         }
     }
+    # calcul du nettoyage reporté (ouverture de session, 99-demarrage) : lancé dès l'ouverture de l'onglet
+    if ($Name -eq 'Maint' -and -not $Sync.CleanScanAt -and $Sync.Started) { try { Start-CleanScan } catch { Write-Ignored 'Calcul du nettoyage' $_ } }
     if ($Name -eq 'Settings' -and -not $SetUI.Built) { New-SettingsPage }
     if ($Name -eq 'Svc' -and -not $SvcUI.Fresh -and -not $SvcUI.Reading) { Start-SvcRead }
     if ($Name -eq 'Tools' -and -not $ToolsUI.Built) { New-ToolsPage }

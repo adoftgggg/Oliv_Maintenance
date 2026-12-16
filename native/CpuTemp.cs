@@ -16,16 +16,16 @@ public static class CpuTemp {
     const uint LOAD = DEV | (0x821u << 2);
     const uint EXEC = DEV | (0x841u << 2);
     static SafeFileHandle H;
+    // verrou des handles H et S (statiques) : deux relevés simultanés ne s'en servent plus en même temps (l'un pouvait
+    // fermer le handle pendant que l'autre l'utilisait)
+    static readonly object L = new object();
     public static string Diag = "";
-    // pilote présent et ouvrable (droits administrateur requis)
-    public static bool Available() {
-        using (SafeFileHandle h = Open()) { return !h.IsInvalid; }
-    }
     static SafeFileHandle Open() {
         return CreateFileW(@"\\?\GLOBALROOT\Device\PawnIO", 0xC0000000u, 3u, IntPtr.Zero, 3u, 0x80u, IntPtr.Zero);
     }
     // lecture d'un registre SMN (module = contenu de AMDFamily17.bin, chargé une fois par session) ; -1 si échec
-    public static long ReadSmn(byte[] module, uint addr) {
+    static long ReadSmn(byte[] module, uint addr) {
+        lock (L) {
         try {
             if (H == null || H.IsInvalid || H.IsClosed) {
                 SafeFileHandle h = Open();
@@ -46,10 +46,28 @@ public static class CpuTemp {
             }
             return (long)(uint)BitConverter.ToInt64(outB, 0);
         } catch (Exception e) { Diag = e.Message; return -1; }
+        }
+    }
+    // verrou partagé du bus PCI entre outils de surveillance (convention LibreHardwareMonitor, HWiNFO...) : la lecture SMN
+    // passe par la paire index / données du complexe racine, comme les leurs. Mutex abandonné (autre outil tué en le
+    // tenant) = acquis : relâché normalement ensuite. null si le verrou n'a pas pu être créé.
+    static System.Threading.Mutex PciEnter(out bool got) {
+        got = false; System.Threading.Mutex mx;
+        try { mx = new System.Threading.Mutex(false, @"Global\Access_PCI"); } catch { return null; }
+        try { got = mx.WaitOne(2000); } catch (System.Threading.AbandonedMutexException) { got = true; } catch { got = false; }
+        return mx;
+    }
+    static void PciLeave(System.Threading.Mutex mx, bool got) {
+        if (mx == null) return;
+        try { if (got) mx.ReleaseMutex(); } catch { }
+        mx.Dispose();
     }
     // Tctl en °C ou NaN
     public static double ReadAmd(byte[] module) {
-        long r = ReadSmn(module, 0x00059800u); if (r < 0) return double.NaN;
+        // même ordre que ReadCcds / ReadCores : verrou L puis verrou PCI
+        long r;
+        lock (L) { bool got; System.Threading.Mutex mx = PciEnter(out got); try { r = ReadSmn(module, 0x00059800u); } finally { PciLeave(mx, got); } }
+        if (r < 0) return double.NaN;
         uint v = (uint)r;
         double t = (v >> 21) * 0.125;
         if ((v & 0x80000u) != 0 || (v & 0x30000u) == 0x30000u) t -= 49;
@@ -59,15 +77,19 @@ public static class CpuTemp {
     }
     // températures des CCD (Tdie, puces de cœurs) : 8 registres à partir de ccdBase, NaN si absent (méthode LibreHardwareMonitor)
     public static double[] ReadCcds(byte[] module, uint ccdBase) {
-        double[] o = new double[8];
-        for (uint i = 0; i < 8; i++) {
-            o[i] = double.NaN;
-            long r = ReadSmn(module, ccdBase + i * 4); if (r < 0) continue;
-            uint v = (uint)r & 0xFFF; if (v == 0) continue;
-            double t = (v * 125 - 305000) * 0.001;
-            if (t > 1 && t < 125) o[i] = t;
-        }
+        lock (L) {
+        double[] o = new double[8]; bool got; System.Threading.Mutex mx = PciEnter(out got);
+        try {
+            for (uint i = 0; i < 8; i++) {
+                o[i] = double.NaN;
+                long r = ReadSmn(module, ccdBase + i * 4); if (r < 0) continue;
+                uint v = (uint)r & 0xFFF; if (v == 0) continue;
+                double t = (v * 125 - 305000) * 0.001;
+                if (t > 1 && t < 125) o[i] = t;
+            }
+        } finally { PciLeave(mx, got); }
         return o;
+        }
     }
     // ---------- températures par cœur : table PM du SMU (module RyzenSMU.bin, 2e handle PawnIO), comme ryzen_monitor
     // (hattedsquirrel) : Zen 3 Vermeer, CORE_TEMP = flottants consécutifs à l'indice donné selon la version de table
@@ -85,16 +107,19 @@ public static class CpuTemp {
     }
     // °C par cœur (NaN : cœur absent ou désactivé) ; null si version de table non prise en charge
     public static double[] ReadCores(byte[] module) {
+        lock (L) {
         System.Threading.Mutex mx = null; bool got = false;
         try {
-            // verrou partagé du bus PCI entre outils de surveillance (convention LibreHardwareMonitor, HWiNFO...)
-            try { mx = new System.Threading.Mutex(false, @"Global\Access_PCI"); got = mx.WaitOne(2000); } catch { mx = null; }
+            mx = PciEnter(out got);
             if (S == null || S.IsInvalid || S.IsClosed) {
                 SafeFileHandle h = Open();
                 if (h.IsInvalid) { SmuDiag = "pilote PawnIO non ouvrable"; return null; }
                 uint r0;
                 if (!DeviceIoControl(h, LOAD, module, (uint)module.Length, null, 0, out r0, IntPtr.Zero)) { SmuDiag = "module SMU refusé (erreur " + Marshal.GetLastWin32Error() + ")"; h.Dispose(); return null; }
-                long[] rv = Exec(h, "ioctl_resolve_pm_table", new long[0], 2);
+                // échec de la résolution : handle fermé tout de suite (plus de handle perdu jusqu'au finaliseur)
+                long[] rv;
+                try { rv = Exec(h, "ioctl_resolve_pm_table", new long[0], 2); if (rv.Length < 1) throw new Exception("table PM : réponse vide"); }
+                catch { h.Dispose(); throw; }
                 PmVer = (uint)rv[0];
                 switch (PmVer) {
                     case 0x380904: PmSize = 0x5A4; break; case 0x380905: PmSize = 0x5D0; break;
@@ -117,7 +142,8 @@ public static class CpuTemp {
             SmuDiag = "table PM 0x" + PmVer.ToString("X6");
             return o;
         } catch (Exception e) { SmuDiag = e.Message; if (S != null) { S.Dispose(); S = null; } return null; }
-        finally { if (mx != null) { if (got) mx.ReleaseMutex(); mx.Dispose(); } }
+        finally { PciLeave(mx, got); }
+        }
     }
 }
 }

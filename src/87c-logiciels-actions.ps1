@@ -80,7 +80,7 @@ function Test-SoftUserScope($App) {
     } finally { $k.Close() }
     $false
 }
-function Get-SoftLocalId($App) { $(if ($App.LocalId) { "$($App.LocalId)" } elseif (-not $App.Match) { "$($App.Id)" } else { '' }) }
+function Get-SoftLocalId($App) { $(if ($App.LocalId) { "$($App.LocalId)" } elseif (-not $App.Match -and -not $App.Truncated) { "$($App.Id)" } else { '' }) }
 # Désinstallation ou réinstallation (désinstallation puis installation de la dernière version) via winget, mêmes suivi,
 # historique et rapport que les mises à jour ; logiciel ouvert fermé avant.
 function Invoke-SoftRemove($Items, [string]$Mode) {
@@ -144,9 +144,6 @@ function Invoke-SoftUpgrade($Items) {
     [void](Request-Run @{ Kind = 'Worker'; Ids = @('SoftUpgrade'); Params = $prm; Label = $(if ($one) { 'Mise à jour de ' + (Get-SoftShortName $sel[0].Name) } else { "Mises à jour de $($sel.Count) logiciels" }) })
     Update-SoftStatus
 }
-# carte Logiciels de Maintenance retirée (mises à jour dans l'onglet Applications) : texte de résumé gardé hors écran,
-# il porte l'état affiché sur le bouton « Mettre à jour (N) » et le journal des inventaires (Update-SoftCard)
-$SoftUI.CardText = [Windows.Controls.TextBlock]::new()
 # barre de progression du pied de page cliquable pendant une tâche : fenêtre Logiciels pendant leur mise à jour,
 # onglet Journal (avancement détaillé) pour les autres tâches
 $Ui.FooterStatus.Add_MouseLeftButtonUp({

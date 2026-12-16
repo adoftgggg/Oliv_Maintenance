@@ -156,7 +156,7 @@ function Show-CfgDialog([string]$Mode, $Man, [string]$Title, [string]$Intro) {
         $cb = New-CfgCheck; $cb.IsChecked = $On; $cb.IsEnabled = $Enabled; $cb.Margin = New-Thickness 0 6 0 6
         $sp = [Windows.Controls.StackPanel]::new()
         $t1 = New-Text $Text; $t1.FontWeight = [Windows.FontWeights]::SemiBold; $t1.TextWrapping = 'Wrap'; [void]$sp.Children.Add($t1)
-        if ($Sub) { $t2 = New-Text $Sub 'Muted'; $t2.FontSize = 12; $t2.TextWrapping = 'Wrap'; [void]$sp.Children.Add($t2) }
+        if ($Sub) { $t2 = New-Text $Sub 'Muted'; $t2.TextWrapping = 'Wrap'; [void]$sp.Children.Add($t2) }
         $cb.Content = $sp; $cb.SetResourceReference([Windows.Controls.Control]::ForegroundProperty, 'FgBrush')
         $cb.Add_Click({ Update-CfgSum })
         $cb
@@ -195,7 +195,7 @@ function Show-CfgDialog([string]$Mode, $Man, [string]$Title, [string]$Intro) {
             }
             $q = [Windows.Controls.TextBox]::new(); $q.Width = 220; $q.Height = 26; $q.Padding = New-Thickness 6 3 6 3; $q.ToolTip = 'Filtrer la liste'
             foreach ($pp in @(@([Windows.Controls.Control]::BackgroundProperty, 'BgBrush'), @([Windows.Controls.Control]::ForegroundProperty, 'FgBrush'), @([Windows.Controls.Control]::BorderBrushProperty, 'LineBrush'), @([Windows.Controls.Primitives.TextBoxBase]::CaretBrushProperty, 'FgBrush'))) { $q.SetResourceReference($pp[0], $pp[1]) }
-            $q.Add_TextChanged({ param($s, $e) $t = "$($s.Text)".Trim(); foreach ($c in $CfgUI.D.Apps) { $c.Cb.Visibility = $(if (-not $t -or $c.A.Name -like "*$t*" -or $c.A.Id -like "*$t*") { 'Visible' } else { 'Collapsed' }) } })
+            $q.Add_TextChanged({ param($s, $e) $t = "$($s.Text)".Trim(); foreach ($c in $CfgUI.D.Apps) { $c.Cb.Visibility = $(if (-not $t -or (Test-TextHas "$($c.A.Name)" $t) -or (Test-TextHas "$($c.A.Id)" $t)) { 'Visible' } else { 'Collapsed' }) } })
             [void]$bar.Children.Add($q)
             [void]$bs.Children.Add($bar)
             $addList = {
@@ -221,11 +221,11 @@ function Show-CfgDialog([string]$Mode, $Man, [string]$Title, [string]$Intro) {
             & $addList $extra 'Autres applications du catalogue, à ajouter au nouveau PC' $false
             # à réinstaller à la main : même grille, repliée (liste aussi écrite dans applications.txt)
             if (@($u.Others).Count) {
-                $ex = [Windows.Controls.Expander]::new(); $ex.Margin = New-Thickness 0 12 0 0; $ex.SetResourceReference([Windows.Controls.Control]::ForegroundProperty, 'FgBrush')
-                $eh = New-Text ''; $eh.FontWeight = [Windows.FontWeights]::SemiBold; $eh.TextWrapping = 'Wrap'; $ex.Header = $eh; $u.OtherHead = $eh
+                # dépliant commun (chevron, animation) à la place de l'Expander de WPF
+                $eh = New-Text ''; $eh.FontWeight = [Windows.FontWeights]::SemiBold; $eh.TextWrapping = 'Wrap'; $u.OtherHead = $eh
                 $og = [Windows.Controls.StackPanel]::new(); $og.Margin = New-Thickness 22 6 0 0; $u.OtherGrid = $og; $u.OtherRows = [ordered]@{}
                 foreach ($n in @($u.Others | Sort-Object)) { $u.OtherRows["$n"] = New-CfgManualRow "$n" $og }
-                $ex.Content = $og; [void]$bs.Children.Add($ex)
+                $ex = New-FoldHeader $eh $og $false; $ex.Margin = New-Thickness 0 12 0 0; [void]$bs.Children.Add($ex)
                 Update-CfgOtherHead
                 # vraie recherche dans les catalogues winget et Microsoft Store (sauvegarde, déploiement)
                 # analyse faite avec la recherche des mises à jour des logiciels : lue ici ; encore en cours : avancement affiché
@@ -235,8 +235,7 @@ function Show-CfgDialog([string]$Mode, $Man, [string]$Title, [string]$Intro) {
         }
     }
     if (-not $u.Checks.Count) { Show-Info 'Rien à restaurer dans cette sauvegarde.' 'Warn'; return $null }
-    $warn = New-Text $(if ($Mode -eq 'Restore') { 'Les fichiers du même nom sont remplacés (favoris, mots de passe et profils des navigateurs compris). Navigateurs et Outlook sont fermés pendant la copie.' } else { 'La sauvegarde contient des mots de passe (navigateurs, Wi-Fi, identifiants) : la garder en lieu sûr.' }) 'Muted'
-    $warn.TextWrapping = 'Wrap'; $warn.Margin = New-Thickness 0 10 0 0; $warn.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'WarnFgBrush'); [void]$u.Body.Children.Add($warn)
+    [void](New-NoteText $(if ($Mode -eq 'Restore') { 'Les fichiers du même nom sont remplacés (favoris, mots de passe et profils des navigateurs compris). Navigateurs et Outlook sont fermés pendant la copie.' } else { 'La sauvegarde contient des mots de passe (navigateurs, Wi-Fi, identifiants) : la garder en lieu sûr.' }) 'Warn' (New-Thickness 0 10 0 0) $u.Body)
     $u.Cancel.Add_Click({ $CfgUI.D.Win.Close() })
     $u.Ok.Add_Click({
         $d = $CfgUI.D; $r = Get-CfgSelection
@@ -255,8 +254,7 @@ function Show-CfgDialog([string]$Mode, $Man, [string]$Title, [string]$Intro) {
 # nom complet au survol) : lignes de hauteur égale et colonnes alignées (avant : grille uniforme, hauteur de ligne prise
 # sur l'élément le plus haut, décalages entre les listes)
 function New-CfgCheck {
-    $c = [Windows.Controls.CheckBox]::new(); $c.Style = $Window.FindResource('TaskCheck'); $c.VerticalContentAlignment = 'Center'
-    $c.SetResourceReference([Windows.Controls.Control]::ForegroundProperty, 'FgBrush'); $c
+    New-CheckBox $null $false
 }
 function New-CfgLabel([string]$Text) {
     $t = New-Text (($Text -replace '\s+', ' ').Trim()); $t.TextWrapping = 'NoWrap'; $t.ToolTip = $t.Text; $t.VerticalAlignment = 'Center'; $t
@@ -471,7 +469,7 @@ function New-CfgManualRow([string]$Name, $Panel) {
     $cb = New-CfgCheck; $cb.Margin = New-Thickness 0 0 10 0; $cb.Add_Click({ Update-CfgSum }); [Windows.Controls.DockPanel]::SetDock($cb, 'Left')
     $sp = [Windows.Controls.StackPanel]::new(); $sp.VerticalAlignment = 'Center'
     $t1 = New-CfgLabel $Name; [void]$sp.Children.Add($t1)
-    $t2 = New-Text '' 'Muted'; $t2.FontSize = 12; $t2.TextWrapping = 'Wrap'; [void]$sp.Children.Add($t2)
+    $t2 = New-Text '' 'Muted'; $t2.TextWrapping = 'Wrap'; [void]$sp.Children.Add($t2)
     $m.Cb = $cb; $m.Info = $t2; $m.Searched = ($d.Mode -eq 'Restore')
     if ($d.Mode -eq 'Restore' -and $d.ManSaved -and $d.ManSaved.ContainsKey($Name)) {
         $sv = $d.ManSaved[$Name]; $m.Fichier = "$($sv.Fichier)"; $m.Url = "$($sv.Url)"; $m.Site = "$($sv.Site)"; $m.Searched = $true
@@ -482,6 +480,7 @@ function New-CfgManualRow([string]$Name, $Panel) {
     $m
 }
 function Update-CfgManualRow($M) {
+    $was = [bool]$M.Src
     $M.Src = $(if ($M.Msi) { 'msi' } elseif ($M.File) { 'file' } elseif ($M.Fichier) { 'saved' } elseif ($M.Url) { 'url' } else { '' })
     $M.Info.Text = switch ($M.Src) {
         'msi'   { 'Installeur joint à la sauvegarde : ' + $M.Msi }
@@ -490,7 +489,10 @@ function Update-CfgManualRow($M) {
         'url'   { 'Lien public de l''éditeur, téléchargé et installé à la restauration : ' + $M.Url }
         default { $(if (-not $M.Searched) { $(if ($BgJobs.ContainsKey('SoftExtra')) { 'analyse en cours...' } else { 'pas encore analysé : fait avec la prochaine recherche des mises à jour des logiciels' }) } else { 'Ni installeur sur ce PC ni lien public : listé dans le fichier affiché après la restauration' + $(if ($M.Site) { ' (site de l''éditeur : ' + $M.Site + ')' } else { '' }) }) }
     }
-    $M.Cb.IsEnabled = [bool]$M.Src; $M.Cb.IsChecked = [bool]$M.Src
+    # case cochée seulement quand la ligne devient installable (avant : recochée à chaque passage, un choix « décoché » fait
+    # pendant l'analyse était annulé à la fin de la tâche SoftExtra et l'installeur joint à la sauvegarde)
+    $M.Cb.IsEnabled = [bool]$M.Src
+    if (-not $M.Src) { $M.Cb.IsChecked = $false } elseif (-not $was) { $M.Cb.IsChecked = $true }
     Update-CfgOtherHead; Update-CfgSum
 }
 function Get-CfgSelection {
@@ -633,8 +635,19 @@ function Start-CfgDeploy([string]$Root) {
     } catch { Write-UiLog "Déploiement sur la clé : $($_.Exception.Message)" 'ERROR'; Show-Info "Clé créée, mais déploiement non préparé.`n`n$($_.Exception.Message)" 'Error'; $false }
 }
 # 1er lancement sur le nouveau PC (exe lancé par FirstLogonCommands) : restauration proposée avec les choix de la clé
+# Seulement si l'application a été lancée par l'exe de C:\Oliv_Deploiement (FirstLogonCommands) : tout compte peut créer un
+# dossier à la racine de C:\, un C:\Oliv_Deploiement déposé par un compte standard ne doit pas faire proposer une
+# restauration (installeurs compris) en administrateur à chaque lancement. Droits du dossier ensuite réservés aux
+# administrateurs (même mise en conformité que le dossier de l'application, par handle, liens retirés), refus si elle échoue
 function Test-CfgDeploy {
+    if ("$env:_OLIVM_EXE" -ine (Join-Path $CfgDeployDir 'Oliv_Maintenance.exe')) { return }
     $f = Join-Path $CfgDeployDir 'deploiement.json'; if (-not [IO.File]::Exists($f)) { return }
+    $why = ''
+    try {
+        if (Test-PathLink $CfgDeployDir) { $why = 'lien' }
+        else { $bad = [_OlivM.AppDir]::Fix($CfgDeployDir); if ($bad) { $why = "$bad élément(s) non traité(s)" } elseif (-not (Get-DirAclState $CfgDeployDir)) { $why = 'droits non conformes' } }
+    } catch { $why = $_.Exception.Message }
+    if ($why) { Write-UiLog "Déploiement ignoré : droits de $CfgDeployDir non sécurisés ($why)." 'WARN'; return }
     $dep = try { Get-Content -LiteralPath $f -Raw -Encoding UTF8 | ConvertFrom-Json } catch { $null }
     if (-not $dep -or "$($dep.Etat)" -ne 'a faire') { return }
     $man = Join-Path $CfgDeployDir 'Sauvegarde\sauvegarde.json'

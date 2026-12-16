@@ -145,34 +145,6 @@ try {
 $Sync.SvcActRes = $r
 '@
 
-# ---- listes gardées en local (services, tâches) : affichées tout de suite à l'ouverture, puis actualisées en arrière-plan ;
-# lignes existantes mises à jour sur place (pas de reconstruction), reconstruction seulement si des éléments
-# apparaissent ou disparaissent
-function Read-ListCache([string]$Name) {
-    $f = Join-Path (Get-LogPath 'Etat') "liste-$Name.json"
-    try { if (Test-Path -LiteralPath $f) { $j = Get-Content -LiteralPath $f -Raw -Encoding UTF8 | ConvertFrom-Json; return @{ Items = @($j.Items | Where-Object { $_ }); Stamp = [DateTime]::Parse("$($j.Stamp)", [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind) } } } catch { Write-Ignored "Liste enregistrée ($Name)" $_ }
-    $null
-}
-function Save-ListCache([string]$Name, $Items, $Stamp) {
-    $f = Join-Path (Get-LogPath 'Etat') "liste-$Name.json"
-    try { ConvertTo-Json -InputObject @{ Stamp = ([DateTime]$Stamp).ToString('o'); Items = @($Items) } -Depth 3 -Compress | Set-Content -LiteralPath $f -Encoding UTF8 } catch { Write-Ignored "Liste enregistrée ($Name)" $_ }
-}
-# (paramètre $ListUI et non $UI : PowerShell ne distingue pas la casse, $UI masquerait $Ui de la fenêtre principale
-# pour les fonctions appelées pendant la fusion)
-function Merge-ListData($ListUI, [string]$KeyProp, $New, [scriptblock]$Rebuild, [scriptblock]$Look) {
-    $nk = @($New | ForEach-Object { "$($_.$KeyProp)" } | Sort-Object); $ok = @($ListUI.Data | Where-Object { $_ } | ForEach-Object { "$($_.$KeyProp)" } | Sort-Object)
-    if (-not $ListUI.Rows -or -not $ListUI.Rows.Count -or ($nk -join '|') -ne ($ok -join '|')) { $ListUI.Data = @($New); & $Rebuild; return }
-    foreach ($n in $New) {
-        $k = "$($n.$KeyProp)"; $r = $ListUI.Rows[$k]; if (-not $r) { continue }
-        $o = $r.Row.DataContext
-        # propriété existante : affectée directement ; Add-Member (applet : environ 0,4 ms par appel, 280 lignes x 10
-        # propriétés = 1,1 s sur le fil d'interface à chaque actualisation, mesuré par tools\Measure-ListMerge.ps1) seulement
-        # pour une propriété nouvelle
-        $op = $o.PSObject.Properties
-        foreach ($p in $n.PSObject.Properties) { $q = $op[$p.Name]; if ($q) { $q.Value = $p.Value } else { $o | Add-Member -NotePropertyName $p.Name -NotePropertyValue $p.Value -Force } }
-        & $Look $k
-    }
-}
 function Start-SvcRead {
     if ($SvcUI.Reading -or $SvcUI.Busy) { return }
     if (-not $SvcUI.Data) { $c = Read-ListCache 'services'; if ($c -and $c.Items.Count) { $SvcUI.Data = $c.Items; $SvcUI.Stamp = $c.Stamp; Update-SvcList } }
@@ -191,8 +163,8 @@ $BgJobDone['SvcRead'] = {
         Write-UiLog $m 'ERROR'; return
     }
     $SvcUI.Stamp = $r.Stamp; $SvcUI.Fresh = $true
-    Merge-ListData $SvcUI 'Name' @($r.Items | Sort-Object Disp) { Update-SvcList } { param($k) Set-SvcRowLook $k }
-    if ($SvcUI.SortKey -in 'State', 'Start') { Set-SvcOrder }
+    Merge-ListData $SvcUI 'Name' @($r.Items | Sort-Object Disp) { Update-SvcList } { param($k) Set-SvcRowLook $k } { param($s) New-SvcRow $s } $Ui.SvcList
+    if ($SvcUI.Changed -or $SvcUI.SortKey -in 'State', 'Start') { Set-SvcOrder }
     Update-SvcFilter
     Save-ListCache 'services' $SvcUI.Data $SvcUI.Stamp
 }
@@ -201,36 +173,6 @@ $BgJobDone['SvcRead'] = {
 # colonnes (largeurs) et en-têtes triables : clic = tri sur la colonne, nouveau clic = ordre inverse ; flèche sur la colonne
 $SvcColW = @(0, 140, 110, 160, 170, 206)
 $LevelRank = @{ 'Critique' = 0; 'Importante' = 0; 'À garder' = 1; 'Windows' = 2; 'Logiciel' = 3; 'Désactivable' = 4 }
-function Set-ListHeader($Head, $Cols, $ListUI, [scriptblock]$Apply) {
-    $Head.Children.Clear(); $Head.ColumnDefinitions.Clear(); $ListUI.HeadCells = @{}
-    $i = 0
-    foreach ($c in $Cols) {
-        [void]$Head.ColumnDefinitions.Add((New-SvcCol $c.W))
-        if ($c.T) {
-            $sp = [Windows.Controls.StackPanel]::new(); $sp.Orientation = 'Horizontal'; $sp.Background = [Windows.Media.Brushes]::Transparent
-            $t = New-Text $c.T 'Muted'; $t.FontSize = 11; $t.FontWeight = [Windows.FontWeights]::SemiBold; $t.TextWrapping = 'NoWrap'
-            $ar = New-Text ''; $ar.FontFamily = [Windows.Media.FontFamily]::new('Segoe MDL2 Assets'); $ar.FontSize = 9; $ar.Margin = New-Thickness 6 2 0 0; $ar.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'AccentBrush')
-            [void]$sp.Children.Add($t); [void]$sp.Children.Add($ar)
-            if ($c.K) {
-                $sp.Cursor = [Windows.Input.Cursors]::Hand; $sp.ToolTip = 'Trier sur cette colonne (nouveau clic : ordre inverse)'
-                $sp.Tag = @{ K = $c.K; U = $ListUI; A = $Apply }
-                $sp.Add_MouseLeftButtonUp({ param($s, $e) $x = $s.Tag; if ($x.U.SortKey -eq $x.K) { $x.U.SortDesc = -not $x.U.SortDesc } else { $x.U.SortKey = $x.K; $x.U.SortDesc = $false }; & $x.A })
-                $ListUI.HeadCells[$c.K] = $ar
-            }
-            [Windows.Controls.Grid]::SetColumn($sp, $i); [void]$Head.Children.Add($sp)
-        }
-        $i++
-    }
-}
-function Update-HeadArrow($ListUI) { foreach ($k in @($ListUI.HeadCells.Keys)) { $ListUI.HeadCells[$k].Text = $(if ($k -eq $ListUI.SortKey) { [string][char]$(if ($ListUI.SortDesc) { 0xE70D } else { 0xE70E }) } else { '' }) } }
-# réordonne les lignes déjà construites (pas de reconstruction) selon la clé de tri
-function Set-ListOrder($ListUI, $Panel, [string]$KeyProp, [scriptblock]$SortVal) {
-    $d = @($ListUI.Data | Where-Object { $_ -and $ListUI.Rows["$($_.$KeyProp)"] })
-    $sorted = @($d | Sort-Object -Property @{ Expression = { & $SortVal $_ }; Descending = [bool]$ListUI.SortDesc }, @{ Expression = { "$($_.$KeyProp)" } })
-    $Panel.Children.Clear()
-    foreach ($o in $sorted) { [void]$Panel.Children.Add($ListUI.Rows["$($o.$KeyProp)"].Row) }
-    Update-HeadArrow $ListUI
-}
 function Set-SvcOrder {
     Set-ListOrder $SvcUI $Ui.SvcList 'Name' {
         param($o)
@@ -243,7 +185,6 @@ function Set-SvcOrder {
         }
     }
 }
-function New-SvcCol([double]$W) { $c = [Windows.Controls.ColumnDefinition]::new(); $c.Width = $(if ($W -gt 0) { [Windows.GridLength]::new($W) } else { [Windows.GridLength]::new(1, 'Star') }); $c }
 function New-SvcRow($S) {
     $b = [Windows.Controls.Border]::new(); $b.Style = $Window.FindResource('SvcRow'); $b.Padding = New-Thickness 10 5 6 5; $b.DataContext = $S
     $g = [Windows.Controls.Grid]::new(); foreach ($w in $SvcColW) { [void]$g.ColumnDefinitions.Add((New-SvcCol $w)) }
@@ -297,9 +238,32 @@ function Test-SvcVisible($S, [string]$Q) {
 }
 function Update-SvcList {
     $d = $SvcUI.Data; if (-not $d) { return }
-    # lignes reconstruites à chaque lecture (données neuves), puis filtrées par visibilité
+    # construction par tranches de 40 lignes (avant : ~280 lignes d'un bloc, « Interface bloquée 2,4 à 3,0 s » à
+    # l'ouverture de l'onglet) : la 1re tout de suite, la suite en priorité Background, l'interface se dessine et répond
+    # entre deux tranches ; une nouvelle construction annule la précédente (numéro de génération). Tri et compteurs une
+    # fois la liste complète.
+    $SvcUI.Gen = 1 + [int]$SvcUI.Gen
     $Ui.SvcList.Children.Clear(); $SvcUI.Rows = @{}
-    foreach ($s in $d) { [void]$Ui.SvcList.Children.Add((New-SvcRow $s)) }
+    $SvcUI.Pending = [Collections.Generic.Queue[object]]::new()
+    foreach ($s in @($d)) { if ($s) { $SvcUI.Pending.Enqueue($s) } }
+    Add-SvcRowChunk $SvcUI.Gen
+}
+function Add-SvcRowChunk([int]$Gen) {
+    if ($Gen -ne $SvcUI.Gen -or -not $SvcUI.Pending) { return }
+    $q = "$($Ui.SvcFind.Text)".Trim() -replace '[\[\]\*\?]', ''
+    $n = 0
+    while ($SvcUI.Pending.Count -and $n -lt 40) {
+        $s = $SvcUI.Pending.Dequeue(); $row = New-SvcRow $s
+        # filtre et recherche en cours appliqués dès la construction
+        $row.Visibility = $(if (Test-SvcVisible $s $q) { 'Visible' } else { 'Collapsed' })
+        [void]$Ui.SvcList.Children.Add($row); $n++
+    }
+    if ($SvcUI.Pending.Count) {
+        if (-not $SvcUI.Busy -and -not $SvcUI.Reading) { $Ui.SvcStatus.Text = 'Affichage des services... ({0} sur {1})' -f $SvcUI.Rows.Count, @($SvcUI.Data).Count }
+        [void]$Window.Dispatcher.BeginInvoke([Action[object]]{ param($g) try { Add-SvcRowChunk $g } catch { $SvcUI.Pending = $null; Write-Ignored 'Liste des services' $_ } }, [Windows.Threading.DispatcherPriority]::Background, [object]$Gen)
+        return
+    }
+    $SvcUI.Pending = $null
     Set-SvcOrder
     Update-SvcFilter
 }
@@ -315,8 +279,9 @@ function Update-SvcFilter {
     foreach ($p in @(@($Ui.SvcFOther, 'Other'), @($Ui.SvcFMs, 'Ms'), @($Ui.SvcFAll, 'All'))) { $p[0].Tag = $(if ($p[1] -eq $SvcUI.Scope) { 'on' } else { '' }) }
     $Ui.SvcFRun.Tag = $(if ($SvcUI.RunOnly) { 'on' } else { '' })
     $Ui.SvcEmpty.Text = $(if ($n) { '' } elseif ($q) { 'Aucun service pour cette recherche.' } else { 'Aucun service dans cette vue.' })
-    $Ui.SvcEmpty.Visibility = $(if ($n) { 'Collapsed' } else { 'Visible' })
-    if (-not $SvcUI.Busy -and -not $SvcUI.Reading) {
+    # construction par tranches en cours : ni « Aucun service » ni compteur partiel (repris à la fin de la construction)
+    $Ui.SvcEmpty.Visibility = $(if ($n -or $SvcUI.Pending) { 'Collapsed' } else { 'Visible' })
+    if (-not $SvcUI.Busy -and -not $SvcUI.Reading -and -not $SvcUI.Pending) {
         $run = @($d | Where-Object { $_.State -eq 'Running' }).Count
         $Ui.SvcStatus.Text = '{0} services affichés sur {1}  ·  {2} en cours  ·  lu {3}' -f $n, $d.Count, $run, (Format-Age $SvcUI.Stamp)
     }
@@ -374,10 +339,11 @@ function Invoke-SvcAction([string]$Name, [string]$Op) {
         }
         'enable' { $start = Get-SvcSavedStart $Name }
     }
-    $SvcUI.Busy = @{ Name = $Name; Op = $Op; Disp = $S.Disp; T0 = [DateTime]::Now }
+    # contrôle avant de marquer l'onglet occupé (avant : action refusée = onglet bloqué jusqu'au redémarrage de l'application)
     $deps = @(try { @((Get-Service -Name $Name -ErrorAction Stop).DependentServices | Where-Object { $_.Status -ne 'Stopped' } | ForEach-Object { $_.Name }) } catch { @() })
     $why = Test-SvcActionAllowed $Name $Op $deps $SvcCritical
     if ($why) { Write-UiLog ('Service « {0} » : {1}.' -f $S.Disp, $why) 'WARN'; Show-Info "Action refusée.`n`n$why"; return }
+    $SvcUI.Busy = @{ Name = $Name; Op = $Op; Disp = $S.Disp; T0 = [DateTime]::Now }
     $Sync.SvcActReq = @{ Name = $Name; Op = $Op; Start = $start; Critical = $SvcCritical }; $Sync.SvcActRes = $null
     foreach ($k in @($SvcUI.Rows.Keys)) { $SvcUI.Rows[$k].B1.IsEnabled = $false; $SvcUI.Rows[$k].B2.IsEnabled = $false }
     $Ui.SvcRefresh.IsEnabled = $false; $Ui.SvcProg.IsIndeterminate = $true; $Ui.SvcProg.Visibility = 'Visible'
@@ -391,7 +357,7 @@ function Invoke-SvcAction([string]$Name, [string]$Op) {
 function Update-SvcBusyText {
     $b = $SvcUI.Busy; if (-not $b) { if ($SvcUI.Timer) { $SvcUI.Timer.Stop() }; return }
     $v = $(switch ($b.Op) { 'start' { 'Démarrage' } 'stop' { 'Arrêt' } 'disable' { 'Désactivation' } default { 'Réactivation' } })
-    $Ui.SvcStatus.Text = '{0} de « {1} »  ·  {2:mm\:ss}' -f $v, $b.Disp, ([DateTime]::Now - $b.T0)
+    $Ui.SvcStatus.Text = '{0} de « {1} »  ·  {2}' -f $v, $b.Disp, (Format-Elapsed ([DateTime]::Now - $b.T0))
 }
 $BgJobDone['SvcAct'] = {
     $b = $SvcUI.Busy; $SvcUI.Busy = $null; if ($SvcUI.Timer) { $SvcUI.Timer.Stop() }

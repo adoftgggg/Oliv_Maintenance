@@ -30,9 +30,20 @@ function Compare-Ver([string]$A, [string]$B) {
 # « winget list » lu en tableau (colonnes repérées par la ligne d'en-tête au-dessus des tirets, en-têtes anglais ou
 # français) ; objets aux mêmes propriétés que Get-WinGetPackage (Id, Name, InstalledVersion, AvailableVersions,
 # IsUpdateAvailable, Source)
+# sortie lue par Diagnostics.Process en UTF-8 (avant : [Console]::OutputEncoding changé pour tout le processus pendant la
+# commande, sortie des autres tâches mal décodée au même moment) ; code de retour non nécessaire : tableau vide = échec
 function Get-WgCliList([string]$Wg) {
-    $old = [Console]::OutputEncoding; [Console]::OutputEncoding = [Text.Encoding]::UTF8
-    try { $lines = @(& $Wg list --accept-source-agreements --disable-interactivity 2>$null | ForEach-Object { ("$_" -split "`r")[-1] }) } finally { [Console]::OutputEncoding = $old }
+    $psi = [Diagnostics.ProcessStartInfo]::new($Wg, 'list --accept-source-agreements --disable-interactivity'); $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true; $psi.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+    $p = [Diagnostics.Process]::Start($psi)
+    try { $txt = $p.StandardOutput.ReadToEnd(); $p.WaitForExit() } finally { $p.Dispose() }
+    ConvertFrom-WgTable @($txt -split "`n" | ForEach-Object { ("$_".TrimEnd("`r") -split "`r")[-1] })
+}
+# tableau de « winget list » (lignes de texte) en objets. Colonne tronquée par winget (points de suspension finaux, console trop étroite) :
+# identifiant inutilisable (désinstallation, Store, entrée de désinstallation introuvables avec un identifiant coupé) ;
+# Truncated posé, ligne traitée comme « non gérée »
+function ConvertFrom-WgTable([string[]]$Lines) {
+    $lines = @($Lines)
     $d = -1; for ($i = 1; $i -lt $lines.Count; $i++) { if ($lines[$i] -match '^-{10,}\s*$') { $d = $i; break } }
     if ($d -lt 1) { return @() }
     $h = $lines[$d - 1]; $cols = @([regex]::Matches($h, '\S+') | ForEach-Object { @{ N = $_.Value; P = $_.Index } })
@@ -42,7 +53,8 @@ function Get-WgCliList([string]$Wg) {
     @(for ($i = $d + 1; $i -lt $lines.Count; $i++) {
         $l = $lines[$i]; if ($l.Length -lt $cols[2].P -or $l -match '^\d+ (upgrades|mises)') { continue }
         $av = $(if ($iAv -ge 0) { & $cut $l $iAv } else { '' })
-        [pscustomobject]@{ Name = (& $cut $l 0) -replace ('{0}$' -f [char]0x2026), ''; Id = & $cut $l 1; InstalledVersion = & $cut $l 2; AvailableVersions = @($(if ($av) { $av })); IsUpdateAvailable = [bool]$av; Source = $(if ($iSrc -ge 0) { & $cut $l $iSrc } else { $(if ($av) { 'winget' } else { '' }) }) }
+        $id = & $cut $l 1; $cutId = $id.EndsWith([string][char]0x2026)
+        [pscustomobject]@{ Name = (& $cut $l 0) -replace ('{0}$' -f [char]0x2026), ''; Id = $id; Truncated = $cutId; InstalledVersion = & $cut $l 2; AvailableVersions = @($(if ($av) { $av })); IsUpdateAvailable = [bool]$av; Source = $(if ($cutId) { '' } elseif ($iSrc -ge 0) { & $cut $l $iSrc } else { $(if ($av) { 'winget' } else { '' }) }) }
     })
 }
 function Get-NormName([string]$N) { ($N.ToLower() -replace '[^a-z0-9]', '') }
@@ -52,16 +64,20 @@ function Get-BaseName([string]$N) {
     $t = $t -replace '\s+v?\d+([._]\d+)+\S*.*$', '' -replace '\s+\(\s*\)', '' -replace '\s+-\s+[\p{L}]{2,}(-[\p{L}]{2,})?$', '' -replace '\s+(release|version)$', '' -replace '[\s\-_,]+$', ''
     $t.Trim()
 }
-$r = @{ Apps = @(); Error = $null; Stamp = $null; Installed = @(); WingetVer = $null }
+$r = @{ Apps = @(); Error = $null; Stamp = $null; Installed = @(); WingetVer = $null }; $cli = $false
 try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-    if (-not (Get-Module -ListAvailable -Name Microsoft.WinGet.Client)) {
+    # module chargé directement (avant : Get-Module -ListAvailable à chaque inventaire, parcours de tous les dossiers de
+    # modules) ; installé seulement s'il est réellement absent (présent mais refusé : erreur d'origine)
+    try { Import-Module Microsoft.WinGet.Client -ErrorAction Stop }
+    catch {
+        if (Get-Module -ListAvailable -Name Microsoft.WinGet.Client) { throw }
         $Sync.WgStatus = 'installation du module PowerShell Microsoft.WinGet.Client'
         if (-not (Get-PackageProvider -ListAvailable -Name NuGet -ErrorAction SilentlyContinue | Where-Object { $_.Version -ge [version]'2.8.5.201' })) { Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force -Scope AllUsers | Out-Null }
         Install-Module -Name Microsoft.WinGet.Client -Repository PSGallery -Scope AllUsers -Force -AllowClobber -ErrorAction Stop
         $r.Installed += 'module Microsoft.WinGet.Client'
+        Import-Module Microsoft.WinGet.Client -ErrorAction Stop
     }
-    Import-Module Microsoft.WinGet.Client -ErrorAction Stop
     $wg = Find-Winget
     if (-not $wg) {
         $Sync.WgStatus = 'enregistrement de winget'
@@ -100,7 +116,7 @@ try {
                         # module refusé mais winget en ligne de commande fonctionnel (constaté : le module passe par le service
                         # COM de winget, la commande non) : liste lue dans le tableau de « winget list »
                         $Sync.WgStatus = 'inventaire par winget en ligne de commande'
-                        $pkList = @(Get-WgCliList $wg)
+                        $pkList = @(Get-WgCliList $wg); $cli = $true
                         if (-not $pkList.Count) { throw 'catalogues winget injoignables depuis ce poste (même après réinitialisation des sources) : vérifier l''accès à cdn.winget.microsoft.com et storeedgefd.dsx.mp.microsoft.com (proxy, filtrage web, pare-feu), puis relancer la recherche.' }
                         $r.Installed += 'inventaire par winget en ligne de commande (module PowerShell refusé)'
                     }
@@ -129,12 +145,14 @@ try {
             $pp = "$($pk.Id)".Substring(5) -split '_'
             if ($pp.Count -ge 5) { $pfn = '{0}_{1}' -f $pp[0], $pp[-1] }
         }
-        [void]$apps.Add(@{ LocalId = "$($pk.Id)"; Name = "$($pk.Name)"; Id = "$($pk.Id)"; Src = $(if ($src) { 'winget' } elseif ($pfn) { 'store' } else { '' }); SrcLabel = $(if ($src -eq 'msstore' -or $pfn) { 'Microsoft Store' } elseif ($src) { 'winget' } else { 'non géré' }); From = $from; To = $to; Unknown = $unk; Pfn = $pfn; Match = $false })
+        # identifiant tronqué (repli en ligne de commande) : gardé pour l'affichage, jamais passé à winget
+        [void]$apps.Add(@{ LocalId = $(if ($pk.Truncated) { '' } else { "$($pk.Id)" }); Truncated = [bool]$pk.Truncated; Name = "$($pk.Name)"; Id = "$($pk.Id)"; Src = $(if ($src) { 'winget' } elseif ($pfn) { 'store' } else { '' }); SrcLabel = $(if ($src -eq 'msstore' -or $pfn) { 'Microsoft Store' } elseif ($src) { 'winget' } else { 'non géré' }); From = $from; To = $to; Unknown = $unk; Pfn = $pfn; Match = $false })
     }
     # logiciels que winget n'a pas rattachés à son catalogue (« non géré ») : recherche par nom normalisé dans le catalogue winget,
     # retenue seulement si un seul paquet correspond exactement ; mise à jour ensuite par « winget install » de ce paquet
     # simple lecture (onglet Mes applications sans inventaire) : ni correspondance avec le catalogue ni Microsoft Store
-    $todo = @($apps | Where-Object { -not $Sync.WgListOnly -and -not $_.Src -and $_.From -and $_.From -ne 'inconnue' -and $_.Name -and $_.Name -notmatch '\bKB\d{6,}' })
+    # repli en ligne de commande ($cli) : module refusé, chaque Find-WinGetPackage échouerait aussi (après le délai réseau)
+    $todo = @($apps | Where-Object { -not $cli -and -not $Sync.WgListOnly -and -not $_.Src -and $_.From -and $_.From -ne 'inconnue' -and $_.Name -and $_.Name -notmatch '\bKB\d{6,}' })
     $n = 0
     foreach ($a in $todo) {
         if ($Sync.WgCancel) { break }
@@ -193,7 +211,11 @@ try {
     # et plus). Le Store ne donne pas le numéro de la nouvelle version : catalogue en ligne interrogé ensuite, à défaut
     # « nouvelle version » ; numéro réel relu après installation.
     $stApps = @($apps | Where-Object { -not $Sync.WgListOnly -and $_.Src -eq 'store' -and -not $_.Drop })
-    if ($stApps.Count -and -not $Sync.WgCancel) {
+    # Store muet à la recherche précédente (délai dépassé, erreur) : pas de nouvel essai pendant 6 h (avant : 2 min d'attente
+    # non annulable à chaque recherche)
+    $storeSkip = $false; try { $storeSkip = $Sync.StoreFailAt -and ([DateTime]::Now - [DateTime]$Sync.StoreFailAt).TotalHours -lt 6 } catch { $null = $_ }
+    if ($stApps.Count -and $storeSkip) { $r.StoreSkipped = $true }
+    if ($stApps.Count -and -not $Sync.WgCancel -and -not $storeSkip) {
         $Sync.WgStatus = 'recherche des mises à jour du Microsoft Store'
         try {
             [void][Reflection.Assembly]::LoadWithPartialName('System.Runtime.WindowsRuntime')
@@ -201,11 +223,26 @@ try {
             $ot = [Windows.ApplicationModel.Store.Preview.InstallControl.AppUpdateOptions, Windows.ApplicationModel.Store.Preview.InstallControl, ContentType = WindowsRuntime]
             $itT = [Windows.ApplicationModel.Store.Preview.InstallControl.AppInstallItem, Windows.ApplicationModel.Store.Preview.InstallControl, ContentType = WindowsRuntime]
             $lt = [Collections.Generic.IReadOnlyList`1].MakeGenericType($itT)
-            $asTask = @([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0].MakeGenericMethod($lt)
+            # AsTask avec jeton d'annulation : opération WinRT arrêtée dans le service à l'annulation ou au délai dépassé
+            $cts = [Threading.CancellationTokenSource]::new()
+            $asTask = @([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 2 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' -and $_.GetParameters()[1].ParameterType -eq [Threading.CancellationToken] })[0]
+            $tok = $true
+            if (-not $asTask) { $tok = $false; $asTask = @([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0] }
+            $asTask = $asTask.MakeGenericMethod($lt)
             $mgr = [Activator]::CreateInstance($mt); $opt = [Activator]::CreateInstance($ot)
             $opt.AutomaticallyDownloadAndInstallUpdateIfFound = $false; $opt.AllowForcedAppRestart = $false
-            $t = $asTask.Invoke($null, @($mgr.SearchForAllUpdatesAsync('', 'Oliv_Maintenance', $opt)))
-            if (-not $t.Wait(120000)) { throw 'pas de réponse du Store en 2 minutes' }
+            $op = $mgr.SearchForAllUpdatesAsync('', 'Oliv_Maintenance', $opt)
+            $t = $(if ($tok) { $asTask.Invoke($null, @($op, $cts.Token)) } else { $asTask.Invoke($null, @($op)) })
+            # attente par pas de 500 ms : « Annuler la recherche » pris en compte, 45 s au plus (avant : Wait de 2 min d'un bloc)
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            while (-not $t.Wait(500)) {
+                if ($Sync.WgCancel -or $sw.Elapsed.TotalSeconds -ge 45) { try { $cts.Cancel() } catch { $null = $_ }; break }
+            }
+            if ("$($t.Status)" -ne 'RanToCompletion') {
+                if ($Sync.WgCancel) { throw 'recherche annulée' }
+                $Sync.StoreFailAt = [DateTime]::Now; throw 'pas de réponse du Store en 45 s, nouvel essai dans 6 h'
+            }
+            $Sync.StoreFailAt = $null
             $found = @{}; foreach ($it in @($t.Result)) { if ($it) { $found["$($it.PackageFamilyName)"] = "$($it.ProductId)" } }
             foreach ($a in $stApps) { if ($found.ContainsKey("$($a.Pfn)")) { $a.To = 'non publiée'; $a.StoreId = $found["$($a.Pfn)"] } }
             # numéro de version : catalogue en ligne du Store (displaycatalog, non documenté, recherche par nom de famille de
@@ -245,14 +282,22 @@ try {
                 }
             }
             $r.StoreUpd = @($stApps | Where-Object { $_.To }).Count
-        } catch { $e = $_.Exception; while ($e.InnerException) { $e = $e.InnerException }; $r.StoreError = $e.Message }
+        } catch {
+            $e = $_.Exception; while ($e.InnerException) { $e = $e.InnerException }; $r.StoreError = $e.Message
+            if (-not $Sync.WgCancel) { $Sync.StoreFailAt = [DateTime]::Now }
+        }
     }
     $r.Apps = @($apps | Where-Object { -not $_.Drop } | Sort-Object { $_.Name })
     # entrées écartées (doublons d'un paquet déjà géré) : mémorisées pour que l'actualisation de la liste ne les fasse pas réapparaître
     $r.Dropped = @($apps | Where-Object { $_.Drop } | ForEach-Object { "$($_.LocalId)" })
     # noms des paquets Appx réellement installés (tous les comptes) : une application n'est dite « préinstallée par Windows »
     # (Get-SoftAppx) sur la foi d'un identifiant winget que si le paquet Appx de ce nom existe. $null = liste inconnue
-    try { $r.Appx = @(Get-AppxPackage -AllUsers -ErrorAction Stop | ForEach-Object { "$($_.Name)" } | Sort-Object -Unique) } catch { $r.Appx = $null }
+    # simple lecture de la liste : noms repris de l'inventaire précédent s'ils ont moins d'1 h (Get-AppxPackage -AllUsers
+    # complet : plusieurs secondes de processeur à chaque actualisation de Mes applications)
+    $pv = $Sync.WgPrev; $pAt = $null
+    if ($Sync.WgListOnly -and $pv -and $null -ne $pv.Appx -and $pv.AppxAt) { try { $pAt = [DateTime]$pv.AppxAt } catch { $pAt = $null } }
+    if ($pAt -and ([DateTime]::Now - $pAt).TotalHours -lt 1) { $r.Appx = @($pv.Appx); $r.AppxAt = "$($pv.AppxAt)" }
+    else { try { $r.Appx = @(Get-AppxPackage -AllUsers -ErrorAction Stop | ForEach-Object { "$($_.Name)" } | Sort-Object -Unique); $r.AppxAt = [DateTime]::Now.ToString('o') } catch { $r.Appx = $null } }
     # revue 1.20.16, H-09 : application lancée avec un autre compte administrateur que l'utilisateur de la session. winget
     # n'inventorie que les applications MSIX du compte administrateur : les applications préinstallées (liste $AppxCatalog)
     # présentes seulement chez l'utilisateur manquaient au filtre Bloatwares. Complétées par Get-AppxPackage -User.
@@ -291,20 +336,33 @@ try {
     }
 } catch { $r.Error = $_.Exception.Message }
 $r.Stamp = [DateTime]::Now
-if (-not $Sync.WgCancel) { $Sync.WgResult = $r }
+# inventaire sérialisé ici (ConvertTo-Json de ~130 tables : lent en 5.1, avant fait sur le fil d'interface), enregistré tel
+# quel par Save-SoftInventory -Arrived à l'arrivée du résultat
+$Sync.WgJson = $null
+if (-not $Sync.WgCancel) {
+    try { $o = @{} + $r; $o.Stamp = $r.Stamp.ToString('o'); $Sync.WgJson = @{ Ticks = $r.Stamp.Ticks; Text = (ConvertTo-Json -InputObject $o -Depth 4) } } catch { $Sync.WgJson = $null }
+    $Sync.WgResult = $r
+}
 $Sync.WgRunning = $false
 '@
-$SoftUI = @{ Sel = @{}; Filter = 'Upd' }
+$SoftUI = @{ Filter = 'Upd' }
 $SoftFile = Join-Path (Get-LogPath 'Etat') 'logiciels.json'
 # inventaire enregistré (logiciels.json, écriture atomique) : $Sync.WgResult est une table après une recherche, un objet
 # relu du fichier sinon. « @{} + objet » échouait sur ce dernier : après une mise à jour, une désinstallation ou le retrait
 # d'une entrée lancés depuis la liste en cache, le fichier n'était plus réécrit et les logiciels réapparaissaient.
-function Save-SoftInventory([string]$What = 'Enregistrement de l''inventaire des logiciels') {
+# -Arrived : résultat tel qu'arrivé de la tâche, texte JSON déjà produit en arrière-plan ($Sync.WgJson, même horodatage) ;
+# sinon (inventaire modifié depuis : mise à jour, désinstallation, entrée retirée) sérialisé ici
+function Save-SoftInventory([string]$What = 'Enregistrement de l''inventaire des logiciels', [switch]$Arrived) {
     $r = $Sync.WgResult; if (-not $r) { return }
     try {
-        $o = ConvertTo-StateTable $r
-        $o.Stamp = ([DateTime]$r.Stamp).ToString('o')
-        Write-FileAtomic $SoftFile (ConvertTo-Json -InputObject $o -Depth 4)
+        $j = $Sync.WgJson
+        if ($Arrived -and $j -and $j.Text -and $r.Stamp -is [DateTime] -and [long]$j.Ticks -eq $r.Stamp.Ticks) { $txt = $j.Text }
+        else {
+            $o = ConvertTo-StateTable $r
+            $o.Stamp = ([DateTime]$r.Stamp).ToString('o')
+            $txt = ConvertTo-Json -InputObject $o -Depth 4
+        }
+        Write-FileAtomic $SoftFile $txt
     } catch { Write-Ignored $What $_ }
 }
 $SoftExclFile = Join-Path (Get-LogPath 'Etat') 'logiciels-exclus.json'
@@ -347,7 +405,8 @@ function Get-SoftUpdate {
 }
 # date de la dernière recherche complète des mises à jour (une actualisation de la liste ne la change pas)
 function Get-SoftSearchStamp($R) { $(if ($R.SearchStamp) { $R.SearchStamp } else { $R.Stamp }) }
-function Start-SoftSearch([switch]$ListOnly) {
+# -NoView : vue redessinée par l'appelant (Set-SoftScope), pas ici (avant : vue complète refaite 2 fois de suite)
+function Start-SoftSearch([switch]$ListOnly, [switch]$NoView) {
     Close-BgJob
     if ($Sync.WgRunning -or $BgJobs.ContainsKey('Soft')) { return }
     $SoftUI.Done = $null
@@ -364,7 +423,7 @@ function Start-SoftSearch([switch]$ListOnly) {
     # recherche des mises à jour : analyse des logiciels hors winget et Microsoft Store lancée en même temps, sur la liste
     # déjà connue (logiciels nouveaux repris à la fin de la recherche, BgJobDone Soft)
     if (-not $ListOnly -and $Sync.WgPrev) { try { Start-SoftExtra } catch { Write-Ignored 'Analyse des logiciels hors winget' $_ } }
-    Update-SoftCard; Update-SoftView
+    Update-SoftCard; if (-not $NoView) { Update-SoftView }
 }
 function Stop-SoftSearch {
     if (-not $Sync.WgRunning -or $Sync.WgCancel) { return }
@@ -382,21 +441,25 @@ function Test-SoftCardDue([string]$Sig, [bool]$Shown) {
     $true
 }
 function Test-SoftCardShown { $Window.IsVisible -and $Window.WindowState -ne 'Minimized' -and ($Ui.PageMaint.Visibility -eq 'Visible' -or $Ui.PageApps.Visibility -eq 'Visible') }
-# carte de Maintenance : résumé du dernier inventaire
+# arrivée d'un inventaire (enregistrement, journal, vue) et libellé « Mettre à jour (N) » de l'onglet Applications
 function Update-SoftCard {
-    if (-not $SoftUI.CardText) { return }
     $r = $Sync.WgResult
     # nouveau résultat : enregistrement, journal, rafraîchissement de la fenêtre
     if (-not $Sync.WgRunning -and $r -and $r.Stamp -and "$($r.Stamp)" -ne "$($SoftUI.Shown)") {
         $SoftUI.Shown = $r.Stamp
         if ($SoftUI.Fresh) {
-            Save-SoftInventory
+            Save-SoftInventory -Arrived
             # actualisation de la liste (Mes applications) : enregistrée, sans nouveau bilan d'inventaire dans le journal
             if (-not $r.ListMerge) {
                 $up = @(Get-SoftUpdate)
-                $sum = $(if ($r.Error) { "Inventaire des logiciels impossible : $($r.Error)" } else { 'Inventaire des logiciels : {0} {1}, {2} {3}{4}{5}.' -f @($r.Apps).Count, (Get-Plural @($r.Apps).Count 'logiciel' 'logiciels'), $up.Count, (Get-Plural $up.Count 'mise à jour disponible' 'mises à jour disponibles'),  '', $(if (@($r.Installed).Count) { ' (installé au préalable : ' + (@($r.Installed) -join ', ') + ')' } else { '' }) })
+                $sum = $(if ($r.Error) { "Inventaire des logiciels impossible : $($r.Error)" } else { 'Inventaire des logiciels : {0} {1}, {2} {3}{4}.' -f @($r.Apps).Count, (Get-Plural @($r.Apps).Count 'logiciel' 'logiciels'), $up.Count, (Get-Plural $up.Count 'mise à jour disponible' 'mises à jour disponibles'), $(if (@($r.Installed).Count) { ' (installé au préalable : ' + (@($r.Installed) -join ', ') + ')' } else { '' }) })
                 Write-UiLog $sum $(if ($r.Error) { 'WARN' } else { 'INFO' })
-                if ($r.StoreError) { Write-UiLog "Microsoft Store : recherche des mises à jour impossible ($($r.StoreError))." 'WARN' }
+                # échec du Store : une ligne au Journal par session, les suivantes dans le fichier seulement
+                if ($r.StoreError) {
+                    $sm = "Microsoft Store : recherche des mises à jour impossible ($($r.StoreError))."
+                    if ($SoftUI.StoreErrShown) { Write-FileLog $sm 'WARN' } else { $SoftUI.StoreErrShown = $true; Write-UiLog $sm 'WARN' }
+                }
+                elseif ($r.StoreSkipped) { Write-FileLog 'Microsoft Store : recherche des mises à jour sautée (pas de réponse à une recherche des 6 dernières heures).' 'APP' }
                 foreach ($n in @($r.StoreNotes)) { if ($n) { Write-UiLog "Microsoft Store - $n" 'INFO' } }
                 Add-SessionEvent 'Logiciels' 'Recherche des mises à jour des logiciels' $(if ($r.Error) { "impossible : $($r.Error)" } else { '{0} {1}, {2} {3}' -f @($r.Apps).Count, (Get-Plural @($r.Apps).Count 'logiciel' 'logiciels'), $up.Count, (Get-Plural $up.Count 'mise à jour disponible' 'mises à jour disponibles') }) $(if ($r.Error) { 'error' } elseif ($up.Count) { 'warn' } else { 'ok' })
                 $lines = @($sum) + @($up | ForEach-Object { '   {0} [{1} {2}] : {3} > {4}{5}' -f $_.Name, $_.SrcLabel, $_.Id, $_.From, $_.To, $(if ($SoftExcl[(Get-SoftKey $_)]) { '  (exclu)' } else { '' }) })
@@ -409,11 +472,13 @@ function Update-SoftCard {
                 }
             }
         }
-        $SoftUI.Fresh = $true
-        Update-SoftView
-        # bandeau dans la fenêtre + notification Windows dès la fin de la recherche (sans attendre la ronde des alertes)
-        try { Update-SoftUpdBanner; if (-not $r.ListMerge) { Watch-PcAlert } } catch { Write-Ignored 'Bandeau des mises à jour des logiciels' $_ }
-        try { Update-AppsInstalledFromInv } catch { Write-Ignored 'Catalogue Applications (badges Installé)' $_ }
+        $SoftUI.Fresh = $true; $Sync.WgJson = $null
+        # suite découpée en opérations distinctes du répartiteur, hors du passage du minuteur (clics et rendu traités entre
+        # deux ; avant : tout d'un bloc, « Interface bloquée 2,5 à 3,3 s (logiciels) ») : vue, bandeau et notification
+        # dès la fin de la recherche (sans attendre la ronde des alertes), badges « Installé » du catalogue
+        Invoke-OutOfTick { try { Update-SoftView } catch { Write-Ignored 'Liste des logiciels' $_ } }
+        Invoke-OutOfTick { param($x) try { Update-SoftUpdBanner; if (-not $x.L) { Watch-PcAlert } } catch { Write-Ignored 'Bandeau des mises à jour des logiciels' $_ } } @{ L = [bool]$r.ListMerge }
+        Invoke-OutOfTick { try { Update-AppsInstalledFromInv } catch { Write-Ignored 'Catalogue Applications (badges Installé)' $_ } }
     }
     # fenêtre Logiciels : état relu pendant une recherche et au début / à la fin d'une tâche (avant : chaque seconde pendant
     # toute tâche, DISM de 30 min compris ; la mise à jour des logiciels a son propre rafraîchissement, 90-minuteur.ps1)
@@ -425,13 +490,7 @@ function Update-SoftCard {
     # dernière recherche). Avant : chaque seconde, fenêtre réduite ou masquée comprise.
     if (-not (Test-SoftCardDue (Get-SoftCardSig $r ([bool]$Sync.WgRunning) $SoftExcl) (Test-SoftCardShown))) { return }
     $up = @(Get-SoftUpdate | Where-Object { -not $SoftExcl[(Get-SoftKey $_)] })
-    $txt = $(if ($Sync.WgRunning) { 'Recherche en cours...' } elseif (-not $r) { 'Aucun inventaire : ouvrir pour lancer la recherche.' } elseif ($r.Error) { 'Dernière recherche impossible : ' + $r.Error } else {
-        $age = try { Format-Age ([DateTime](Get-SoftSearchStamp $r)) } catch { '' }
-        '{0} {1}, {2}  ·  dernière recherche : {3}' -f @($r.Apps).Count, (Get-Plural @($r.Apps).Count 'logiciel' 'logiciels'), $(if ($up.Count) { '{0} {1}' -f $up.Count, (Get-Plural $up.Count 'mise à jour disponible' 'mises à jour disponibles') } else { 'tous à jour' }), $age })
-    if ($SoftUI.CardText.Text -ne $txt) { $SoftUI.CardText.Text = $txt }
     $mt = $(if ($up.Count) { "Mettre à jour ($($up.Count))" } else { 'Mettre à jour' }); if ($Ui.AppsModeUpdTxt.Text -ne $mt) { $Ui.AppsModeUpdTxt.Text = $mt }
-    # couleurs d'état communes aux 3 cartes de mises à jour : à faire = orange, à jour = vert, en cours / inconnu = gris
-    $SoftUI.CardText.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $(if ($Sync.WgRunning -or -not $r -or $r.Error) { 'MutedBrush' } elseif ($up.Count) { 'WarnFgBrush' } else { 'OkFgBrush' }))
     if (-not $Sync.WgRunning -and $up.Count -ne [int]$UpdBanner.N) { try { Update-SoftUpdBanner } catch { Write-Ignored 'Bandeau des mises à jour des logiciels' $_ } }
 }
 $SoftXaml = @'
@@ -509,7 +568,6 @@ $SoftXaml = @'
       <ProgressBar x:Name="Prog" DockPanel.Dock="Bottom" Height="4" Margin="0,6,0,0" IsIndeterminate="True" Visibility="Collapsed" Foreground="{DynamicResource AccentBrush}" Background="Transparent" BorderThickness="0"/>
       <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
         <Button x:Name="HistClear" Content="Vider l'historique" Style="{DynamicResource WarnBtn}" Height="30" Margin="6,0,0,0" Visibility="Collapsed"/>
-        <Button x:Name="RunStop" Content="Interrompre" Style="{DynamicResource WarnBtn}" Height="30" Margin="6,0,0,0" Visibility="Collapsed"/>
         <Button x:Name="Run" Style="{DynamicResource PrimaryBtn}" Height="30" Margin="6,0,0,0" IsEnabled="False" MaxWidth="440"/>
       </StackPanel>
       <!-- zoom propre à la fenêtre (Ctrl + molette, Ctrl + / Ctrl -, Ctrl + 0, clic sur le pourcentage : 100 %) -->

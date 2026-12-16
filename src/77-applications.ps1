@@ -204,7 +204,7 @@ function Invoke-AppsPortable {
     # avancement : application en cours, étape, temps écoulé
     if (-not $AppsUI.PortTimer) {
         $AppsUI.PortTimer = [Windows.Threading.DispatcherTimer]::new(); $AppsUI.PortTimer.Interval = [TimeSpan]::FromMilliseconds(500)
-        $AppsUI.PortTimer.Add_Tick({ $s = $Sync.Port; if ($s -and $s.Name) { $Ui.AppsStatus.Text = 'Version portable de {0} : {1}  ·  {2:mm\:ss}' -f $s.Name, $s.Phase, ([DateTime]::Now - $s.T0) } })
+        $AppsUI.PortTimer.Add_Tick({ $s = $Sync.Port; if ($s -and $s.Name) { $Ui.AppsStatus.Text = 'Version portable de {0} : {1}  ·  {2}' -f $s.Name, $s.Phase, (Format-Elapsed ([DateTime]::Now - $s.T0)) } })
     }
     $AppsUI.PortTimer.Start()
 }
@@ -220,7 +220,7 @@ $BgJobDone['Port'] = {
     }
     if (-not $res.Count) { $ko += 'tâche interrompue' }
     Update-AppsSelection
-    $Ui.AppsStatus.Text = $(if (-not $ko.Count) { 'Version portable lancée : {0}  ·  copie gardée 30 jours dans {1}' -f ($ok -join ', '), $PortableRoot } else { 'Version portable : {0} lancée(s), échec pour {1}' -f $ok.Count, ($ko -join ' ; ') })
+    $Ui.AppsStatus.Text = $(if (-not $ko.Count) { 'Version portable lancée : {0}  ·  copie gardée 30 jours dans {1}' -f ($ok -join ', '), $PortableRoot } else { 'Version portable : {0} {1}, échec pour {2}' -f $ok.Count, (Get-Plural $ok.Count 'lancée' 'lancées'), ($ko -join ' ; ') })
     if ($ko.Count) { Show-Info ("Ouverture en version portable impossible :`n`n" + ($ko -join "`n")) 'Warn' }
 }
 $AppsUI = @{ Built = $false; Tiles = @{}; Sel = [Collections.Generic.HashSet[string]]::new(); Installed = $null; Cat = ''; IconDir = (Join-Path (Get-LogPath 'Etat') 'icones') }
@@ -251,7 +251,7 @@ function New-AppTile($A, [string]$Cat) {
     $tx = [Windows.Controls.StackPanel]::new(); $tx.VerticalAlignment = 'Center'; $tx.Margin = New-Thickness 12 0 22 0
     [Windows.Controls.Grid]::SetColumn($tx, 1)
     $n = New-Text "$($A[0])"; $n.FontSize = 14; $n.FontWeight = [Windows.FontWeights]::SemiBold; $n.TextWrapping = 'NoWrap'; $n.TextTrimming = 'CharacterEllipsis'
-    $d = New-Text "$($A[3])" 'Muted'; $d.FontSize = 12; $d.TextWrapping = 'NoWrap'; $d.TextTrimming = 'CharacterEllipsis'; $d.Margin = New-Thickness 0 2 0 0
+    $d = New-Text "$($A[3])" 'Muted'; $d.TextWrapping = 'NoWrap'; $d.TextTrimming = 'CharacterEllipsis'; $d.Margin = New-Thickness 0 2 0 0
     [void]$tx.Children.Add($n); [void]$tx.Children.Add($d); [void]$g.Children.Add($tx)
     # coche de sélection en haut à droite
     $ck = [Windows.Controls.Border]::new(); $ck.Width = 20; $ck.Height = 20; $ck.CornerRadius = [Windows.CornerRadius]::new(10)
@@ -354,7 +354,7 @@ function Update-AppsFilter {
 function Set-AppsIcon {
     foreach ($o in $AppsUI.Tiles.Values) {
         if ($o.IconReal) { continue }
-        $b = Join-Path $AppsUI.IconDir ($o.Id -replace '[^\w.+-]', '_')
+        $b = [IO.Path]::Combine($AppsUI.IconDir, ($o.Id -replace '[^\w.+-]', '_'))
         $real = [IO.File]::Exists("$b.app.png")
         # banque embarquée : icône nette tout de suite, sans téléchargement (remplacée par l'icône réelle une fois installé)
         # version actualisée de la banque (téléchargée en arrière-plan) prioritaire sur la version embarquée
@@ -383,24 +383,24 @@ function Set-AppsIcon {
 function Start-AppsIconDownload {
     if ($BgJobs.ContainsKey('AppsIcons')) { return }
     $todo = @(foreach ($o in $AppsUI.Tiles.Values) {
-            $f = Join-Path $AppsUI.IconDir (($o.Id -replace '[^\w.+-]', '_') + '.png')
+            $f = [IO.Path]::Combine($AppsUI.IconDir, (($o.Id -replace '[^\w.+-]', '_') + '.png'))
             # favicon absent, ou générique (16 px) téléchargé il y a plus de 7 jours : nouvel essai
             $old = $(if ([IO.File]::Exists($f)) { $fi = [IO.FileInfo]::new($f); $fi.Length -lt 200 -and $fi.LastWriteTime -lt [DateTime]::Now.AddDays(-7) } else { $true })
             if ($old -and -not $AppIconBank.ContainsKey($o.Id)) { @{ F = $f; D = "$($o.A[2])" } } })
     # programmes installés sans icône réelle extraite : nom de la vignette cherché dans les entrées de désinstallation
     $real = @(foreach ($o in $AppsUI.Tiles.Values) {
-            $b = Join-Path $AppsUI.IconDir ($o.Id -replace '[^\w.+-]', '_')
+            $b = [IO.Path]::Combine($AppsUI.IconDir, ($o.Id -replace '[^\w.+-]', '_'))
             if ($AppsUI.Installed -and $AppsUI.Installed.Contains($o.Id) -and -not [IO.File]::Exists("$b.app.png")) { @{ F = "$b.app.png"; N = "$($o.A[0])" } } })
     # banque : icônes réactualisées depuis le dépôt source (30 jours au plus)
     $bank = @(foreach ($o in $AppsUI.Tiles.Values) {
             if (-not $AppIconSrc.ContainsKey($o.Id)) { continue }
-            $f = Join-Path $AppsUI.IconDir (($o.Id -replace '[^\w.+-]', '_') + '.bank.png')
+            $f = [IO.Path]::Combine($AppsUI.IconDir, (($o.Id -replace '[^\w.+-]', '_') + '.bank.png'))
             if (-not [IO.File]::Exists($f) -or [IO.File]::GetLastWriteTime($f) -lt [DateTime]::Now.AddDays(-30)) { @{ F = $f; S = $AppIconSrc[$o.Id] } } })
     if (-not $todo.Count -and -not $real.Count -and -not $bank.Count) { return }
     $Sync.AppsIconTodo = $todo; $Sync.AppsIconReal = $real; $Sync.AppsIconBank = $bank; $Sync.AppsIconDir = $AppsUI.IconDir
     Start-BgJob 'AppsIcons' @'
 [void][IO.Directory]::CreateDirectory($Sync.AppsIconDir)
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 $wc = [Net.WebClient]::new()
 foreach ($x in @($Sync.AppsIconTodo)) {
     try { $wc.DownloadFile(('https://www.google.com/s2/favicons?domain={0}&sz=64' -f [uri]::EscapeDataString(($x.D -split '/')[0])), $x.F) } catch {}
@@ -456,9 +456,9 @@ function Update-AppsInstalledFromInv {
 function Start-AppsInventory {
     if ($Sync.WgResult -and @($Sync.WgResult.Apps).Count) {
         Update-AppsInstalledFromInv
-        # liste enregistrée affichée : relecture des applications installées en arrière-plan (au plus toutes les 2 min),
+        # liste enregistrée affichée : relecture des applications installées en arrière-plan (au plus toutes les 10 min),
         # badges « Installé » actualisés à l'arrivée (Update-SoftCard > Update-AppsInstalledFromInv)
-        if (-not $Sync.WgRunning -and -not $Sync.Running -and (-not $SoftUI.ListRead -or ([DateTime]::Now - $SoftUI.ListRead).TotalMinutes -ge 2)) { Start-SoftSearch -ListOnly }
+        if (-not $Sync.WgRunning -and -not $Sync.Running -and (-not $SoftUI.ListRead -or ([DateTime]::Now - $SoftUI.ListRead).TotalMinutes -ge 10)) { Start-SoftSearch -ListOnly }
         return
     }
     if ($BgJobs.ContainsKey('AppsInv')) { return }

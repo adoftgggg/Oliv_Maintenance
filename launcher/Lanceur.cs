@@ -200,7 +200,7 @@ namespace _OlivM
         }
         static bool DeepOk(string root)
         {
-            try { return AppDir.Check(root, 20000) == null; } catch { return false; }
+            try { return AppDir.Check(root, 200000) == null; } catch { return false; }
         }
     }
 }

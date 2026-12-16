@@ -70,10 +70,14 @@ function Stop-ServiceWait([string[]]$Names) {
 }
 # cause d'un échec de démarrage : code Win32 du service et dernier événement 7000 / 7001 / 7023 / 7024 / 7031 du journal Système
 function Get-ServiceFailText([string]$Name) {
-    $t = @()
+    $t = @(); $w = $null
     try { $w = Get-CimInstance Win32_Service -Filter "Name='$Name'" -ErrorAction Stop; $t += 'état {0}, code de sortie {1}{2}, démarrage {3}' -f $w.State, $w.ExitCode, $(if ($w.ServiceSpecificExitCode) { " / spécifique $($w.ServiceSpecificExitCode)" } else { '' }), $w.StartMode } catch { $null = $_ }
+    # événement du service demandé (nom court ou nom affiché), parmi les 50 derniers (avant : filtre figé sur Windows Update
+    # et 5 événements lus avant le filtre, cause de wuauserv attribuée à bits ou cryptsvc)
+    $dn = $(if ($w -and "$($w.DisplayName)") { "$($w.DisplayName)" } else { $Name })
+    $pat = '(?i)\b(' + [regex]::Escape($Name) + '|' + [regex]::Escape($dn) + ')\b'
     try {
-        $e = Get-WinEvent -LogName System -FilterXPath "*[System[Provider[@Name='Service Control Manager'] and (EventID=7000 or EventID=7001 or EventID=7023 or EventID=7024 or EventID=7031) and TimeCreated[timediff(@SystemTime) <= 600000]]]" -MaxEvents 5 -ErrorAction Stop | Where-Object { "$($_.Message)" -match 'wuauserv|Windows Update' } | Select-Object -First 1
+        $e = Get-WinEvent -LogName System -FilterXPath "*[System[Provider[@Name='Service Control Manager'] and (EventID=7000 or EventID=7001 or EventID=7023 or EventID=7024 or EventID=7031) and TimeCreated[timediff(@SystemTime) <= 600000]]]" -MaxEvents 50 -ErrorAction Stop | Where-Object { "$($_.Message)" -match $pat } | Select-Object -First 1
         if ($e) { $t += ('événement {0} : {1}' -f $e.Id, (("$($e.Message)" -split "`r?`n")[0])) }
     } catch { $null = $_ }
     $t -join ' ; '
@@ -205,11 +209,11 @@ function Invoke-Task_WuInstall {
                         # état toujours affiché (avant : rien tant que Windows ne donnait pas la taille, impression de blocage) :
                         # Mo reçus si la taille est connue, sinon pourcentage de Windows Update, temps écoulé dans tous les cas
                         $el = [DateTime]::Now - $t0
-                        $Sync.Status = 'Mise à jour {0}/{1}  {2}  -  téléchargement {3}  ·  {4:mm\:ss}' -f $i, $n, $(if ($kb) { $kb } else { '' }), $(if ($tot -gt 0) { '{0:N1} / {1:N1} Mo ({2:N0} %)' -f ($done / 1MB), ($tot / 1MB), (100 * $done / $tot) } elseif ($pc -ge 0) { "$pc %" } else { 'en préparation' }), $el
+                        $Sync.Status = 'Mise à jour {0}/{1}  {2}  -  téléchargement {3}  ·  {4}' -f $i, $n, $(if ($kb) { $kb } else { '' }), $(if ($tot -gt 0) { '{0:N1} / {1:N1} Mo ({2:N0} %)' -f ($done / 1MB), ($tot / 1MB), (100 * $done / $tot) } elseif ($pc -ge 0) { "$pc %" } else { 'en préparation' }), (Format-Elapsed $el)
                         if ($tot -gt 0) { $Sync.TaskPct = 100 * ($i - 1 + 0.5 * $done / $tot) / $n } elseif ($pc -ge 0) { $Sync.TaskPct = 100 * ($i - 1 + 0.5 * $pc / 100) / $n }
                         $cp = $(if ($tot -gt 0) { [int](100 * $done / $tot) } else { $pc })
                         if (($cp -ge 0 -and [math]::Floor($cp / 10) -ne [math]::Floor($lastPc / 10)) -or ([DateTime]::Now - $lastLog).TotalMinutes -ge 2) {
-                            Write-TaskLog ('   Téléchargement : {0}{1:mm\:ss} écoulées.' -f $(if ($cp -ge 0) { "$cp %, " } else { '' }), $el); $lastPc = $cp; $lastLog = [DateTime]::Now
+                            Write-TaskLog ('   Téléchargement : {0}{1} écoulées.' -f $(if ($cp -ge 0) { "$cp %, " } else { '' }), (Format-Elapsed $el)); $lastPc = $cp; $lastLog = [DateTime]::Now
                         }
                         Start-Sleep -Milliseconds 500
                     }
@@ -233,11 +237,11 @@ function Invoke-Task_WuInstall {
                 while (-not $job.IsCompleted) {
                     $pc = -1; try { $pc = [int]$job.GetProgress().CurrentUpdatePercentComplete } catch { $pc = -1 }
                     $el = [DateTime]::Now - $t0
-                    $Sync.Status = 'Mise à jour {0}/{1}  {2}  -  installation{3} {4}  ·  {5:mm\:ss}' -f $i, $n, $(if ($kb) { $kb } else { '' }), $Tag, $(if ($pc -ge 0) { "$pc %" } else { '' }), $el
+                    $Sync.Status = 'Mise à jour {0}/{1}  {2}  -  installation{3} {4}  ·  {5}' -f $i, $n, $(if ($kb) { $kb } else { '' }), $Tag, $(if ($pc -ge 0) { "$pc %" } else { '' }), (Format-Elapsed $el)
                     if ($pc -ge 0) { $Sync.TaskPct = 100 * ($i - 0.5 + 0.5 * $pc / 100) / $n }
                     # ligne au Journal à chaque palier de 10 % et au moins toutes les 2 min : preuve que l'installation avance
                     if (($pc -ge 0 -and [math]::Floor($pc / 10) -ne [math]::Floor($lastPct / 10)) -or ([DateTime]::Now - $lastLog).TotalMinutes -ge 2) {
-                        Write-TaskLog ('   Installation : {0}{1:mm\:ss} écoulées.' -f $(if ($pc -ge 0) { "$pc %, " } else { '' }), $el); $lastPct = $pc; $lastLog = [DateTime]::Now
+                        Write-TaskLog ('   Installation : {0}{1} écoulées.' -f $(if ($pc -ge 0) { "$pc %, " } else { '' }), (Format-Elapsed $el)); $lastPct = $pc; $lastLog = [DateTime]::Now
                     }
                     Start-Sleep -Milliseconds 500
                 }
@@ -488,7 +492,9 @@ function Invoke-Task_NetCheck {
             $warn += 'portail captif ou proxy'
         }
     } catch { Write-TaskLog "Test de connectivité Windows : échec ($($_.Exception.Message))." 'ERROR'; $fail += 'accès HTTP' }
-    $px = @(Invoke-Capture "$env:windir\System32\netsh.exe" 'winhttp show proxy' | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
+    # variable intermédiaire : Invoke-Capture renvoie , $tableau (un seul élément dans un pipeline)
+    $raw = Invoke-Capture "$env:windir\System32\netsh.exe" 'winhttp show proxy'
+    $px = @($raw | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
     if ($px) { Write-TaskLog ('Proxy WinHTTP : ' + ($px[-1])) }
     if ($fail.Count) { Write-TaskLog ('Résultat : échec - ' + ($fail -join ', ') + '.') 'ERROR' }
     elseif ($warn.Count) { Write-TaskLog ('Résultat : réseau fonctionnel, à surveiller - ' + ($warn -join ', ') + '.') 'WARN' }

@@ -67,18 +67,34 @@ function Invoke-AppReset {
     $Sync.ResetPending = $true
     $Window.Close()
 }
+# fichiers et dossiers sous $Dir, sans jamais entrer dans un lien ou une jonction (ni les lister)
+function Get-ResetEntry([string]$Dir) {
+    $r = @{ Files = [Collections.Generic.List[object]]::new(); Dirs = [Collections.Generic.List[object]]::new() }
+    $st = [Collections.Generic.Stack[object]]::new(); try { $st.Push([IO.DirectoryInfo]::new($Dir)) } catch { return $r }
+    while ($st.Count) {
+        $di = $st.Pop()
+        try {
+            foreach ($e in $di.EnumerateFileSystemInfos()) {
+                if ($e.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+                if ($e -is [IO.DirectoryInfo]) { $r.Dirs.Add($e); $st.Push($e) } else { $r.Files.Add($e) }
+            }
+        } catch { Write-Ignored 'Réinitialisation (parcours)' $_ }
+    }
+    $r
+}
 function Complete-AppReset {
     # réglages du compte : zone de notification
     try { $k = Open-RegKey 'HKCU\Software\Oliv_Maintenance' $true; if ($k) { try { $k.DeleteSubKeyTree('Maintenance', $false) } finally { $k.Close() } } } catch { Write-Ignored 'Réglages de la zone de notification' $_ }
-    # parcours de bas en haut : fichiers puis dossiers vidés ; le suivi des redémarrages en attente est conservé
-    foreach ($x in @(Get-ChildItem -LiteralPath $LogDir -Recurse -Force -File -ErrorAction SilentlyContinue)) {
+    # parcours de bas en haut : fichiers puis dossiers vidés ; le suivi des redémarrages en attente est conservé. Liens et
+    # jonctions jamais suivis (Get-ChildItem -Recurse les traverse en 5.1 : une jonction posée sous le dossier faisait
+    # supprimer les fichiers de sa cible) ; fichier supprimé par handle, chemin réel contrôlé sous $LogDir (SafeFs)
+    $ents = Get-ResetEntry $LogDir
+    foreach ($x in $ents.Files) {
         if (Test-ResetKeep $x.FullName) { continue }
-        try { Remove-Item -LiteralPath $x.FullName -Force -ErrorAction Stop } catch {}
+        try { [void][_OlivM.SafeFs]::Remove($x.FullName, $LogDir, $false) } catch { Write-Ignored 'Réinitialisation' $_ }
     }
-    foreach ($d in @(Get-ChildItem -LiteralPath $LogDir -Recurse -Force -Directory -ErrorAction SilentlyContinue | Sort-Object { $_.FullName.Length } -Descending)) {
-        if (-not @(Get-ChildItem -LiteralPath $d.FullName -Force -ErrorAction SilentlyContinue).Count) {
-            try { Remove-Item -LiteralPath $d.FullName -Force -ErrorAction Stop } catch {}
-        }
+    foreach ($d in @($ents.Dirs | Sort-Object { $_.FullName.Length } -Descending)) {
+        try { if (-not @($d.EnumerateFileSystemInfos()).Count) { $d.Delete() } } catch { Write-Ignored 'Réinitialisation' $_ }
     }
     # relance : lancée par l'exe, par l'exe (sinon l'instance relancée se croyait lancée par le .cmd : mise à jour dans
     # Téléchargements, exe stable non synchronisé) ; sinon même commande que l'auto-relance du démarrage, empreinte du script
@@ -168,6 +184,8 @@ $Window.Add_Closing({
     Save-WindowPlacement 'Principale' $Window
     # fenêtres secondaires sans propriétaire : fermées explicitement
     foreach ($cw in @($TreeUI.Win, $SoftUI.Win, $MonUI.Win)) { if ($cw) { try { $cw.Close() } catch {} } }
+    # processus d'aperçu de la webcam (test ouvert) : arrêté, tué s'il ne répond pas dans la demi-seconde
+    try { [_OlivM.CamProxy]::Stop(500) } catch { Write-Ignored 'Aperçu de la webcam' $_ }
     $Sync.InfoStop = $true
     $Sync.CleanScanStop = $true
     # arrêt non bloquant (Stop() attendait la fin d'un appel COM en cours, fenêtre figée à la fermeture)

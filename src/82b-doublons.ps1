@@ -20,8 +20,11 @@ $bySize = @{}; $st = [Collections.Stack]::new(); $st.Push($q.Root); $n = 0
 while ($st.Count -and -not $q.Cancel) {
     $d = $st.Pop()
     if ($useSkip -and $d -ne $q.Root -and $d -match $skip) { continue }
+    # fichiers puis sous-dossiers dans deux essais séparés : un fichier illisible (nom trop long, supprimé pendant le
+    # parcours, erreur réseau) ne fait plus sauter le reste du dossier ni tous ses sous-dossiers ; motif noté au journal
+    # (fichier), une fois par motif
+    $di = [IO.DirectoryInfo]::new($d)
     try {
-        $di = [IO.DirectoryInfo]::new($d)
         foreach ($f in $di.EnumerateFiles()) {
             $n++
             if ($f.Length -lt $q.Min -or ($f.Attributes -band [IO.FileAttributes]::ReparsePoint) -or ($f.Attributes -band [IO.FileAttributes]::Offline)) { continue }
@@ -32,18 +35,28 @@ while ($st.Count -and -not $q.Cancel) {
             if (-not $bySize.ContainsKey($l)) { $bySize[$l] = [Collections.Generic.List[object]]::new() }
             $bySize[$l].Add(@{ P = $f.FullName; T = $f.LastWriteTime })
         }
+    } catch { if (-not $q.Errs.ContainsKey($_.Exception.GetType().Name)) { $q.Errs[$_.Exception.GetType().Name] = "$d : $($_.Exception.Message)" } }
+    try {
         foreach ($s in $di.EnumerateDirectories()) { if (-not ($s.Attributes -band [IO.FileAttributes]::ReparsePoint)) { $st.Push($s.FullName) } }
-    } catch { $null = $_ }
+    } catch { if (-not $q.Errs.ContainsKey('dir:' + $_.Exception.GetType().Name)) { $q.Errs['dir:' + $_.Exception.GetType().Name] = "$d : $($_.Exception.Message)" } }
     if ($n % 400 -eq 0) { $q.Phase = 'Inventaire : {0:N0} fichiers parcourus' -f $n }
 }
 $q.Files = $n
 $cand = @($bySize.Keys | Where-Object { $bySize[$_].Count -gt 1 })
 $tot = [double]0; foreach ($k in $cand) { $tot += [double]$k * $bySize[$k].Count }
 $md5 = [Security.Cryptography.MD5]::Create(); $done = [double]0
+# empreinte des 64 premiers Ko (lus jusqu'au bout : un seul Read peut rendre moins, sur un partage réseau) ; fichier de
+# 64 Ko au plus (empreinte = contenu entier) lu en entier ou écarté (avant : groupé sur une lecture partielle)
 $hash = { param($P, [long]$Len)
     $fs = [IO.File]::Open($P, 'Open', 'Read', 'ReadWrite')
-    try { if ($Len -gt 0) { $b = New-Object byte[] ([Math]::Min($Len, 65536)); $r = $fs.Read($b, 0, $b.Length); [BitConverter]::ToString($md5.ComputeHash($b, 0, $r)) } else { [BitConverter]::ToString($md5.ComputeHash($fs)) } }
-    finally { $fs.Dispose() } }
+    try {
+        if ($Len -gt 0) {
+            $want = [int][Math]::Min($Len, 65536); $b = New-Object byte[] $want; $r = 0
+            while ($r -lt $want) { $k = $fs.Read($b, $r, $want - $r); if ($k -le 0) { break }; $r += $k }
+            if ($Len -le 65536 -and $r -ne $Len) { throw 'lecture incomplète' }
+            [BitConverter]::ToString($md5.ComputeHash($b, 0, $r))
+        } else { [BitConverter]::ToString($md5.ComputeHash($fs)) }
+    } finally { $fs.Dispose() } }
 $groups = [Collections.Generic.List[object]]::new()
 foreach ($sz in @($cand | Sort-Object -Descending)) {
     if ($q.Cancel) { break }
@@ -65,9 +78,13 @@ $q.Groups = @($groups | Sort-Object { $_.Size * ($_.Files.Count - 1) } -Descendi
 $q.Done = $true
 '@
 $DupDelScript = @'
-$q = $Sync.DupDel; $q.Ok = 0; $q.Freed = [double]0; $q.Fail = @()
+$q = $Sync.DupDel; $q.Ok = 0; $q.Freed = [double]0; $q.Fail = @(); $q.NoKeep = @()
 foreach ($f in $q.Files) {
     if (-not (Test-Path -LiteralPath $f.P)) { continue }
+    # un fichier gardé du groupe doit encore exister avec la même taille (déplacé, supprimé ou modifié depuis la recherche :
+    # copie conservée, sinon plus aucun exemplaire hors de la corbeille)
+    $keep = @($f.K | Where-Object { $fi = [IO.FileInfo]::new($_); $fi.Exists -and [double]$fi.Length -eq [double]$f.S })
+    if (-not $keep.Count) { $q.NoKeep += $f.P; continue }
     $rc = [_OlivM.DirScan]::Delete($f.P, $true)
     if ($rc -eq 0 -and -not (Test-Path -LiteralPath $f.P)) { $q.Ok++; $q.Freed += $f.S } else { $q.Fail += $f.P }
 }
@@ -96,7 +113,7 @@ function Show-DupFinder {
     </DockPanel>
     <Border Grid.Row="2" Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="8" Padding="6">
       <Grid>
-        <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel x:Name="List" Margin="4"/></ScrollViewer>
+        <ScrollViewer x:Name="ListScroll" VerticalScrollBarVisibility="Auto"><StackPanel x:Name="List" Margin="4"/></ScrollViewer>
         <TextBlock x:Name="Hint" Foreground="{DynamicResource MutedBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" Margin="20"
                    Text="Choisir un lecteur (ou un dossier) puis Rechercher.&#x0a;Lecteur entier : Windows, Program Files, ProgramData, AppData, corbeille et dossiers de développement ne sont pas parcourus."/>
       </Grid>
@@ -121,10 +138,11 @@ function Show-DupFinder {
     $w = [Windows.Markup.XamlReader]::Load([System.Xml.XmlNodeReader]::new($x))
     $w.Resources.MergedDictionaries.Add($Window.Resources)
     Set-ChildWindow $w 'Doublons'
-    Initialize-ChildZoom $w
     if ($AppIcon) { $w.Icon = $AppIcon }
     $DupUI.Clear(); $DupUI.Win = $w
-    foreach ($n in 'Drives', 'Mins', 'Types', 'Keep', 'Pick', 'Stop', 'Go', 'PathText', 'List', 'Hint', 'Prog', 'Status', 'Del') { $DupUI[$n] = $w.FindName($n) }
+    foreach ($n in 'Drives', 'Mins', 'Types', 'Keep', 'Pick', 'Stop', 'Go', 'PathText', 'List', 'ListScroll', 'Hint', 'Prog', 'Status', 'Del') { $DupUI[$n] = $w.FindName($n) }
+    # zoom après la lecture des éléments de cette fenêtre (avant : appliqué à la liste de la fenêtre précédente, fermée)
+    Initialize-ChildZoom $w
     Register-IdleBar $DupUI.Prog
     $DupUI.Min = 1MB; $DupUI.Sel = @{}
     # lecteurs fixes
@@ -152,7 +170,7 @@ function Show-DupFinder {
     $t = New-Text 'Garder' 'Muted'; $t.VerticalAlignment = 'Center'; $t.Margin = New-Thickness 0 0 8 0; [void]$DupUI.Keep.Children.Add($t)
     foreach ($o in @(@($false, 'le plus ancien'), @($true, 'le plus récent'))) {
         $b = New-Button $o[1]; $b.Height = 28; $b.Padding = New-Thickness 10 0 10 0; $b.Margin = New-Thickness 0 0 6 0; $b.Tag = $o[0]
-        $b.Add_Click({ param($s, $e) $DupUI.KeepNew = [bool]$s.Tag; Update-DupChoice; if (@($DupUI.Groups).Count) { Show-DupGroups } }); [void]$DupUI.Keep.Children.Add($b); $DupUI.KeepBtns += $b
+        $b.Add_Click({ param($s, $e) $DupUI.KeepNew = [bool]$s.Tag; Update-DupChoice; if (@($DupUI.Groups).Count) { Show-DupGroup } }); [void]$DupUI.Keep.Children.Add($b); $DupUI.KeepBtns += $b
     }
     Set-DupTarget "$env:SystemDrive\"
     $DupUI.Pick.Add_Click({ $f = Select-Folder 'Dossier où chercher les doublons' $DupUI.Target $DupUI.Win; if ($f) { Set-DupTarget $f } })
@@ -174,7 +192,7 @@ function Set-DupTarget([string]$P) { $DupUI.Target = $P; $DupUI.PathText.Text = 
 function Start-DupScan {
     if ($DupUI.Job) { return }
     $ext = $null; if ($DupTypes[$DupUI.Type].E) { $ext = [Collections.Generic.HashSet[string]]::new([string[]]@($DupTypes[$DupUI.Type].E)) }
-    $Sync.Dup = [hashtable]::Synchronized(@{ Root = $DupUI.Target; Min = [long]$DupUI.Min; Ext = $ext; Phase = 'Préparation'; Cancel = $false; Done = $false; Groups = @(); Files = 0 })
+    $Sync.Dup = [hashtable]::Synchronized(@{ Root = $DupUI.Target; Min = [long]$DupUI.Min; Ext = $ext; Phase = 'Préparation'; Cancel = $false; Done = $false; Groups = @(); Files = 0; Errs = [hashtable]::Synchronized(@{}) })
     $DupUI.List.Children.Clear(); $DupUI.Sel = @{}; $DupUI.Hint.Visibility = 'Collapsed'; $DupUI.Del.IsEnabled = $false
     $DupUI.Go.Visibility = 'Collapsed'; $DupUI.Stop.Visibility = 'Visible'; $DupUI.Stop.IsEnabled = $true; $DupUI.Pick.IsEnabled = $false; $DupUI.Prog.Visibility = 'Visible'
     $DupUI.T0 = [DateTime]::Now
@@ -185,75 +203,109 @@ function Start-DupScan {
 function Update-DupScan {
     $q = $Sync.Dup; if (-not $q) { return }
     $j = $DupUI.Job
-    if ($j -and -not $j.Handle.IsCompleted) { $DupUI.Status.Text = '{0}  ·  {1:mm\:ss}' -f $q.Phase, ([DateTime]::Now - $DupUI.T0); return }
+    if ($j -and -not $j.Handle.IsCompleted) { $DupUI.Status.Text = '{0}  ·  {1}' -f $q.Phase, (Format-Elapsed ([DateTime]::Now - $DupUI.T0)); return }
     $DupUI.Timer.Stop()
     if ($j) { try { [void]$j.PS.EndInvoke($j.Handle) } catch { Write-Ignored 'Fichiers en double' $_ }; try { $j.PS.Dispose() } catch { $null = $_ }; $DupUI.Job = $null }
     $DupUI.Go.Visibility = 'Visible'; $DupUI.Stop.Visibility = 'Collapsed'; $DupUI.Pick.IsEnabled = $true; $DupUI.Prog.Visibility = 'Collapsed'
     $gs = @($q.Groups | Where-Object { $_ })
     $DupUI.Groups = $gs
+    foreach ($k in @($q.Errs.Keys)) { Write-FileLog "Fichiers en double : dossier en partie illisible ($($q.Errs[$k]))." 'WARN' }
     $waste = [double]0; foreach ($g in $gs) { $waste += $g.Size * ($g.Files.Count - 1) }
-    Write-UiLog ('Fichiers en double : {0:N0} groupes, {1} récupérables ({2:N0} fichiers parcourus{3}).' -f $gs.Count, (Format-SizeUi $waste), $q.Files, $(if ($q.Cancel) { ', recherche annulée' } else { '' })) 'OK'
-    Show-DupGroups
+    Write-UiLog ('Fichiers en double : {0} ({1:N0} fichiers parcourus{2}).' -f $(if ($gs.Count) { '{0:N0} {1}, {2} récupérables' -f $gs.Count, (Get-Plural $gs.Count 'groupe' 'groupes'), (Format-SizeUi $waste) } else { 'aucun doublon' }), $q.Files, $(if ($q.Cancel) { ', recherche annulée' } else { '' })) 'OK'
+    Show-DupGroup
 }
 # groupes du plus rentable au moins rentable, 300 au plus à l'écran ; dans chaque groupe le fichier gardé (le plus ancien
 # ou le plus récent, au choix) est en tête et décoché, les autres cochés
-function Show-DupGroups {
+# Construction par tranches de 40 groupes (avant : jusqu'à 300 groupes, 600 à 3 000 lignes, d'un bloc sur le fil
+# d'interface, à la fin de la recherche et à chaque choix « Garder ») : la 1re tout de suite, la suite en priorité
+# Background ; une nouvelle construction annule la précédente (numéro de génération). « Mettre à la corbeille » attend la
+# fin de la construction (cases des groupes pas encore affichés).
+function Show-DupGroup {
     $l = $DupUI.List; $l.Children.Clear(); $DupUI.Sel = @{}
+    $DupUI.Gen = 1 + [int]$DupUI.Gen; $DupUI.Pending = $null
     $gs = @($DupUI.Groups)
     if (-not $gs.Count) { $DupUI.Hint.Text = 'Aucun fichier en double trouvé.'; $DupUI.Hint.Visibility = 'Visible'; Update-DupStatus; return }
-    foreach ($g in @($gs | Select-Object -First 300)) {
-        $h = New-Text ('{0} fichiers identiques  ·  {1} chacun  ·  {2} récupérables' -f $g.Files.Count, (Format-SizeUi $g.Size), (Format-SizeUi ($g.Size * ($g.Files.Count - 1))))
-        $h.FontWeight = [Windows.FontWeights]::SemiBold; $h.Margin = New-Thickness 4 10 4 2; [void]$l.Children.Add($h)
-        $first = $true
-        foreach ($f in @($g.Files | Sort-Object { $_.T } -Descending:([bool]$DupUI.KeepNew))) {
-            $row = [Windows.Controls.Border]::new(); $row.Style = $Window.FindResource('SvcRow'); $row.Padding = New-Thickness 8 2 6 2; $row.Margin = New-Thickness 14 1 4 1
-            $dp = [Windows.Controls.DockPanel]::new(); $row.Child = $dp
-            $ob = [Windows.Controls.Button]::new(); $ob.Style = $Window.FindResource('IconBtn'); $ob.Content = [string][char]0xE838; $ob.Width = 28; $ob.Height = 24; $ob.ToolTip = 'Ouvrir l''emplacement'; $ob.Tag = $f.P
-            $ob.Add_Click({ param($s, $e) Start-Process explorer.exe -ArgumentList ('/select,"{0}"' -f $s.Tag) })
-            [Windows.Controls.DockPanel]::SetDock($ob, 'Right'); [void]$dp.Children.Add($ob)
-            $dt = New-Text ('{0:dd/MM/yyyy HH:mm}' -f $f.T) 'Muted'; $dt.FontSize = 12; $dt.VerticalAlignment = 'Center'; $dt.Margin = New-Thickness 10 0 6 0
-            [Windows.Controls.DockPanel]::SetDock($dt, 'Right'); [void]$dp.Children.Add($dt)
-            $cb = [Windows.Controls.CheckBox]::new(); $cb.Content = $f.P; $cb.VerticalAlignment = 'Center'; $cb.Tag = @{ P = $f.P; S = $g.Size; G = $g }
-            $cb.IsChecked = -not $first; if (-not $first) { $DupUI.Sel[$f.P] = $cb.Tag }
-            $cb.Add_Click({ param($s, $e)
-                $t = $s.Tag
-                if ($s.IsChecked) {
-                    # jamais tous les fichiers d'un groupe : au moins un gardé
-                    $n = @($t.G.Files | Where-Object { $DupUI.Sel.ContainsKey($_.P) }).Count
-                    if ($n + 1 -ge $t.G.Files.Count) { $s.IsChecked = $false; Show-Info 'Au moins un fichier de chaque groupe est conservé.'; return }
-                    $DupUI.Sel[$t.P] = $t
-                } else { $DupUI.Sel.Remove($t.P) }
-                Update-DupStatus })
-            [void]$dp.Children.Add($cb); [void]$l.Children.Add($row)
-            $first = $false
-        }
+    $DupUI.Pending = [Collections.Generic.Queue[object]]::new()
+    foreach ($g in @($gs | Select-Object -First 300)) { $DupUI.Pending.Enqueue($g) }
+    Add-DupGroupChunk $DupUI.Gen
+}
+function Add-DupGroupChunk([int]$Gen) {
+    if ($Gen -ne $DupUI.Gen -or -not $DupUI.Pending -or -not $DupUI.Win) { return }
+    $l = $DupUI.List; $n = 0; $i0 = $l.Children.Count
+    while ($DupUI.Pending.Count -and $n -lt 40) { Add-DupGroupRow $l $DupUI.Pending.Dequeue(); $n++ }
+    # zoom de la fenêtre appliqué aux lignes ajoutées (avant : seulement à celles présentes au moment du zoom)
+    for ($i = $i0; $i -lt $l.Children.Count; $i++) { Update-DupRowZoom $l.Children[$i] }
+    if ($DupUI.Pending.Count) {
+        Update-DupStatus
+        [void]$DupUI.Win.Dispatcher.BeginInvoke([Action[object]]{ param($x) try { Add-DupGroupChunk $x } catch { $DupUI.Pending = $null; Write-Ignored 'Fichiers en double (affichage)' $_ } }, [Windows.Threading.DispatcherPriority]::Background, [object]$Gen)
+        return
     }
-    if ($gs.Count -gt 300) { $m = New-Text ("{0} autres groupes plus petits non affichés : relancer avec une taille minimale plus grande ou sur un dossier." -f ($gs.Count - 300)) 'Muted'; $m.Margin = New-Thickness 4 10 4 4; [void]$l.Children.Add($m) }
+    $DupUI.Pending = $null
+    $gs = @($DupUI.Groups)
+    if ($gs.Count -gt 300) { $m = New-Text ('{0} autres groupes plus petits non affichés : relancer avec une taille minimale plus grande ou sur un dossier.' -f ($gs.Count - 300)) 'Muted'; $m.Margin = New-Thickness 4 10 4 4; [void]$l.Children.Add($m); Update-DupRowZoom $m }
     Update-DupStatus
+}
+# zoom d'une ligne ajoutée : seules les tailles fixées (date, styles) sont agrandies ; un texte qui hérite sa taille de la
+# liste (déjà agrandie, ScrollViewer) n'est pas pris comme racine (sinon agrandi deux fois)
+function Update-DupRowZoom($C) {
+    if ($C -is [Windows.Controls.TextBlock] -and "$([Windows.DependencyPropertyHelper]::GetValueSource($C, [Windows.Controls.TextBlock]::FontSizeProperty).BaseValueSource)" -in 'Inherited', 'Default') { return }
+    Update-WinTextZoom $DupUI.Win $C
+}
+# un groupe : en-tête puis une ligne par fichier (le fichier gardé en tête, décoché)
+function Add-DupGroupRow($l, $g) {
+    $h = New-Text ('{0} fichiers identiques  ·  {1} chacun  ·  {2} récupérables' -f $g.Files.Count, (Format-SizeUi $g.Size), (Format-SizeUi ($g.Size * ($g.Files.Count - 1))))
+    $h.FontWeight = [Windows.FontWeights]::SemiBold; $h.Margin = New-Thickness 4 10 4 2; [void]$l.Children.Add($h)
+    $first = $true
+    foreach ($f in @($g.Files | Sort-Object { $_.T } -Descending:([bool]$DupUI.KeepNew))) {
+        $row = [Windows.Controls.Border]::new(); $row.Style = $Window.FindResource('SvcRow'); $row.Padding = New-Thickness 8 2 6 2; $row.Margin = New-Thickness 14 1 4 1
+        $dp = [Windows.Controls.DockPanel]::new(); $row.Child = $dp
+        $ob = [Windows.Controls.Button]::new(); $ob.Style = $Window.FindResource('IconBtn'); $ob.Content = [string][char]0xE838; $ob.Width = 28; $ob.Height = 24; $ob.ToolTip = 'Ouvrir l''emplacement'; $ob.Tag = $f.P
+        $ob.Add_Click({ param($s, $e) Start-Process explorer.exe -ArgumentList ('/select,"{0}"' -f $s.Tag) })
+        [Windows.Controls.DockPanel]::SetDock($ob, 'Right'); [void]$dp.Children.Add($ob)
+        $dt = New-Text ('{0:dd/MM/yyyy HH:mm}' -f $f.T) 'Muted'; $dt.VerticalAlignment = 'Center'; $dt.Margin = New-Thickness 10 0 6 0
+        [Windows.Controls.DockPanel]::SetDock($dt, 'Right'); [void]$dp.Children.Add($dt)
+        $cb = New-CheckBox $f.P (-not $first) $null @{ P = $f.P; S = $g.Size; G = $g }
+        if (-not $first) { $DupUI.Sel[$f.P] = $cb.Tag }
+        $cb.Add_Click({ param($s, $e)
+            $t = $s.Tag
+            if ($s.IsChecked) {
+                # jamais tous les fichiers d'un groupe : au moins un gardé
+                $n = @($t.G.Files | Where-Object { $DupUI.Sel.ContainsKey($_.P) }).Count
+                if ($n + 1 -ge $t.G.Files.Count) { $s.IsChecked = $false; Show-Info 'Au moins un fichier de chaque groupe est conservé.'; return }
+                $DupUI.Sel[$t.P] = $t
+            } else { $DupUI.Sel.Remove($t.P) }
+            Update-DupStatus })
+        [void]$dp.Children.Add($cb); [void]$l.Children.Add($row)
+        $first = $false
+    }
 }
 function Update-DupStatus {
     $s = [double]0; foreach ($v in $DupUI.Sel.Values) { $s += $v.S }
-    $DupUI.Status.Text = '{0} groupes  ·  {1} fichier(s) cochés  ·  {2} à libérer' -f @($DupUI.Groups).Count, $DupUI.Sel.Count, (Format-SizeUi $s)
-    $DupUI.Del.IsEnabled = $DupUI.Sel.Count -gt 0
+    $DupUI.Status.Text = $(if ($DupUI.Pending) { 'Affichage des groupes... ({0} sur {1})' -f ([math]::Min([double]300, @($DupUI.Groups).Count) - $DupUI.Pending.Count), [math]::Min([double]300, @($DupUI.Groups).Count) }
+        else { '{0} {1}  ·  {2} {3}  ·  {4} à libérer' -f @($DupUI.Groups).Count, (Get-Plural @($DupUI.Groups).Count 'groupe' 'groupes'), $DupUI.Sel.Count, (Get-Plural $DupUI.Sel.Count 'fichier coché' 'fichiers cochés'), (Format-SizeUi $s) })
+    $DupUI.Del.IsEnabled = $DupUI.Sel.Count -gt 0 -and -not $DupUI.Pending
 }
 function Remove-DupSelection {
     if (-not $DupUI.Sel.Count -or $BgJobs.ContainsKey('DupDel')) { return }
-    $files = @($DupUI.Sel.Values | ForEach-Object { @{ P = $_.P; S = $_.S } })
+    # K : fichiers gardés du groupe (non cochés), revérifiés juste avant la suppression
+    $files = @($DupUI.Sel.Values | ForEach-Object { $t = $_; @{ P = $t.P; S = $t.S; K = @($t.G.Files | Where-Object { -not $DupUI.Sel.ContainsKey($_.P) } | ForEach-Object { $_.P }) } })
     $s = [double]0; foreach ($f in $files) { $s += $f.S }
-    if (-not (Confirm-Action ("Mettre {0} fichier(s) en double à la corbeille ({1}) ?`n`nUn fichier de chaque groupe est conservé. Restauration possible depuis la corbeille." -f $files.Count, (Format-SizeUi $s)))) { return }
+    if (-not (Confirm-Action ("Mettre {0} {1} à la corbeille ({2}) ?`n`nUn fichier de chaque groupe est conservé. Restauration possible depuis la corbeille." -f $files.Count, (Get-Plural $files.Count 'fichier en double' 'fichiers en double'), (Format-SizeUi $s)))) { return }
     $Sync.DupDel = [hashtable]::Synchronized(@{ Files = $files })
     $DupUI.Del.IsEnabled = $false; $DupUI.Status.Text = 'Mise à la corbeille en cours...'; $DupUI.Prog.Visibility = 'Visible'
     Start-BgJob 'DupDel' $DupDelScript
 }
 $BgJobDone['DupDel'] = {
     $q = $Sync.DupDel; if (-not $q) { return }
-    Write-UiLog ('Fichiers en double : {0} mis à la corbeille ({1}){2}.' -f $q.Ok, (Format-SizeUi $q.Freed), $(if (@($q.Fail).Count) { ", $(@($q.Fail).Count) refusés" } else { '' })) $(if (@($q.Fail).Count) { 'WARN' } else { 'OK' })
-    Add-SessionEvent 'Espace disque' 'Fichiers en double' ('{0} fichier(s) à la corbeille, {1}' -f $q.Ok, (Format-SizeUi $q.Freed)) 'ok'
+    $nk = @($q.NoKeep).Count
+    Write-UiLog ('Fichiers en double : {0} mis à la corbeille ({1}){2}{3}.' -f $q.Ok, (Format-SizeUi $q.Freed), $(if (@($q.Fail).Count) { ", $(@($q.Fail).Count) refusés" } else { '' }), $(if ($nk) { ', {0} {1} (fichier gardé du groupe déplacé ou modifié depuis la recherche)' -f $nk, (Get-Plural $nk 'conservé' 'conservés') } else { '' })) $(if (@($q.Fail).Count -or $nk) { 'WARN' } else { 'OK' })
+    Add-SessionEvent 'Espace disque' 'Fichiers en double' ('{0} {1} à la corbeille, {2}' -f $q.Ok, (Get-Plural $q.Ok 'fichier' 'fichiers'), (Format-SizeUi $q.Freed)) 'ok'
     Show-Toast ('Doublons : {0} libérés' -f (Format-SizeUi $q.Freed))
     if ($DupUI.Win) {
         $DupUI.Prog.Visibility = 'Collapsed'
         $gone = @{}; foreach ($f in $q.Files) { if (-not (Test-Path -LiteralPath $f.P)) { $gone[$f.P] = 1 } }
+        foreach ($k in @($q.Files | ForEach-Object { @($_.K) })) { if (-not (Test-Path -LiteralPath $k)) { $gone[$k] = 1 } }
         $DupUI.Groups = @($DupUI.Groups | ForEach-Object { $fs = @($_.Files | Where-Object { -not $gone.ContainsKey($_.P) }); if ($fs.Count -gt 1) { @{ Size = $_.Size; Files = $fs } } })
-        Show-DupGroups
+        Show-DupGroup
     }
 }

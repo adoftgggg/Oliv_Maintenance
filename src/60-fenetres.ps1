@@ -97,7 +97,7 @@ function Set-TextZoom($Root, [double]$Z) {
     }
 }
 # zone concernée par le zoom : la liste seule (lignes et message de liste vide), ni en-têtes, ni boutons, ni tuiles
-$WinZoomRoots = @{ Logiciels = { @($SoftUI.List, $SoftUI.Hint) }; EspaceDisque = { @($TreeUI.List, $TreeUI.ListHint) }; Moniteur = { @($MonUI.List, $MonUI.Hint) }; Doublons = { @($DupUI.List, $DupUI.Hint) } }
+$WinZoomRoots = @{ Logiciels = { @($SoftUI.List, $SoftUI.Hint) }; EspaceDisque = { @($TreeUI.List, $TreeUI.ListHint) }; Moniteur = { @($MonUI.List, $MonUI.Hint) }; Doublons = { @($DupUI.ListScroll, $DupUI.Hint) } }
 # lignes ajoutées après coup : même zoom texte que la liste de leur fenêtre
 function Update-WinTextZoom($W, $Root) { if ($W -and $W.Uid -and $WinZoom.ContainsKey($W.Uid)) { Set-TextZoom $Root $WinZoom[$W.Uid] } }
 function Get-ZoomValue([double]$Z) { [math]::Round([double][math]::Max([double]0.8, [math]::Min([double]1.5, $Z)), [int]1) }
@@ -128,6 +128,8 @@ function Set-ChildZoom($W, [double]$Z) {
     Show-ZoomToast $Z $W
 }
 function Initialize-ChildZoom($W) {
+    # barre de zoom absente du XAML de la fenêtre : zoom ignoré, plutôt qu'une erreur qui empêche l'ouverture de la fenêtre
+    foreach ($n in 'ZoomOut', 'ZoomIn', 'ZoomTxt') { if (-not $W.FindName($n)) { Write-Ignored 'Zoom de la fenêtre' "commande $n absente ($($W.Uid))"; return } }
     $z = 1.0; $f = Join-Path (Get-LogPath 'Etat') "zoom-$($W.Uid).txt"
     try {
         if (Test-Path -LiteralPath $f) {
@@ -278,12 +280,14 @@ $ZoomWheel = {
 }
 $ZoomKeys = {
     param($s, $e)
+    # Ctrl - : touche « - » du pavé numérique (Subtract) ou OemMinus. Ctrl+6 (« - » des claviers AZERTY) reste à l'onglet
+    # Périphériques (86-evenements.ps1) : zoom arrière aussi par Ctrl + molette
     if (-not ([Windows.Input.Keyboard]::Modifiers -band [Windows.Input.ModifierKeys]::Control)) { return }
     # clavier : zone du journal sous la souris ou ayant le focus
     if ($Ui -and $Ui.LogBox -and ($Ui.LogBox.IsKeyboardFocusWithin -or $Ui.LogBox.IsMouseOver)) {
         switch ("$($e.Key)") {
             { $_ -in 'Add', 'OemPlus' } { Set-LogZoom ($LogView.Zoom + 0.1); $e.Handled = $true }
-            { $_ -in 'Subtract', 'OemMinus', 'D6' } { Set-LogZoom ($LogView.Zoom - 0.1); $e.Handled = $true }
+            { $_ -in 'Subtract', 'OemMinus' } { Set-LogZoom ($LogView.Zoom - 0.1); $e.Handled = $true }
             { $_ -in 'D0', 'NumPad0' } { Set-LogZoom 1; $e.Handled = $true }
         }
         return
@@ -292,14 +296,14 @@ $ZoomKeys = {
     if ($s -ne $Window -and $s.Uid -and $WinZoom.ContainsKey($s.Uid)) {
         switch ("$($e.Key)") {
             { $_ -in 'Add', 'OemPlus' } { Set-ChildZoom $s ($WinZoom[$s.Uid] + 0.1); $e.Handled = $true }
-            { $_ -in 'Subtract', 'OemMinus', 'D6' } { Set-ChildZoom $s ($WinZoom[$s.Uid] - 0.1); $e.Handled = $true }
+            { $_ -in 'Subtract', 'OemMinus' } { Set-ChildZoom $s ($WinZoom[$s.Uid] - 0.1); $e.Handled = $true }
             { $_ -in 'D0', 'NumPad0' } { Set-ChildZoom $s 1; $e.Handled = $true }
         }
         return
     }
     switch ("$($e.Key)") {
         { $_ -in 'Add', 'OemPlus' } { Set-UiZoom ($UiZoom + 0.1); $e.Handled = $true }
-        { $_ -in 'Subtract', 'OemMinus', 'D6' } { Set-UiZoom ($UiZoom - 0.1); $e.Handled = $true }
+        { $_ -in 'Subtract', 'OemMinus' } { Set-UiZoom ($UiZoom - 0.1); $e.Handled = $true }
         { $_ -in 'D0', 'NumPad0' } { Set-UiZoom 1.0; $e.Handled = $true }
     }
 }

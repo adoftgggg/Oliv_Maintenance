@@ -33,8 +33,7 @@ function Update-AccCard($R) {
     $ToolsUI.AccAdmins = @($items | Where-Object { $_.Admin -and $_.Enabled }).Count
     $ToolsUI.AccAdmUnknown = [bool]($R -and $R.AdmError)
     if ($ToolsUI.AccAdmUnknown) {
-        $w = New-Text "Membres du groupe Administrateurs illisibles ($($R.AdmError)) : type des comptes inconnu, conversion en compte standard, désactivation et suppression bloquées. Actualiser pour relire."
-        $w.TextWrapping = 'Wrap'; $w.Margin = New-Thickness 46 0 18 8; $w.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'WarnFgBrush'); [void]$b.Children.Add($w)
+        [void](New-NoteText "Membres du groupe Administrateurs illisibles ($($R.AdmError)) : type des comptes inconnu, conversion en compte standard, désactivation et suppression bloquées. Actualiser pour relire." 'Warn' $null $b)
     }
     foreach ($a in $items) {
         $me = $a.Sid -in $UserSid, $AccSelf
@@ -96,6 +95,17 @@ function Test-AccActionAllowed([string]$Op, [string]$Sid, [bool]$IsMe, [bool]$Is
     if ($Op -eq 'del' -and $Sid -match '-(500|501|503|504)$') { return 'compte intégré de Windows : à désactiver plutôt' }
     $null
 }
+# SID des membres du groupe Administrateurs (S-1-5-32-544), lus par ADSI ; erreur si le groupe est illisible ou vide
+function Get-LocalAdminSid {
+    $adm = @{}
+    $gn = ([Security.Principal.SecurityIdentifier]'S-1-5-32-544').Translate([Security.Principal.NTAccount]).Value.Split('\')[-1]
+    $grp = [ADSI]"WinNT://$env:COMPUTERNAME/$gn,group"
+    foreach ($m in @($grp.psbase.Invoke('Members'))) {
+        try { $sid = [Security.Principal.SecurityIdentifier]::new([byte[]]$m.GetType().InvokeMember('objectSid', 'GetProperty', $null, $m, $null), 0); $adm[$sid.Value] = 1 } catch { $null = $_ }
+    }
+    if (-not $adm.Count) { throw 'groupe Administrateurs illisible (aucun membre lu)' }
+    $adm
+}
 function Invoke-AccAction($A, [string]$Op) {
     $nm = $A.Name
     try {
@@ -103,10 +113,12 @@ function Invoke-AccAction($A, [string]$Op) {
         # état relu au moment de l'action (avant : seulement le menu, sur la liste lue à l'ouverture de l'onglet)
         if ($Op -in 'std', 'off', 'del') {
             $adm = -1; $isAdm = $false; $en = $false
+            # membres lus par ADSI comme la carte (Get-LocalGroupMember échoue, erreur 1789, dès que le groupe contient un
+            # SID orphelin ou un compte Entra ID / domaine non résolu : toutes ces actions étaient alors refusées)
             try {
-                $mem = @(Get-LocalGroupMember -SID 'S-1-5-32-544' -ErrorAction Stop | Where-Object { "$($_.PrincipalSource)" -ne 'ActiveDirectory' })
-                $isAdm = [bool]@($mem | Where-Object { "$($_.SID)" -eq $A.Sid }).Count
-                $adm = @($mem | Where-Object { "$($_.ObjectClass)" -match 'User|Utilisateur' } | Where-Object { $u2 = Get-LocalUser -SID $_.SID -ErrorAction SilentlyContinue; $u2 -and $u2.Enabled }).Count
+                $mem = Get-LocalAdminSid
+                $isAdm = $mem.ContainsKey("$($A.Sid)")
+                $adm = @(Get-LocalUser -ErrorAction Stop | Where-Object { $_.Enabled -and $mem.ContainsKey("$($_.SID.Value)") }).Count
                 $en = [bool](Get-LocalUser -SID $A.Sid -ErrorAction Stop).Enabled
             } catch { Write-Ignored 'Comptes : relecture avant l''action' $_ }
             $why = Test-AccActionAllowed $Op "$($A.Sid)" ($A.Sid -in $UserSid, $AccSelf) $isAdm $en $adm
@@ -118,7 +130,7 @@ function Invoke-AccAction($A, [string]$Op) {
                     Add-LocalGroupMember -SID 'S-1-5-32-545' -Member (Get-LocalUser -SID $A.Sid) -ErrorAction SilentlyContinue
                     Remove-LocalGroupMember -SID 'S-1-5-32-544' -Member (Get-LocalUser -SID $A.Sid) -ErrorAction Stop; $v = 'converti en compte utilisateur standard' }
             'off' { if (-not (Confirm-Action "Désactiver le compte « $nm » ?`n`nPlus aucune ouverture de session possible avec ce compte ; ses fichiers sont conservés. Réactivable ici.")) { return }; Disable-LocalUser -SID $A.Sid -ErrorAction Stop; $v = 'désactivé' }
-            'on' { if ($A.Builtin -and -not (Confirm-Action "Activer le compte intégré « $nm » ?`n`n" + $(if ($A.Sid -match '-500$') { 'Compte administrateur intégré : définir un mot de passe solide ensuite, il est souvent ciblé.' } else { 'Compte Invité : accès sans mot de passe au PC.' }))) { return }; Enable-LocalUser -SID $A.Sid -ErrorAction Stop; $v = 'activé' }
+            'on' { if ($A.Builtin -and -not (Confirm-Action ("Activer le compte intégré « $nm » ?`n`n" + $(if ($A.Sid -match '-500$') { 'Compte administrateur intégré : définir un mot de passe solide ensuite, il est souvent ciblé.' } else { 'Compte Invité : accès sans mot de passe au PC.' })))) { return }; Enable-LocalUser -SID $A.Sid -ErrorAction Stop; $v = 'activé' }
             'pwd' { $p = Read-AccPassword "Nouveau mot de passe de « $nm »`n`nLaisser vide pour retirer le mot de passe. Attention : les fichiers chiffrés (EFS) et mots de passe enregistrés par Windows pour ce compte deviennent illisibles." $null
                     if ($null -eq $p) { return }; Set-LocalUser -SID $A.Sid -Password $p -ErrorAction Stop; $v = 'mot de passe changé' }
             # dossier réel du profil (ProfileList du SID : compte Microsoft, profil sur un autre disque...), C:\Users\<nom> supposé avant
@@ -136,7 +148,7 @@ function New-LocalAccount {
     if (-not $n) { return }
     $name = "$($n[0])".Trim(); $full = "$($n[1])".Trim()
     if (-not $name -or $name.Length -gt 20 -or $name -match '[/\\\[\]:;|=,+*?<>"@]' -or $name.Trim('.') -eq '') { Show-Info 'Nom de compte invalide.' 'Warn'; return }
-    $ck = [Windows.Controls.CheckBox]::new(); $ck.Content = 'Administrateur du PC'; $ck.Margin = New-Thickness 0 12 0 0; $ck.SetResourceReference([Windows.Controls.Control]::ForegroundProperty, 'FgBrush')
+    $ck = New-CheckBox 'Administrateur du PC' $false; $ck.Margin = New-Thickness 0 12 0 0; $ck.HorizontalAlignment = 'Left'
     $p = Read-AccPassword "Mot de passe du compte « $name »`n`nLaisser vide pour un compte sans mot de passe (déconseillé pour un administrateur)." @($ck)
     if ($null -eq $p) { return }
     try {

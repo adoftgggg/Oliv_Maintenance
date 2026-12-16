@@ -23,10 +23,11 @@ function Find-Winget {
 # Renvoie $null pour une ligne sans information d'avancement.
 # Taille de l'installeur de la dernière version : URL lue dans « winget show » (« Installer Url » / « URL du programme
 # d'installation »), puis en-tête Content-Length (requête HEAD, 8 s au plus). 0 si inconnue.
-function Get-WingetInstallerSize([string]$Id) {
+function Get-WingetInstallerSize([string]$Id, [string]$Wg) {
     try {
-        $wg = Find-Winget; if (-not $wg) { return [double]0 }
-        $out = & $wg show -e --id $Id --accept-source-agreements --disable-interactivity 2>$null
+        # chemin de winget trouvé une fois par l'appelant (avant : Find-Winget, donc Get-AppxPackage -AllUsers, pour chaque logiciel)
+        if (-not $Wg) { return [double]0 }
+        $out = & $Wg show -e --id $Id --accept-source-agreements --disable-interactivity 2>$null
         $u = @($out | Where-Object { $_ -match '(?i)(installer url|url.{0,30}install\S*)\s*:\s*(https?://\S+)' } | ForEach-Object { $Matches[2] } | Select-Object -First 1)
         if (-not $u.Count) { return [double]0 }
         $r = Invoke-WebRequest -Uri $u[0] -Method Head -UseBasicParsing -TimeoutSec 8 -MaximumRedirection 5 -ErrorAction Stop
@@ -108,7 +109,8 @@ function Invoke-SoftToolAsUser([string[]]$A, [string]$Name, [scriptblock]$OnLine
                 [void]$fs.Seek($pos, 'Begin'); $buf = [byte[]]::new($fs.Length - $pos); $nb = $fs.Read($buf, 0, $buf.Length); $pos += $nb
                 $txt = $rest + [Text.Encoding]::UTF8.GetString($buf, 0, $nb)
                 $parts = $txt -split '[\r\n]'; $rest = $parts[-1]
-                foreach ($l in $parts[0..($parts.Count - 2)]) {
+                # sans fin de ligne, rien de complet (0..-1 vaudrait 0, -1 : fragment écrit deux fois)
+                foreach ($l in $(if ($parts.Count -gt 1) { $parts[0..($parts.Count - 2)] })) {
                     $t = ($l -replace '[\u2580-\u259F\u2500-\u257F]', '').Trim()
                     if ($OnLine -and $t) { & $OnLine $t }
                     if ($t -and $t -notmatch '^[-\\|/]$' -and $t -notmatch '^\d+([.,]\d+)?\s*(KB|MB|GB|Ko|Mo|Go)\s*/' -and $t -notmatch '^Progress:') { Write-TaskLog $t 'OUT' }
@@ -451,7 +453,7 @@ function Invoke-Task_SoftUpgrade {
         # version installée illisible (Battle.net...) : « upgrade » ne peut pas comparer, dernière version posée par-dessus (--force)
         $verb = $(if ($x.Match -or $x.Unknown) { 'install' } else { 'upgrade' })
         # taille de l'installeur (progression du téléchargement calculée par l'interface)
-        $Sync.SoftRun.Items["$($x.Id)"].Total = Get-WingetInstallerSize "$($x.Id)"
+        $Sync.SoftRun.Items["$($x.Id)"].Total = Get-WingetInstallerSize "$($x.Id)" $wg
         $args2 = @($verb, '-e', '--id', $x.Id, '--silent', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
         if ($x.Unknown) { $args2 += '--force'; Write-TaskLog 'Version installée illisible : dernière version installée par-dessus l''existante (winget install --force).' }
         # catalogue d'applications : source imposée (msstore pour les applications du Microsoft Store)
@@ -557,9 +559,18 @@ function Add-PortableShortcut($X, [string]$Id) {
         if (-not $exe) { $exe = @(Get-ChildItem -LiteralPath (Join-Path $prof 'AppData\Local\Microsoft\WinGet\Packages') -Filter "$al*.exe" -Recurse -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1 | ForEach-Object { $_.FullName })[0] }
         if (-not $exe -or -not (Test-Path -LiteralPath $exe)) { Write-TaskLog "Application portable (alias « $al ») : exe introuvable, pas de raccourci." 'INFO'; return }
         $nm = ("$($X.Name)" -replace '[\\/:*?"<>|]', '').Trim(); if (-not $nm) { $nm = $al }
-        $dir = Join-Path $prof 'AppData\Roaming\Microsoft\Windows\Start Menu\Programs'; [void][IO.Directory]::CreateDirectory($dir)
+        # raccourci préparé dans le dossier protégé de l'application puis copié par handle dans le profil (SafeFs.CopyFile :
+        # jonction ou lien refusés sur tout le chemin). Avant : écrit par nom en administrateur, une jonction posée sur
+        # « Programs » le plaçait dans le dossier Démarrage commun (lancé à l'ouverture de session de tous les comptes).
+        # Raccourci homonyme existant conservé (jamais écrasé).
+        $dir = Join-Path $prof 'AppData\Roaming\Microsoft\Windows\Start Menu\Programs'
         $f = Join-Path $dir "$nm.lnk"
-        $ws = New-Object -ComObject WScript.Shell; $l = $ws.CreateShortcut($f); $l.TargetPath = $exe; $l.WorkingDirectory = Split-Path $exe; $l.IconLocation = "$exe,0"; $l.Save()
+        if ([IO.File]::Exists($f)) { Write-TaskLog "Application portable : raccourci « $nm » déjà présent dans le menu Démarrer, conservé." 'INFO'; return }
+        $tmp = Join-Path $Sync.LogRoot ('_etat\raccourci-' + [guid]::NewGuid().ToString('N') + '.lnk')
+        try {
+            $ws = New-Object -ComObject WScript.Shell; $l = $ws.CreateShortcut($tmp); $l.TargetPath = $exe; $l.WorkingDirectory = Split-Path $exe; $l.IconLocation = "$exe,0"; $l.Save()
+            [_OlivM.SafeFs]::CopyFile($tmp, $f, $prof)
+        } finally { try { [IO.File]::Delete($tmp) } catch { $null = $_ } }
         Write-TaskLog "Application portable (sans installeur) : raccourci « $nm » ajouté au menu Démarrer ($exe). Commande « $al » aussi utilisable dans un terminal." 'OK'
     } catch { Write-TaskLog "Raccourci de l'application portable : $($_.Exception.Message)" 'WARN' }
 }
@@ -569,7 +580,13 @@ function Add-PortableShortcut($X, [string]$Id) {
 # équivalent ; aucun raccourci supprimé, aucune cible devinée hors de ces équivalences.
 function Repair-BrokenShortcut {
     $pf = $env:ProgramFiles; $px = ${env:ProgramFiles(x86)}
-    $dirs = @([Environment]::GetFolderPath('CommonDesktopDirectory'), [Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('CommonStartMenu'), [Environment]::GetFolderPath('StartMenu')) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
+    # Bureau et menu Démarrer de l'utilisateur de la session (avant : ceux du compte qui exécute l'application, autre compte
+    # administrateur quand l'élévation se fait avec d'autres identifiants)
+    $prof = "$($Sync.UserProfile)"; $usid = $null
+    try { $usid = @(Get-ChildItem -LiteralPath 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' -ErrorAction Stop | Where-Object { [Environment]::ExpandEnvironmentVariables("$($_.GetValue('ProfileImagePath'))") -eq $prof } | ForEach-Object { $_.PSChildName })[0] } catch { Write-Ignored 'Raccourcis (compte de la session)' $_ }
+    $udesk = $(if ($prof -and $usid) { Get-BkFolderPath $usid $prof 'Desktop' } elseif ($prof) { Join-Path $prof 'Desktop' } else { [Environment]::GetFolderPath('Desktop') })
+    $ustart = $(if ($prof) { Join-Path $prof 'AppData\Roaming\Microsoft\Windows\Start Menu' } else { [Environment]::GetFolderPath('StartMenu') })
+    $dirs = @([Environment]::GetFolderPath('CommonDesktopDirectory'), $udesk, [Environment]::GetFolderPath('CommonStartMenu'), $ustart) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
     try { $sh = New-Object -ComObject WScript.Shell } catch { Write-Ignored 'Raccourcis (WScript.Shell)' $_; return }
     $n = 0
     foreach ($f in @(Get-ChildItem -LiteralPath $dirs -Recurse -Filter '*.lnk' -File -ErrorAction SilentlyContinue)) {
@@ -638,27 +655,58 @@ function Invoke-Task_AppxRemove {
 function Invoke-Task_Clean {
     $ids = @($Sync.Params.Clean)
     $total = [double]0
-    foreach ($id in $ids) {
-        $it = $CleanItems | Where-Object { $_.Id -eq $id } | Select-Object -First 1
-        if (-not $it) { continue }
+    # avancement réel lu par l'interface (Maintenance > Nettoyage, bilan sous la liste) : état de chaque élément, espace
+    # libéré, part du travail faite. Poids d'un élément : moitié par élément, moitié selon sa taille mesurée avant le
+    # nettoyage ; avancement aussi dossier par dossier dans un élément. Avant : aucun pourcentage, barre sans fin et rien
+    # d'affiché sur ce qui était nettoyé
+    $its = @(foreach ($id in $ids) { $CleanItems | Where-Object { $_.Id -eq $id } | Select-Object -First 1 })
+    $sizes = @{}; $sum = [double]0
+    foreach ($it in $its) {
+        $s = [double]0
+        if ($Sync.CleanSizes -and $Sync.CleanSizes.ContainsKey($it.Id)) { $s = [math]::Max([double]0, [double]$Sync.CleanSizes[$it.Id]) }
+        $sizes[$it.Id] = $s; $sum += $s
+    }
+    $run = [hashtable]::Synchronized(@{ Order = [Collections.ArrayList]::Synchronized([Collections.ArrayList]::new()); Items = [hashtable]::Synchronized(@{}); Pct = [double]0; Cur = ''; Freed = [double]0; Done = $false; Start = [DateTime]::Now; End = $null })
+    $nIt = [math]::Max(1, $its.Count)
+    foreach ($it in $its) {
+        $w = 0.5 / $nIt + $(if ($sum -gt 0) { 0.5 * $sizes[$it.Id] / $sum } else { 0.5 / $nIt })
+        $run.Items[$it.Id] = [hashtable]::Synchronized(@{ Label = "$($it.Label)"; State = 'wait'; Freed = [double]0; Approx = $false; Left = 0; Msg = ''; W = $w })
+        [void]$run.Order.Add($it.Id)
+    }
+    $Sync.CleanRun = $run
+    $doneW = [double]0
+    foreach ($it in $its) {
+        $e = $run.Items[$it.Id]
+        if ($Sync.Aborted) { $e.State = 'skip'; continue }
+        $run.Cur = $it.Id; $e.State = 'run'; $run.Pct = 100 * $doneW; $Sync.TaskPct = $run.Pct
         Write-TaskLog ('--- {0} / {1}' -f $it.Group, $it.Label) 'STEP'
         try {
             if ($it.Pre) { & $it.Pre }
-            if ($it.Clean) { & $it.Clean }
-            else {
+            if ($it.Clean) {
+                # outil de Windows (points de restauration, pilotes, Windows.old...) : espace libéré mesuré sur le volume
+                $fb = Get-FreeSpace
+                & $it.Clean
+                $e.Freed = [math]::Max([double]0, (Get-FreeSpace) - $fb); $e.Approx = $true
+            } else {
                 $g = [double]0; $script:ClearLeft = 0
-                foreach ($t in @(Resolve-CleanTarget $it)) {
+                $tg = @(Resolve-CleanTarget $it); $k = 0
+                foreach ($t in $tg) {
+                    if ($Sync.Aborted) { break }
                     if ($t.Kind -eq 'D') { $g += Clear-Folder $t.Path }
                     # fichier seul (miniatures...) : supprimé par handle, chemin réel contrôlé (Clear-Folder, 20a)
                     else { try { $r = [_OlivM.SafeFs]::Remove($t.Path, [IO.Path]::GetDirectoryName($t.Path), $false); if ($r[0]) { $g += $t.Len } else { $script:ClearLeft++ } } catch { $script:ClearLeft++ } }
+                    $k++; $e.Freed = $g; $run.Pct = 100 * ($doneW + $e.W * $k / $tg.Count); $Sync.TaskPct = $run.Pct
                 }
                 Write-TaskLog $(if ($g -gt 0) { 'Libéré : {0}' -f (Format-Size $g) } else { 'Déjà vide : rien à libérer.' }) 'OK'
                 if ($script:ClearLeft) { Write-TaskLog ('{0} {1} (fichier ouvert par une application ou accès refusé).' -f $script:ClearLeft, (Get-Plural $script:ClearLeft 'élément conservé' 'éléments conservés')) }
-                $total += $g
+                $total += $g; $e.Freed = $g; $e.Left = [int]$script:ClearLeft
             }
-        } catch { Write-TaskLog $_.Exception.Message 'ERROR' }
+            $e.State = $(if ($Sync.Aborted) { 'stop' } elseif ($e.Left) { 'warn' } else { 'ok' })
+        } catch { $e.State = 'fail'; $e.Msg = $_.Exception.Message; Write-TaskLog $_.Exception.Message 'ERROR' }
         finally { if ($it.Post) { try { & $it.Post } catch { Write-Ignored 'Remise en route après nettoyage' $_ } } }
+        $run.Freed += $e.Freed; $doneW += $e.W; $run.Pct = 100 * $doneW; $Sync.TaskPct = $run.Pct
     }
+    $run.Cur = ''; if (-not $Sync.Aborted) { $run.Pct = 100 }; $run.End = [DateTime]::Now; $run.Done = $true
     Write-TaskLog $(if ($total -gt 0) { 'Total libéré (hors composants Windows) : {0}' -f (Format-Size $total) } else { 'Total libéré (hors composants Windows) : rien, éléments déjà vides.' }) 'BILAN'
 }
 
@@ -917,7 +965,9 @@ function Invoke-Task_CfgRestore {
                 if ([IO.File]::Exists($f) -and [IO.File]::Exists($brm)) { $rc = Invoke-Native $brm @('-R', '-F', "`"$f`"", '-O', 'FORCE'); if ($rc -ne 0) { $ko++ } }
                 $cj = Join-Path $src 'Imprimantes\connexions.json'
                 if ([IO.File]::Exists($cj)) {
-                    foreach ($c in @(Get-Content -LiteralPath $cj -Raw -Encoding UTF8 | ConvertFrom-Json)) {
+                    # variable intermédiaire : @(... | ConvertFrom-Json) donne un seul élément en 5.1
+                    $cl = Get-Content -LiteralPath $cj -Raw -Encoding UTF8 | ConvertFrom-Json
+                    foreach ($c in @($cl)) {
                         if ("$c" -notmatch '^\\\\[^\\]+\\.+') { continue }
                         $rc = Invoke-Native (Join-Path $env:windir 'System32\rundll32.exe') @('printui.dll,PrintUIEntry', '/ga', '/n', "`"$c`"")
                         Write-TaskLog ('{0} : {1}' -f $c, $(if ($rc -eq 0) { 'ajoutée (active à la prochaine ouverture de session)' } else { "code $rc" })) $(if ($rc -eq 0) { 'OK' } else { 'WARN' })
@@ -927,18 +977,25 @@ function Invoke-Task_CfgRestore {
             'Pst' {
                 Write-TaskLog '--- Fichiers PST' 'STEP'
                 foreach ($p in @($man.Pst)) {
-                    $old = "$($p.Chemin)"; $from = Join-Path $src "PST\$($p.N)"
-                    $to = $(if ($old.StartsWith("$($man.Profil)\", [StringComparison]::OrdinalIgnoreCase)) { Join-Path $prof $old.Substring("$($man.Profil)".Length + 1) }
-                        elseif ([IO.Directory]::Exists([IO.Path]::GetPathRoot($old))) { $old } else { Join-Path $prof ('Documents\Fichiers Outlook\' + [IO.Path]::GetFileName($old)) })
-                    if (Copy-Robo $from ([IO.Path]::GetDirectoryName($to)) @([IO.Path]::GetFileName($old))) { Write-TaskLog "$to : restauré (à rattacher dans Outlook : Fichier > Ouvrir > Fichier de données Outlook)." 'OK' } else { $ko++ }
+                    # manifeste lu sur une clé ou un partage : nom .pst simple et destination toujours sous le profil
+                    $old = "$($p.Chemin)"; $nm = [IO.Path]::GetFileName($old)
+                    if ($nm -notmatch '(?i)^[^\\/:*?"<>|]+\.pst$' -or "$($p.N)" -notmatch '^\d{1,4}$') { Write-TaskLog "PST ignoré (entrée de sauvegarde invalide) : $old" 'WARN'; $ko++; continue }
+                    $from = Join-Path $src "PST\$($p.N)"
+                    $to = $(if ($old.StartsWith("$($man.Profil)\", [StringComparison]::OrdinalIgnoreCase)) { Join-Path $prof $old.Substring("$($man.Profil)".Length + 1) } else { Join-Path $prof "Documents\Fichiers Outlook\$nm" })
+                    if (-not [_OlivM.SafeFs]::Under([_OlivM.SafeFs]::Norm($to), [_OlivM.SafeFs]::Norm($prof))) { Write-TaskLog "PST ignoré (hors du profil) : $old" 'WARN'; $ko++; continue }
+                    # un PST déjà présent n'est jamais remplacé (il peut contenir des messages plus récents)
+                    if ([IO.File]::Exists($to)) { Write-TaskLog "$to : déjà présent, conservé (copie de la sauvegarde dans $from)." 'WARN'; continue }
+                    if (Copy-Robo $from ([IO.Path]::GetDirectoryName($to)) @($nm)) { Write-TaskLog "$to : restauré (à rattacher dans Outlook : Fichier > Ouvrir > Fichier de données Outlook)." 'OK' } else { $ko++ }
                 }
             }
             'AppData' {
                 Write-TaskLog '--- Identifiants Windows, coffre, signatures Outlook' 'STEP'
                 foreach ($r in @($man.AppData)) {
+                    if ($BkAppData -notcontains "$r") { Write-TaskLog "Entrée de sauvegarde ignorée : $r" 'WARN'; $ko++; continue }
                     $from = Join-Path $src $r; if (-not [IO.Directory]::Exists($from)) { continue }
                     $x = $(if ($r -like '*\Protect') { @('Preferred') } else { @() })
-                    if (Copy-Robo $from (Join-Path $prof $r) @() $x) { Write-TaskLog "$r : restauré." 'OK' } else { $ko++ }
+                    # /XO : un fichier du PC plus récent que celui de la sauvegarde est conservé
+                    if (Copy-Robo $from (Join-Path $prof $r) @() $x @() @('/XO')) { Write-TaskLog "$r : restauré." 'OK' } else { $ko++ }
                 }
             }
             'Folders' {
@@ -947,7 +1004,8 @@ function Invoke-Task_CfgRestore {
                     if (Test-BkStop) { break }
                     $from = Join-Path $src "Dossiers\$k"; if (-not [IO.Directory]::Exists($from) -or -not $BkFolders.Contains("$k")) { continue }
                     $to = Get-BkFolderPath "$($q.Sid)" $prof "$k"
-                    if (Copy-Robo $from $to) { Write-TaskLog ('{0} : restauré dans {1}.' -f $BkFolders["$k"][0], $to) 'OK' } else { $ko++ }
+                    # /XO : un document du PC plus récent que celui de la sauvegarde est conservé
+                    if (Copy-Robo $from $to @() @() @() @('/XO')) { Write-TaskLog ('{0} : restauré dans {1} (fichiers plus récents du PC conservés).' -f $BkFolders["$k"][0], $to) 'OK' } else { $ko++ }
                 }
             }
         }
@@ -959,7 +1017,7 @@ function Invoke-Task_CfgRestore {
         try {
             $df = Join-Path (Split-Path $src) 'deploiement.json'
             if ([IO.File]::Exists($df)) { $dj = Get-Content -LiteralPath $df -Raw -Encoding UTF8 | ConvertFrom-Json; $dj.Etat = 'fait'; [IO.File]::WriteAllText($df, (ConvertTo-Json -InputObject $dj -Depth 4), [Text.UTF8Encoding]::new($false)) }
-            Remove-Item -LiteralPath $src -Recurse -Force -ErrorAction Stop
+            [_OlivM.SafeFs]::RemoveTree($src)
             Write-TaskLog "Copie de la sauvegarde retirée du PC ($src) : elle contenait des mots de passe. L'originale reste sur la clé USB." 'OK'
         } catch { Write-TaskLog "Copie de la sauvegarde non retirée ($src) : $($_.Exception.Message). La supprimer à la main." 'WARN' }
     }
@@ -993,7 +1051,7 @@ function Invoke-Task_CfgManual {
                 $nm = [IO.Path]::GetFileName(([uri]"$($m.Url)").AbsolutePath); if ($nm -notmatch '(?i)\.(exe|msi)$') { $nm = (("$($m.Name)" -replace '[^\w.-]', '_') + '.exe') }
                 $f = Join-Path $dir $nm
                 Write-TaskLog "Téléchargement : $($m.Url)"
-                [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+                [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
                 $wc = New-Object Net.WebClient; $wc.Headers['User-Agent'] = 'Oliv_Maintenance'
                 try { $wc.DownloadFile("$($m.Url)", $f) } finally { $wc.Dispose() }
                 Write-TaskLog ('Téléchargé : {0} ({1}).' -f $nm, (Format-Size ([IO.FileInfo]::new($f).Length)))

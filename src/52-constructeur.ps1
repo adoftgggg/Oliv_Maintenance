@@ -14,6 +14,18 @@ function Write-TaskLog([string]$Message, [string]$Level = 'INFO') {
         }
     }
 }
+# arguments winget de l'outil du constructeur (installation automatique et bouton « Installer ... »). HP Image Assistant : le
+# paquet winget HP.ImageAssistant extrait l'outil dans C:\SWSetup\HPImageAssistant (manifeste 5.3.7), dossier modifiable par
+# tout utilisateur : l'outil y était refusé avant exécution (HPImageAssistant.exe.config non signé) et le bouton le
+# réinstallait au même endroit, sans fin. Extraction forcée dans Program Files\HP\HPIA : --override remplace tous les
+# paramètres du paquet (/s silencieux, /e extraction seule, /f dossier) ; --force : réinstallé même si winget le croit présent
+function Get-OemToolArg([string]$Id) {
+    $a = @('install', '-e', '--id', $Id, '--silent', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
+    # identifiant du Microsoft Store (12 caractères : Dell SupportAssist, Lenovo Vantage) : source msstore
+    if ($Id -cmatch '^[0-9A-Z]{12}$') { $a += '--source', 'msstore' }
+    if ($Id -eq 'HP.ImageAssistant') { $a += '--force', '--override', ('"/s /e /f \"{0}\""' -f (Join-Path $env:ProgramFiles 'HP\HPIA')) }
+    $a
+}
 '@
 function Start-OemJob([string]$Key, [string]$Script) { Start-BgJob $Key ($OemLogLib + "`n" + $Script) }
 
@@ -29,6 +41,34 @@ function Invoke-Native([string]$FilePath, [string[]]$ArgumentList) {
     Write-TaskLog "Code retour : $($p.ExitCode)"
     $p.ExitCode
 }
+# Assistant du constructeur des modèles grand public, que les outils professionnels (HP Image Assistant, Dell Command |
+# Update, Lenovo.Client.Update) ne suivent pas ou mal : HP Support Assistant (winget HP.SupportAssistant), Dell SupportAssist
+# (Microsoft Store XPDCCXDN26VNBT, programme Dell), Lenovo Vantage (Microsoft Store 9WZDNCRFJ4MV) ; paquets vérifiés le
+# 16/12/2026. Gamme grand public reconnue au nom du modèle, ou par HP Image Assistant (code 4096 : modèle non pris en
+# charge). $null : modèle professionnel ou autre constructeur. Test : assistant déjà installé (tous les utilisateurs)
+function Get-OemAssistant([string]$Vendor, [string]$Model, [bool]$HpConsumer) {
+    $hasAppx = { param($n) [bool]@(Get-AppxPackage -AllUsers -Name $n -ErrorAction SilentlyContinue).Count }
+    switch -Regex ($Vendor) {
+        '^(HP|Hewlett)' {
+            if ($HpConsumer -or $Model -match '(?i)\b(Pavilion|Envy|OMEN|Victus|Spectre|Stream|Chromebook)\b|\bHP (Laptop|Desktop|All-in-One)\b|^HP \d{2}[a-z]?\b') {
+                return @{ Id = 'HP.SupportAssistant'; Name = 'HP Support Assistant'; Test = { (& $hasAppx 'AD2F1837.HPSupportAssistant') -or (Test-Path -LiteralPath "${env:ProgramFiles(x86)}\HP\HP Support Framework\HPSF.exe") }.GetNewClosure() }
+            }
+        }
+        '^Dell' {
+            if ($Model -match '(?i)\b(Inspiron|Alienware|XPS)\b|(^|· )(Dell )?G\d{1,2}\b|(^|· )Dell 1[3-8]( Plus| 2-in-1)?\b') {
+                return @{ Id = 'XPDCCXDN26VNBT'; Name = 'Dell SupportAssist'; Test = { (Test-Path -LiteralPath "$env:ProgramFiles\Dell\SupportAssistAgent\bin\SupportAssistAgent.exe") -or [bool](Get-Service -Name SupportAssistAgent -ErrorAction SilentlyContinue) } }
+            }
+        }
+        'Lenovo' {
+            # gammes Think (ThinkPad, ThinkCentre, ThinkStation, ThinkBook...) : Lenovo.Client.Update ; IdeaPad, Yoga, Legion,
+            # LOQ... : Lenovo Vantage
+            if ($Model -and $Model -notmatch '(?i)\bThink[A-Za-z]+\b') {
+                return @{ Id = '9WZDNCRFJ4MV'; Name = 'Lenovo Vantage'; Test = { (& $hasAppx 'E046963F.LenovoCompanion') -or (& $hasAppx 'E046963F.LenovoSettingsforEnterprise') }.GetNewClosure() }
+            }
+        }
+    }
+    $null
+}
 & {
     $bios = Get-ItemProperty 'HKLM:\HARDWARE\DESCRIPTION\System\BIOS' -ErrorAction SilentlyContinue
     $man = "$($bios.SystemManufacturer)".Trim()
@@ -42,14 +82,14 @@ function Invoke-Native([string]$FilePath, [string[]]$ArgumentList) {
     # recherche en ligne sur les serveurs Microsoft (hors WSUS), identifiants « wu:<UpdateID> » installables à l'unité
     # outil du constructeur absent (Dell Command | Update, HP Image Assistant) : installé automatiquement par winget avant
     # l'analyse (paquets winget-pkgs Dell.CommandUpdate.Universal et HP.ImageAssistant, vérifiés le 24/11/2026)
-    function Install-OemTool([string]$Id, [string]$Name) {
+    function Install-OemTool([string]$Id, [string]$Name, [int]$Step = 1, [int]$Steps = 4) {
         try {
-            Set-JobStep 'Oem' 1 4 "installation de $Name (winget)"
+            Set-JobStep 'Oem' $Step $Steps "installation de $Name (winget)"
             $wg = Find-Winget; if (-not $wg) { throw 'winget introuvable.' }
             Write-TaskLog "$Name absent : installation automatique par winget ($Id)."
             # par Invoke-Native : PID publié ($Sync.OemChildPid), Annuler arrête winget (avant : Start-Process -Wait, annulation
             # sans effet jusqu'à la fin de l'installation, plusieurs minutes)
-            $rc = Invoke-Native $wg @('install', '-e', '--id', $Id, '--silent', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
+            $rc = Invoke-Native $wg (Get-OemToolArg $Id)
             if ($Sync.OemCancelled) { throw 'installation interrompue (recherche annulée).' }
             Write-TaskLog ('{0} : code retour winget {1}' -f $Name, $rc) $(if ($rc -eq 0) { 'OK' } else { 'ERROR' })
             $rc -eq 0
@@ -222,7 +262,8 @@ function Invoke-Native([string]$FilePath, [string[]]$ArgumentList) {
                 else {
                     $xf = Get-ChildItem -LiteralPath $dir -Filter '*.xml' -File -Recurse -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
                     if ($xf) {
-                        [xml]$xd = Get-Content -LiteralPath $xf.FullName -Raw
+                        # chargé par XmlDocument (encodage lu dans l'en-tête XML ; Get-Content lisait un UTF-8 sans BOM en ANSI)
+                        $xd = [xml]::new(); $xd.Load($xf.FullName)
                         $res.Items = @($xd.SelectNodes('//update') | ForEach-Object {
                             @{ Title = "$($_.name)"; Version = "$($_.version)"; Category = "$($_.category) $($_.type)".Trim(); Severity = "$($_.urgency)"; Size = "$($_.bytes)"; Date = "$($_.date)" } })
                     }
@@ -242,7 +283,12 @@ function Invoke-Native([string]$FilePath, [string[]]$ArgumentList) {
                 $hpia
                 }
                 $hpia = & $findHp
-                if (-not $hpia -and (Install-OemTool 'HP.ImageAssistant' 'HP Image Assistant')) { $hpia = & $findHp }
+                # absent, ou seulement hors de Program Files (C:\SWSetup des anciennes installations winget, C:\HPIA...) :
+                # installé dans Program Files\HP\HPIA (Get-OemToolArg), copie hors de Program Files gardée en dernier recours
+                $pfHp = $false
+                if ($hpia) { foreach ($pr in @($env:ProgramFiles, ${env:ProgramFiles(x86)})) { if ($pr -and "$hpia".StartsWith($pr.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { $pfHp = $true } } }
+                if ($hpia -and -not $pfHp) { Write-TaskLog "HP Image Assistant trouvé hors de Program Files ($hpia) : installation dans Program Files." }
+                if (-not $pfHp -and (Install-OemTool 'HP.ImageAssistant' 'HP Image Assistant')) { $hpia = & $findHp }
                 if (-not $hpia) {
                     $res.ToolMissing = 'HP.ImageAssistant'
                     $res.ToolName = 'HP Image Assistant'
@@ -259,6 +305,14 @@ function Invoke-Native([string]$FilePath, [string[]]$ArgumentList) {
                             8196 = 'échec du téléchargement de la liste des modèles pris en charge'; 8197 = 'échec du téléchargement de la base HP'
                             16384 = 'fichier de référence illisible'; 16385 = 'fichier de référence invalide' }
                 if ($rc -eq 256) { Write-TaskLog 'HP Image Assistant : aucune recommandation.' 'OK' }
+                elseif ($rc -eq 4096) {
+                    # modèle grand public (Pavilion, Victus, OMEN, Envy...) : HP Image Assistant ne suit que les gammes
+                    # professionnelles ; pilotes Windows Update seuls (ajoutés ensuite), pas une erreur
+                    Write-TaskLog 'HP Image Assistant : modèle non pris en charge (gamme grand public) : pilotes Windows Update ici, mises à jour HP par HP Support Assistant.' 'WARN'
+                    $res.HpConsumer = $true
+                    $res.Note = 'modèle HP grand public, non suivi par HP Image Assistant : pilotes Windows Update ici, mises à jour HP par HP Support Assistant'
+                    $res.NoteTip = 'HP Image Assistant ne prend en charge que les gammes professionnelles HP. Pour ce modèle, HP publie ses mises à jour (BIOS, pilotes) par HP Support Assistant, installé automatiquement s''il manque ; les pilotes proposés par Windows Update sont listés ici.'
+                }
                 elseif ($rc -ne 0 -and $rc -ne 4104) { throw ('HP Image Assistant : code retour {0}{1}' -f $rc, $(if ($hpErr.ContainsKey([int]$rc)) { ' (' + $hpErr[[int]$rc] + ')' } else { '' })) }
                 else {
                     # 4104 : HP ne publie pas de référence pour cette version de Windows sur ce modèle, analyse faite avec la
@@ -266,7 +320,7 @@ function Invoke-Native([string]$FilePath, [string[]]$ArgumentList) {
                     if ($rc -eq 4104) { Write-TaskLog 'HP Image Assistant : pas de référence HP pour cette version de Windows sur ce modèle (code 4104), analyse faite avec la référence générique du modèle : liste possiblement incomplète.' 'WARN'; $res.Note = 'référence HP générique : version de Windows non suivie par HP pour ce modèle' }
                     $jf = Get-ChildItem -LiteralPath $dir -Filter '*.json' -File -Recurse -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
                     if ($jf) {
-                        $j = Get-Content -LiteralPath $jf.FullName -Raw | ConvertFrom-Json
+                        $j = [IO.File]::ReadAllText($jf.FullName, [Text.Encoding]::UTF8) | ConvertFrom-Json
                         $res.Items = @(@($j.HPIA.Recommendations) | Where-Object { $_ } | ForEach-Object {
                             @{ Title = "$($_.Name)"; Version = "$($_.ReferenceVersion)"; Category = "$($_.Category)"; Severity = "$($_.RecommendationValue)"; Size = ''; Date = '' } })
                     } else { Write-TaskLog "Rapport HP Image Assistant : $dir" 'WARN' }
@@ -287,10 +341,32 @@ function Invoke-Native([string]$FilePath, [string[]]$ArgumentList) {
         }
         Write-TaskLog ('{0} {1}.' -f @($res.Items).Count, (Get-Plural (@($res.Items).Count) 'mise à jour constructeur disponible' 'mises à jour constructeur disponibles')) $(if (@($res.Items).Count) { 'WARN' } else { 'OK' })
         foreach ($x in $res.Items) { Write-TaskLog ('  {0} {1} [{2}] {3}' -f $x.Title, $x.Version, $x.Category, $x.Severity) }
-    } catch { $res.Error = $_.Exception.Message; Write-TaskLog "Mises à jour constructeur : $($res.Error)" 'ERROR' }
+    } catch {
+        $res.Error = $_.Exception.Message; Write-TaskLog "Mises à jour constructeur : $($res.Error)" 'ERROR'
+        # outil du constructeur en échec : pilotes Windows Update proposés quand même (avant : liste vide, seule l'erreur affichée)
+        if (-not $res.WuDone -and -not $Sync.OemCancelled) {
+            try { $res.Items = @(Get-WuDriverItem 3 4); $res.Tool = 'Windows Update (pilotes)'; $res.WuDone = $true }
+            catch { $res.WuError = $_.Exception.Message; Write-TaskLog "Pilotes Windows Update : $($res.WuError)" 'WARN' }
+        }
+    }
+    if ($Sync.OemCancelled) { return }
+    # modèle grand public : assistant du constructeur (BIOS, pilotes et firmware de ces gammes, que les outils en ligne de
+    # commande ne suivent pas) installé s'il manque, après la recherche, que l'outil du constructeur ait réussi ou non
+    $as = Get-OemAssistant $man $res.Model ([bool]$res.HpConsumer)
+    if ($as) {
+        $res.Assistant = @{ Name = $as.Name; State = 'present' }
+        if (& $as.Test) { Write-TaskLog "$($as.Name) déjà installé (modèle grand public : mises à jour du constructeur par cet assistant)." 'OK' }
+        elseif ((Install-OemTool $as.Id $as.Name 5 5) -and -not $Sync.OemCancelled) { $res.Assistant.State = 'installed'; Write-TaskLog "$($as.Name) installé : mises à jour du constructeur (BIOS, pilotes) de ce modèle grand public." 'OK' }
+        else { $res.Assistant.State = 'failed' }
+    }
     if ($Sync.OemCancelled) { return }
     $Sync.OemResult = $res
-    try { ConvertTo-Json -InputObject $res -Depth 4 | Set-Content -LiteralPath (Join-Path $Sync.LogRoot '_etat\constructeur.json') -Encoding UTF8 } catch { Write-Ignored 'Enregistrement de la recherche constructeur' $_ }
+    # fichier temporaire puis remplacement : une coupure pendant l'écriture ne laisse plus un résultat tronqué (perdu au lancement suivant)
+    try {
+        $of = Join-Path $Sync.LogRoot '_etat\constructeur.json'; $ot = $of + '.tmp'
+        [IO.File]::WriteAllText($ot, (ConvertTo-Json -InputObject $res -Depth 4), [Text.UTF8Encoding]::new($true))
+        if ([IO.File]::Exists($of)) { [IO.File]::Replace($ot, $of, [NullString]::Value) } else { [IO.File]::Move($ot, $of) }
+    } catch { Write-Ignored 'Enregistrement de la recherche constructeur' $_ }
 }
 '@
 $OemInstallScript = @'
@@ -485,7 +561,7 @@ $Sync.OemToolOk = $false
 try {
     $wg = Find-Winget
     if (-not $wg) { throw 'winget introuvable (Programme d''installation d''application / App Installer absent).' }
-    $a = @('install', '-e', '--id', $Sync.OemToolId, '--silent', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity')
+    $a = Get-OemToolArg $Sync.OemToolId
     Write-TaskLog ('> winget {0}' -f ($a -join ' ')) 'CMD'
     $psi = [Diagnostics.ProcessStartInfo]::new($wg, ($a -join ' ')); $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
     $psi.RedirectStandardOutput = $true; $psi.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -590,6 +666,13 @@ function Get-OemToolTitle([string]$Tool) {
 # Ligne « Constructeur » : marque  ·  modèle  ·  n° de série. Modèle : nom commercial (famille chez Lenovo, dont le
 # nom de produit est le type machine) ; PC assemblé (valeurs système par défaut) : marque et modèle de la carte mère.
 # N° de série lu par la collecte de l'accueil (première valeur réelle : BIOS, produit, châssis, carte mère).
+# assistant du constructeur des modèles grand public (Get-OemAssistant) : présent, installé par la recherche, ou échec
+function Add-OemAssistantLine($Panel, $R) {
+    $a = $R.Assistant; if (-not $a) { return }
+    $txt = switch ("$($a.State)") { 'installed' { "$($a.Name) installé" } 'failed' { "$($a.Name) : installation impossible (journal constructeur)" } default { "$($a.Name) présent" } }
+    $v = Add-KV $Panel 'Assistant' $txt $(if ($a.State -eq 'failed') { 'ErrFgBrush' } else { 'OkFgBrush' })
+    $v.ToolTip = "Modèle grand public : BIOS, pilotes et logiciels du constructeur mis à jour par $($a.Name) (installé automatiquement s'il manque, nouvelle tentative à la prochaine recherche)."
+}
 function Show-OemResult {
     if (-not $InfoUI.OemPanel) { return }
     # recherche ou installation en cours, sans changement d'état : seule la ligne d'avancement est mise à jour (même
@@ -598,12 +681,12 @@ function Show-OemResult {
     if ($live -and $InfoUI.OemPanel.Children.Contains($live.G.Text)) {
         if ($live.Mode -eq 'scan' -and $Sync.OemRunning -and -not $Sync.OemInstalling -and $live.Cancel -eq [bool]$Sync.OemCancelled) {
             $pg = Get-JobProgress 'Oem' 'Oem'
-            $live.G.Text.Text = '{0}{1}  ·  {2:mm\:ss}' -f (Format-Pct $pg.Pct), $pg.Text, ([DateTime]::Now - $Sync.OemStart); $live.G.Bar.Value = $pg.Pct
+            $live.G.Text.Text = '{0}{1}  ·  {2}' -f (Format-Pct $pg.Pct), $pg.Text, (Format-Elapsed ([DateTime]::Now - $Sync.OemStart)); $live.G.Bar.Value = $pg.Pct
             return
         }
         if ($live.Mode -eq 'inst' -and $Sync.OemInstalling -and $Sync.OemRun -and $live.Sig -eq (Get-OemRunSig)) {
             $run = $Sync.OemRun
-            $live.G.Text.Text = 'Installation  ·  {0}{1}  ·  {2:mm\:ss}' -f (Format-Pct $run.Pct), $run.Step, ([DateTime]::Now - $Sync.OemStart)
+            $live.G.Text.Text = 'Installation  ·  {0}{1}  ·  {2}' -f (Format-Pct $run.Pct), $run.Step, (Format-Elapsed ([DateTime]::Now - $Sync.OemStart))
             $live.G.Bar.Value = [math]::Max(0, [int]$run.Pct)
             return
         }
@@ -621,18 +704,14 @@ function Show-OemResult {
         # avancement global (mises à jour terminées + progression réelle de celle en cours) puis état de chaque mise à jour
         $run = $Sync.OemRun
         if ($run) {
-            $g = Add-ProgressLine $p ('Installation  ·  {0}{1}  ·  {2:mm\:ss}' -f (Format-Pct $run.Pct), $run.Step, ([DateTime]::Now - $Sync.OemStart))
+            $g = Add-ProgressLine $p ('Installation  ·  {0}{1}  ·  {2}' -f (Format-Pct $run.Pct), $run.Step, (Format-Elapsed ([DateTime]::Now - $Sync.OemStart)))
             $g.Bar.Value = [math]::Max(0, [int]$run.Pct)
             $InfoUI.OemLive = @{ Mode = 'inst'; G = $g; Sig = (Get-OemRunSig) }
             Add-OemRunRow $p $run
-            $ar = [Windows.Controls.CheckBox]::new()
-            $ar.Style = $Window.FindResource('TaskCheck')
-            $ar.Content = 'Redémarrer à la fin si nécessaire'
-            $ar.Margin = New-Thickness 46 6 10 0
-            $ar.IsChecked = [bool]$Sync.AutoReboot; $ar.ToolTip = $Ui.AutoReboot.ToolTip
-            $ar.Add_Click({ param($s, $e) $Sync.AutoReboot = [bool]$s.IsChecked; $Ui.AutoReboot.IsChecked = $Sync.AutoReboot })
+            $ar = New-CheckBox 'Redémarrer à la fin si nécessaire' ([bool]$Sync.AutoReboot) { param($s, $e) $Sync.AutoReboot = [bool]$s.IsChecked; $Ui.AutoReboot.IsChecked = $Sync.AutoReboot }
+            $ar.Margin = New-Thickness 46 6 10 0; $ar.HorizontalAlignment = 'Left'; $ar.ToolTip = $Ui.AutoReboot.ToolTip
             [void]$p.Children.Add($ar)
-        } else { [void](Add-KV $p 'Installation' ('{0}  ·  {1:mm\:ss}' -f $Sync.OemInstStatus, ([DateTime]::Now - $Sync.OemStart))) }
+        } else { [void](Add-KV $p 'Installation' ('{0}  ·  {1}' -f $Sync.OemInstStatus, (Format-Elapsed ([DateTime]::Now - $Sync.OemStart)))) }
         $InfoUI.OemBtn.IsEnabled = $false; return
     }
     $InfoUI.OemCancelBtn.Visibility = $(if ($Sync.OemRunning) { 'Visible' } else { 'Collapsed' })
@@ -641,7 +720,7 @@ function Show-OemResult {
         $InfoUI.OemCancelBtn.IsEnabled = -not $Sync.OemCancelled
         $pg = Get-JobProgress 'Oem' 'Oem'
         # annulation demandée : dit dans la ligne d'avancement jusqu'à l'arrêt effectif
-        $g = Add-ProgressLine $p $(if ($Sync.OemCancelled) { 'Arrêt de la recherche en cours...  ·  {0:mm\:ss}' -f ([DateTime]::Now - $Sync.OemStart) } else { '{0}{1}  ·  {2:mm\:ss}' -f (Format-Pct $pg.Pct), $pg.Text, ([DateTime]::Now - $Sync.OemStart) }); $g.Bar.Value = $pg.Pct
+        $g = Add-ProgressLine $p $(if ($Sync.OemCancelled) { 'Arrêt de la recherche en cours...  ·  {0}' -f (Format-Elapsed ([DateTime]::Now - $Sync.OemStart)) } else { '{0}{1}  ·  {2}' -f (Format-Pct $pg.Pct), $pg.Text, (Format-Elapsed ([DateTime]::Now - $Sync.OemStart)) }); $g.Bar.Value = $pg.Pct
         $InfoUI.OemLive = @{ Mode = 'scan'; G = $g; Cancel = [bool]$Sync.OemCancelled }
         # résultat précédent affiché en attendant le nouveau
         if ($r -and -not $r.Error) {
@@ -667,7 +746,8 @@ function Show-OemResult {
     if ($r.Error) {
         Add-StateLine $p $r.Error 'ErrFgBrush'
         if ($r.ToolMissing) { $InfoUI.OemToolBtn.Content = "Installer $($r.ToolName)"; $InfoUI.OemToolBtn.Visibility = 'Visible' }
-        return
+        # outil du constructeur en échec : pilotes Windows Update lus quand même, listés sous l'erreur
+        if (-not $r.WuDone) { Add-OemAssistantLine $p $r; return }
     }
     # bilan de la dernière installation (jusqu'à la prochaine) : une ligne, détail par mise à jour en info-bulle
     if ($Sync.OemRun -and $Sync.OemRun.Step -eq 'terminé') {
@@ -686,7 +766,8 @@ function Show-OemResult {
         $v.ToolTip = (@($its | Sort-Object { $_.Name } | ForEach-Object { '{0} : {1}' -f $_.Name, (Get-OemItemText $_).Text }) -join "`n")
     }
     # analyse du constructeur faite avec une référence partielle (HP : version de Windows non suivie pour ce modèle)
-    if ($r.Note) { $v = Add-KV $p 'Remarque' "$($r.Note)" 'WarnFgBrush'; $v.ToolTip = 'Liste des mises à jour possiblement incomplète : HP ne publie plus de référence pour cette version de Windows sur ce modèle.' }
+    Add-OemAssistantLine $p $r
+    if ($r.Note) { $v = Add-KV $p 'Remarque' "$($r.Note)" 'WarnFgBrush'; $v.ToolTip = $(if ($r.NoteTip) { "$($r.NoteTip)" } else { 'Liste des mises à jour possiblement incomplète : HP ne publie plus de référence pour cette version de Windows sur ce modèle.' }) }
     $items = @($r.Items | Where-Object { $_ })
     if (-not $items.Count) { Add-StateLine $p 'Aucune mise à jour disponible' 'OkFgBrush'; return }
     $sel = @($items | Where-Object { $_.Id })

@@ -255,13 +255,17 @@ function Edit-EnvVar([string]$Path, $Var) {
         } finally { $k.Close() }
         [void][_OlivM.Shell]::NotifySettingChange('Environment')
         Write-UiLog ('Variable d''environnement {0} ({1}) enregistrée : {2}' -f $name, $where, (Get-EnvLogDetail $multi $isNew $lines)) 'OK'; Add-SessionEvent 'Réglages' 'Variable d''environnement' "$name ($where)" 'ok'
-    } catch { Show-Info "Enregistrement impossible.`n`n$($_.Exception.Message)" 'Error' }
+    } catch { Write-UiLog "Variable d'environnement $name ($where) : enregistrement impossible ($($_.Exception.Message))." 'ERROR'; Show-Info "Enregistrement impossible.`n`n$($_.Exception.Message)" 'Error' }
     Update-EnvView
 }
 # valeur précédente gardée avant toute écriture ou suppression (revue 1.20.16, X-13 : aucune copie avant) : journal fichier
-# du jour, pour la remettre à la main au besoin
+# du jour, pour la remettre à la main au besoin. Listes de dossiers (PATH...) seulement : ce journal est lisible par tous les
+# comptes du poste, les autres variables peuvent contenir un secret (jeton, clé d'API, mot de passe) et n'y sont pas copiées
+# (avant : écrites en clair, alors que Get-EnvLogDetail l'évitait exprès)
 function Save-EnvBackup([string]$Path, $Var) {
-    if ($Var) { Write-FileLog ('Variable d''environnement {0} ({1}), valeur avant modification : {2}' -f $Var.Name, $Path, $Var.Value) 'APP' }
+    if (-not $Var) { return }
+    if (Test-EnvList $Var) { Write-FileLog ('Variable d''environnement {0} ({1}), valeur avant modification : {2}' -f $Var.Name, $Path, $Var.Value) 'APP' }
+    else { Write-FileLog ('Variable d''environnement {0} ({1}) : valeur avant modification non reprise au journal.' -f $Var.Name, $Path) 'APP' }
 }
 function Remove-EnvMissingDir([string]$Path, $Var) {
     $all = @($Var.Value -split ';' | Where-Object { $_ }); $miss = @($all | Where-Object { -not (Test-EnvDir $_) })
@@ -276,7 +280,7 @@ function Remove-EnvMissingDir([string]$Path, $Var) {
         $k = Open-RegKey $Path $true; try { $k.SetValue($Var.Name, $value, $(if ($Var.Kind -eq 'ExpandString' -or $value -match '%[^%]+%') { [Microsoft.Win32.RegistryValueKind]::ExpandString } else { [Microsoft.Win32.RegistryValueKind]::String })) } finally { $k.Close() }
         [void][_OlivM.Shell]::NotifySettingChange('Environment')
         Write-UiLog ('{0} ({1}) : {2} {3} : {4}' -f $Var.Name, $where, $miss.Count, (Get-Plural $miss.Count 'dossier introuvable retiré' 'dossiers introuvables retirés'), ($miss -join ' ; ')) 'OK'
-    } catch { Show-Info "Modification impossible.`n`n$($_.Exception.Message)" 'Error' }
+    } catch { Write-UiLog "$($Var.Name) ($where) : modification impossible ($($_.Exception.Message))." 'ERROR'; Show-Info "Modification impossible.`n`n$($_.Exception.Message)" 'Error' }
     Update-EnvView
 }
 function Remove-EnvVar([string]$Path, $Var) {
@@ -289,7 +293,7 @@ function Remove-EnvVar([string]$Path, $Var) {
         $k = Open-RegKey $Path $true; try { $k.DeleteValue($Var.Name, $false) } finally { $k.Close() }
         [void][_OlivM.Shell]::NotifySettingChange('Environment')
         Write-UiLog "Variable d'environnement $($Var.Name) ($where) supprimée." 'OK'
-    } catch { Show-Info "Suppression impossible.`n`n$($_.Exception.Message)" 'Error' }
+    } catch { Write-UiLog "Variable d'environnement $($Var.Name) ($where) : suppression impossible ($($_.Exception.Message))." 'ERROR'; Show-Info "Suppression impossible.`n`n$($_.Exception.Message)" 'Error' }
     Update-EnvView
 }
 

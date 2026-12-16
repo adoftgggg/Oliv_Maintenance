@@ -12,13 +12,8 @@ $Anim = @{ Until = [DateTime]::MinValue }
 $Anim.EaseOut = [Windows.Media.Animation.CubicEase]::new(); $Anim.EaseOut.EasingMode = 'EaseOut'; $Anim.EaseOut.Freeze()
 $Anim.EaseIn  = [Windows.Media.Animation.CubicEase]::new(); $Anim.EaseIn.EasingMode  = 'EaseIn';  $Anim.EaseIn.Freeze()
 
-# animations toujours actives (réglage Paramètres > Apparence retiré en 1.20.86)
-$Anim.Mode = 'On'
-function Test-Anim {
-    switch ($Anim.Mode) { 'Off' { return $false } 'Sys' {
-        try { return [bool][Windows.SystemParameters]::ClientAreaAnimation } catch { return $true }
-    } default { return $true } }
-}
+# animations toujours actives, quel que soit le réglage Windows « Effets d'animation » (choix d'Olivier, 1.21.40 ; réglage
+# Paramètres > Apparence retiré en 1.20.86) : aucun chemin « sans animation »
 function Test-AnimBusy { [DateTime]::UtcNow -lt $Anim.Until }
 # minuteurs suspendus jusqu'à la fin de l'effet le plus long en cours
 function Lock-Anim([int]$Ms) { $u = [DateTime]::UtcNow.AddMilliseconds($Ms + 60); if ($u -gt $Anim.Until) { $Anim.Until = $u } }
@@ -33,11 +28,6 @@ function Start-Transition {
     param($El, [double]$From = 0, [double]$To = 1, [double]$Dx = 0, [double]$Dy = 0, [double]$Scale = 1, [int]$Ms = 240,
           [switch]$Out, [switch]$Collapse, $CloseWindow)
     if ($null -eq $El) { return }
-    if (-not (Test-Anim)) {
-        if ($Collapse) { $El.Visibility = 'Collapsed' }
-        if ($CloseWindow) { $CloseWindow.Close() }
-        return
-    }
     if (-not $Out) { $El.UpdateLayout() }
     $tt = [Windows.Media.TranslateTransform]::new(); $st = $null
     if ($Scale -ne 1) {
@@ -83,7 +73,7 @@ function Add-WindowAnim($W, [switch]$NoClose) {
     if ($NoClose) { return }
     $W.Add_Closing({
         param($s, $e)
-        if ($s.Resources.Contains('_olivmClosing') -or -not (Test-Anim) -or $s.Content -isnot [Windows.UIElement]) { return }
+        if ($s.Resources.Contains('_olivmClosing') -or $s.Content -isnot [Windows.UIElement]) { return }
         $e.Cancel = $true; $s.Resources['_olivmClosing'] = $true
         Start-Transition $s.Content -From 1 -To 0 -Scale 0.97 -Ms 150 -Out -CloseWindow $s
     })
@@ -103,7 +93,7 @@ function Invoke-AfterAnim([scriptblock]$Action) {
         $Anim.Timer.Add_Tick({
             if (Test-AnimBusy) { return }
             $Anim.Timer.Stop(); $a = $Anim.Pending; $Anim.Pending = $null
-            if ($a) { try { & $a } catch { Write-Ignored 'Action après animation' $_ } }
+            if ($a) { $Sync.UiStep = 'suite d''animation'; try { & $a } catch { Write-Ignored 'Action après animation' $_ } finally { $Sync.UiLast = 'suite d''animation'; $Sync.UiStep = '' } }
         })
     }
     $Anim.Timer.Interval = [TimeSpan]::FromMilliseconds(60); $Anim.Timer.Stop(); $Anim.Timer.Start()

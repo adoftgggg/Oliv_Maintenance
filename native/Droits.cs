@@ -116,7 +116,8 @@ public static class AppDir {
     // seulement) et réécrire ses droits APRÈS Fix ; seul le droit de la racine était contrôlé ensuite. Ici, chaque élément
     // (par handle, lien jamais suivi) : ni lien, ni fichier à plusieurs noms, propriétaire Administrateurs ou SYSTEM, aucun
     // autre compte autorisé en écriture. Renvoie null si tout est conforme, sinon le premier écart (chemin et motif).
-    // Plafond : Max éléments contrôlés (au-delà : non conforme, Fix refait tout).
+    // Plafond : Max éléments contrôlés (au-delà : non conforme, Fix refait tout) ; 200 000 aux appels (20 000 pouvaient
+    // être atteints par l'accumulation des journaux et sauvegardes, d'où un lancement refusé alors que tout était conforme).
     [DllImport("advapi32.dll", SetLastError = true)] static extern bool GetKernelObjectSecurity(SafeFileHandle h, uint info, byte[] sd, uint len, out uint need);
     const long WRITE_MASK = 0x500D0156;
     public static string Check(string root, int max) {
@@ -147,7 +148,8 @@ public static class AppDir {
             if (sd.DiscretionaryAcl == null) return p + " : aucune liste de droits";
             foreach (GenericAce a in sd.DiscretionaryAcl) {
                 CommonAce c = a as CommonAce;
-                if (c == null) { if (a.AceType == AceType.AccessAllowedObject) return p + " : droit d'accès inattendu"; continue; }
+                // ACE objet (autorisation simple ou par rappel) : jamais posées par Fix, refusées comme écart
+                if (c == null) { if (a.AceType == AceType.AccessAllowedObject || a.AceType == AceType.AccessAllowedCallbackObject) return p + " : droit d'accès inattendu"; continue; }
                 if (c.AceQualifier != AceQualifier.AccessAllowed || (c.AceFlags & AceFlags.InheritOnly) != 0) continue;
                 if (c.SecurityIdentifier == Admins || c.SecurityIdentifier == SystemSid) continue;
                 if ((c.AccessMask & WRITE_MASK) != 0) return p + " : écriture permise à " + c.SecurityIdentifier;

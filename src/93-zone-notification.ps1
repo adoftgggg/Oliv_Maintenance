@@ -135,10 +135,13 @@ function Get-AdminGroupMember {
         $g = [ADSI]("WinNT://./$n,group")
         @(foreach ($m in @($g.Invoke('Members'))) { $o = [ADSI]$m; @{ Sid = [Security.Principal.SecurityIdentifier]::new([byte[]]$o.objectSid.Value, 0).Value; Group = "$($o.SchemaClassName)" -eq 'Group' } })
     } catch { Write-Ignored 'Membres du groupe Administrateurs' $_; $null }
-}function Set-AutoStart([bool]$On) {
+}
+function Set-AutoStart([bool]$On) {
     $svc = New-Object -ComObject Schedule.Service; $svc.Connect()
     $f = $null; try { $f = $svc.GetFolder('\Oliv_Maintenance') } catch { if ($On) { $f = $svc.GetFolder('\').CreateFolder('Oliv_Maintenance') } }
-    if (-not $On) { if ($f) { try { $f.DeleteTask($AutoTaskName, 0) } catch { $null = $_ } }; return }
+    # suppression refusée (droits, tâche verrouillée) alors que la tâche existe encore : erreur remontée (avant : « désactivé »
+    # annoncé, l'application s'ouvrait toujours à la session suivante)
+    if (-not $On) { if ($f) { try { $f.DeleteTask($AutoTaskName, 0) } catch { if (Get-AutoStartTask) { throw } } }; return }
     if (-not (Sync-StableExe)) { throw 'exe de l''application introuvable (lancement par le fichier .cmd : utiliser l''exe)' }
     $acct = $(if ($HkuSidOk) { $UserName } else { [Security.Principal.WindowsIdentity]::GetCurrent().Name })
     # compte standard : la tâche (droits les plus élevés = jeton standard) ne peut pas ouvrir l'exe, qui exige l'élévation ;
@@ -149,16 +152,19 @@ function Get-AdminGroupMember {
     $td = $svc.NewTask(0)
     $td.RegistrationInfo.Description = 'Ouvre Oliv_Maintenance à l''ouverture de session (réglage Paramètres > Démarrage et raccourcis).'
     $td.Settings.ExecutionTimeLimit = 'PT0S'; $td.Settings.DisallowStartIfOnBatteries = $false; $td.Settings.StopIfGoingOnBatteries = $false; $td.Settings.MultipleInstances = 2
+    # priorité normale (4 à 6) ; 7 par défaut : processus, E/S et mémoire en priorité basse, démarrage 4 à 10 fois plus lent
+    $td.Settings.Priority = 4
     $tr = $td.Triggers.Create(9); $tr.UserId = $acct; $tr.Delay = 'PT10S'
     $td.Principal.UserId = $acct; $td.Principal.LogonType = 3; $td.Principal.RunLevel = 1
     $ac = $td.Actions.Create(0); $ac.Path = $StableExe
     [void]$f.RegisterTaskDefinition($AutoTaskName, $td, 6, $acct, $null, 3)
 }
-# au démarrage : exe stable à jour ; tâche existante ramenée sur l'exe stable (anciennes versions : nom versionné)
+# au démarrage : exe stable à jour ; tâche existante ramenée sur l'exe stable (anciennes versions : nom versionné) et
+# réenregistrée si elle est restée à la priorité basse par défaut (7, versions 1.21.35 et avant)
 function Update-AutoStart {
     $ok = Sync-StableExe
     $t = Get-AutoStartTask; if (-not $t) { return }
-    try { $p = "$(@($t.Definition.Actions)[0].Path)"; if ($ok -and $p -ne $StableExe) { Set-AutoStart $true; Write-FileLog 'Lancement à l''ouverture de session : tâche mise à jour.' 'APP' } } catch { Write-Ignored 'Lancement à l''ouverture de session' $_ }
+    try { $p = "$(@($t.Definition.Actions)[0].Path)"; if ($ok -and ($p -ne $StableExe -or [int]$t.Definition.Settings.Priority -gt 6)) { Set-AutoStart $true; Write-FileLog 'Lancement à l''ouverture de session : tâche mise à jour.' 'APP' } } catch { Write-Ignored 'Lancement à l''ouverture de session' $_ }
 }
 # Bureau de l'utilisateur ciblé (dossier redirigé vers OneDrive pris en compte)
 function Get-UserDesktop {
@@ -178,12 +184,12 @@ function New-DesktopShortcut {
 # Démarrage et raccourcis
 function Show-FirstRun {
     $sp = [Windows.Controls.StackPanel]::new()
-    $cb = [Windows.Controls.CheckBox]::new(); $cb.Content = 'Créer un raccourci Oliv_Maintenance sur le Bureau'; $cb.IsChecked = $true; $cb.Margin = New-Thickness 0 0 0 12
-    $cb.SetResourceReference([Windows.Controls.Control]::ForegroundProperty, 'FgBrush'); [void]$sp.Children.Add($cb)
+    # case et boutons radio aux styles de l'application (avant : aspect Windows d'origine, blanc en thème sombre)
+    $cb = New-CheckBox 'Créer un raccourci Oliv_Maintenance sur le Bureau' $true; $cb.Margin = New-Thickness 0 0 0 12; [void]$sp.Children.Add($cb)
     $t = New-Text 'Au lancement de l''application :'; $t.Margin = New-Thickness 0 0 0 4; [void]$sp.Children.Add($t)
-    $r1 = [Windows.Controls.RadioButton]::new(); $r1.Content = 'Fenêtre affichée'; $r1.GroupName = 'FrStart'; $r1.IsChecked = $true; $r1.Margin = New-Thickness 0 2 0 2
-    $r2 = [Windows.Controls.RadioButton]::new(); $r2.Content = 'Réduite dans la zone de notification (près de l''horloge)'; $r2.GroupName = 'FrStart'; $r2.Margin = New-Thickness 0 2 0 2
-    foreach ($r in $r1, $r2) { $r.SetResourceReference([Windows.Controls.Control]::ForegroundProperty, 'FgBrush'); [void]$sp.Children.Add($r) }
+    $r1 = New-RadioButton 'Fenêtre affichée' 'FrStart' $true
+    $r2 = New-RadioButton 'Réduite dans la zone de notification (près de l''horloge)' 'FrStart' $false
+    foreach ($r in $r1, $r2) { [void]$sp.Children.Add($r) }
     $v = Show-Dialog "Bienvenue dans Oliv_Maintenance`n`nDeux choix avant de commencer, modifiables à tout moment dans Paramètres > Démarrage et raccourcis." 'Question' @(@{ T = 'Valider'; V = 'ok'; S = 'PrimaryBtn'; D = $true }) $null $null 560 $sp
     if ($sp.Parent) { $sp.Parent.Content = $null }
     if ($v -ne 'ok') { return }
@@ -214,7 +220,11 @@ function Request-TaskbarPin {
 
 function Start-MainWindow {
     try { Read-TraySetting } catch { Write-Ignored 'Réglages de la zone de notification' $_ }
-    if ($Tray.Min -or $Tray.Close -or $Tray.StartMin) { [void](Initialize-AppNotifier) }
+    # icône de la zone de notification (Windows Forms, attente de la barre des tâches) : avant l'affichage seulement pour un
+    # démarrage réduit, sinon au premier repos après l'affichage (réduction ou fermeture qui la demande avant : créée à
+    # ce moment par Initialize-AppNotifier)
+    if ($Tray.StartMin -and -not $FirstRun) { [void](Initialize-AppNotifier) }
+    elseif ($Tray.Min -or $Tray.Close -or $Tray.StartMin) { [void]$Window.Dispatcher.BeginInvoke([Action]{ try { [void](Initialize-AppNotifier) } catch { Write-Ignored 'Zone de notification' $_ } }, [Windows.Threading.DispatcherPriority]::ApplicationIdle) }
     # démarrage réduit (Paramètres > Démarrage et raccourcis) : fenêtre construite puis aussitôt rangée dans la zone de
     # notification (barre des tâches si l'icône est indisponible), sans bulle d'explication ; jamais au 1er lancement
     if ($Tray.StartMin -and -not $FirstRun) {

@@ -76,7 +76,6 @@ $Ui.AutoReboot.Add_Click({ param($s, $e)
 # attente, mises à jour Windows, mises à jour de logiciels, disque presque plein, disque usé ou chaud. Une notification par alerte nouvelle
 # (rien de répété tant que l'alerte reste la même), contrôle toutes les 60 s. Réglage : Paramètres > Fenêtre et notifications.
 $AlertSeen = @{}
-function Get-AlertOn { $v = Get-RegValue $CardRegKey 'AlertesPoste'; $null -eq $v -or [int]$v -eq 1 }
 function Watch-PcAlert {
     if (-not (Get-AlertOn)) { return }
     $al = [ordered]@{}
@@ -112,6 +111,15 @@ function Watch-PcAlert {
 # ---------- Alimentation depuis la zone de notification : plans installés (powercfg /list, actif coché) et, sur le plan
 # Utilisation normale, modes de Windows 11 (efficacité / équilibré / performances, superposition _OlivM.Alim)
 $PowerOverlays = [ordered]@{ '961cc777-2547-4f9d-8174-7d86181b8a7a' = 'Meilleure efficacité énergétique'; '00000000-0000-0000-0000-000000000000' = 'Équilibré'; 'ded574b5-45a0-4f42-8737-46345c09c238' = 'Meilleures performances' }
+# plan choisi depuis la zone de notification : ligne « Plan d'alimentation » relue (avant : ancienne valeur affichée, et
+# « Appliquer la sélection » comparait à une valeur périmée) ; référence mise à jour (changement voulu, jamais signalé
+# comme fait hors de l'application)
+function Update-PowerPlanRow {
+    foreach ($r in @($TweakRows | Where-Object { $_.Tweak -and $_.Tweak.Id -eq 'PowerPlan' })) {
+        try { $v = Get-TweakValue $r.Tweak; if ("$v" -ne "$($r.Current)") { Complete-TweakChange $r $v $v } } catch { Write-Ignored 'Plan d''alimentation (relecture)' $_ }
+    }
+    try { Update-TweakReference @('PowerPlan') } catch { Write-Ignored 'Réglages de référence' $_ }
+}
 function Update-TrayPowerMenu($Item) {
     $Item.DropDownItems.Clear()
     $out = & "$env:windir\System32\powercfg.exe" /list 2>$null
@@ -121,7 +129,8 @@ function Update-TrayPowerMenu($Item) {
         $mi = [System.Windows.Forms.ToolStripMenuItem]::new($p.N); $mi.Checked = $p.On; $mi.Tag = $p
         $mi.Add_Click({ param($s, $e)
             $p = $s.Tag; & "$env:windir\System32\powercfg.exe" /setactive $p.G 2>&1 | Out-Null
-            if ($LASTEXITCODE -eq 0) { Write-UiLog "Alimentation : plan « $($p.N) » activé (zone de notification)." 'OK' } else { Write-UiLog "Alimentation : activation du plan « $($p.N) » refusée (code $LASTEXITCODE)." 'ERROR' } })
+            if ($LASTEXITCODE -eq 0) { Write-UiLog "Alimentation : plan « $($p.N) » activé (zone de notification)." 'OK'; Show-Toast "Plan « $($p.N) » activé"; Update-PowerPlanRow }
+            else { Write-UiLog "Alimentation : activation du plan « $($p.N) » refusée (code $LASTEXITCODE)." 'ERROR'; Show-Toast "Plan « $($p.N) » refusé (code $LASTEXITCODE)" $false } })
         [void]$Item.DropDownItems.Add($mi)
     }
     $act = @($plans | Where-Object { $_.On })[0]
@@ -133,7 +142,8 @@ function Update-TrayPowerMenu($Item) {
             $mi = [System.Windows.Forms.ToolStripMenuItem]::new($PowerOverlays[$g]); $mi.Checked = $ov -eq $g; $mi.Tag = $g
             $mi.Add_Click({ param($s, $e)
                 $rc = [_OlivM.Alim]::SetOverlay("$($s.Tag)")
-                if ($rc -eq 0) { Write-UiLog "Alimentation : mode « $($s.Text) » (zone de notification)." 'OK' } else { Write-UiLog "Alimentation : mode « $($s.Text) » refusé (code $rc)." 'ERROR' } })
+                if ($rc -eq 0) { Write-UiLog "Alimentation : mode « $($s.Text) » (zone de notification)." 'OK'; Show-Toast "Mode « $($s.Text) » activé" }
+                else { Write-UiLog "Alimentation : mode « $($s.Text) » refusé (code $rc)." 'ERROR'; Show-Toast "Mode « $($s.Text) » refusé (code $rc)" $false } })
             [void]$Item.DropDownItems.Add($mi)
         }
     }

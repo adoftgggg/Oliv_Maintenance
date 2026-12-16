@@ -105,7 +105,8 @@ function Close-BgJob {
         $st = "$($BgJobs[$k].PS.InvocationStateInfo.State)"
         if ($st -notin 'Completed', 'Failed', 'Stopped') { continue }
         Remove-BgJob $k; Write-PerfMark 'job-end' $k
-        if ($BgJobDone[$k]) { & $BgJobDone[$k] }
+        # suite nommée pour le message de blocage (avant : toutes regroupées sous « tâches de fond »)
+        if ($BgJobDone[$k]) { $was = $Sync.UiStep; $Sync.UiStep = "fin de la tâche de fond $k"; try { & $BgJobDone[$k] } finally { $Sync.UiLast = "fin de la tâche de fond $k"; $Sync.UiStep = $was } }
     }
     foreach ($j in @($BgOrphans)) {
         if ("$($j.PS.InvocationStateInfo.State)" -in 'Completed', 'Failed', 'Stopped') { Close-PsJob $j; [void]$BgOrphans.Remove($j) }

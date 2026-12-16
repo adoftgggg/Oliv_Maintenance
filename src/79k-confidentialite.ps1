@@ -4,7 +4,7 @@
 $PrivUI = @{}
 $PrivCaps = [ordered]@{ webcam = 'Caméra'; microphone = 'Micro'; location = 'Localisation' }
 $PrivBase = 'HKCU\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore'
-function New-PrivCards {
+function New-PrivCard {
     $c = New-Card 'Caméra, micro et localisation' 'Applications qui y ont accès, et quand elles s''en sont servies' ([string][char]0xE722)
     $PrivUI.Perm = [Windows.Controls.StackPanel]::new(); [void]$c.Body.Children.Add($PrivUI.Perm)
     [void](Add-CardIcon $c 0xE72C 'Actualiser' { Update-PermCard })
@@ -71,7 +71,8 @@ function Update-PermCard {
     $sp = [Windows.Controls.Border]::new(); $sp.Height = 10; [void]$b.Children.Add($sp)
 }
 function Set-PrivValue($T) {
-    if (-not (Test-LangSameUser)) { return }
+    # HKCU redirigé vers la ruche du compte de la session (Open-RegKey) : refus seulement si cette ruche n'est pas joignable
+    if (-not $HkuSidOk -and -not (Test-SameUser 'Confidentialité' 'Paramètres > Confidentialité et sécurité')) { return }
     try { Set-RegValue $T.K 'Value' $T.V 'String'; Write-UiLog ('Confidentialité : {0} {1}.' -f $T.N, $(if ($T.V -eq 'Deny') { 'bloqué' } else { 'autorisé' })) 'OK'; Add-SessionEvent 'Réglages' 'Confidentialité' "$($T.N) : $($T.V)" 'ok' }
     catch { Write-UiLog "Confidentialité : $($_.Exception.Message)" 'ERROR'; Show-Info "Modification impossible : $($_.Exception.Message)" 'Error' }
     Update-PermCard
@@ -125,28 +126,47 @@ function Get-BrowserExt {
     }
     $l
 }
+# lecture en tâche de fond (avant : sur le fil d'interface, un ConvertFrom-Json par manifeste, extensions.json de Firefox
+# souvent > 500 Ko : interface figée au 1er affichage de l'onglet Sécurité) ; « Lecture des extensions... » en attendant
+$ExtReadScript = @'
+$ExtBrowsers = $Sync.ExtReq.Browsers; $UserProfilePath = $Sync.ExtReq.Profile
+try { $Sync.Ext = @{ L = @(Get-BrowserExt) } } catch { $Sync.Ext = @{ L = @(); Error = $_.Exception.Message } }
+'@
 function Update-ExtCard {
+    $b = $PrivUI.Ext; if (-not $b -or $BgJobs.ContainsKey('Ext')) { return }; $b.Children.Clear()
+    $t = New-Text 'Lecture des extensions...' 'Muted'; $t.Margin = New-Thickness 38 0 10 10; [void]$b.Children.Add($t)
+    $Sync.Ext = $null; $Sync.ExtReq = @{ Browsers = $ExtBrowsers; Profile = $UserProfilePath }
+    # fonctions de lecture reprises telles quelles dans la tâche (sans copie dans le code source)
+    $fn = (@('Get-ExtMsg', 'Get-BrowserExt') | ForEach-Object { "function $_ {`n$((Get-Item "function:$_").Definition)`n}`n" }) -join ''
+    Start-BgJob 'Ext' ($fn + $ExtReadScript)
+}
+$BgJobDone['Ext'] = { Show-ExtCard }
+function Show-ExtCard {
     $b = $PrivUI.Ext; if (-not $b) { return }; $b.Children.Clear()
-    $l = @(); try { $l = @(Get-BrowserExt) } catch { Write-Ignored 'Extensions des navigateurs' $_ }
+    $r = $Sync.Ext; $l = @()
+    if (-not $r) { Write-Ignored 'Extensions des navigateurs' 'tâche interrompue' } elseif ($r.Error) { Write-Ignored 'Extensions des navigateurs' $r.Error } else { $l = @($r.L | Where-Object { $_ }) }
     if (-not $l.Count) { $t = New-Text 'Aucune extension trouvée.' 'Muted'; $t.Margin = New-Thickness 38 0 10 10; [void]$b.Children.Add($t); return }
     foreach ($g in @($l | Group-Object { $_.BN } | Sort-Object Name)) {
         $h = New-Text ('{0}  ·  {1}' -f $g.Name, $g.Count); $h.FontWeight = [Windows.FontWeights]::SemiBold; $h.Margin = New-Thickness 38 10 10 2; [void]$b.Children.Add($h)
         foreach ($x in @($g.Group | Sort-Object { $_.Name })) {
             $sub = @("version $($x.Ver)"); if ($x.Prof) { $sub += "profil $($x.Prof)" }; if ($x.Date) { $sub += 'installée le {0:dd/MM/yyyy}' -f $x.Date }; if ($x.B -eq 'Firefox' -and -not $x.On) { $sub += 'désactivée' }
-            $btn = New-ToolButton $(if ($x.B -eq 'Firefox') { 'Supprimer' } else { 'Gérer' }) $x { param($s, $e) Remove-BrowserExt $s.Tag }
-            $btn.ToolTip = $(if ($x.B -eq 'Firefox') { 'Supprime l''extension (Firefox fermé ; désinstallée au prochain démarrage de Firefox).' } else { "Ouvre la page de l'extension dans $($x.BN) : bouton Supprimer de la page (le navigateur la retire aussi des autres appareils synchronisés)." })
+            $btn = New-ToolButton $(if ($x.B -eq 'Firefox') { 'Supprimer' } else { 'Copier l''adresse' }) $x { param($s, $e) Remove-BrowserExt $s.Tag $s }
+            $btn.ToolTip = $(if ($x.B -eq 'Firefox') { 'Supprime l''extension (Firefox fermé ; désinstallée au prochain démarrage de Firefox).' } else { "Copie l'adresse de la page de l'extension, à coller dans la barre d'adresse de $($x.BN) : bouton Supprimer de la page (le navigateur la retire aussi des autres appareils synchronisés)." })
             $r = New-ToolRow $x.Name ($sub -join '  ·  ') @($btn) "Identifiant : $($x.Id)`n$($x.Dir)"
             [void]$b.Children.Add($r.Row)
         }
     }
     $sp = [Windows.Controls.Border]::new(); $sp.Height = 10; [void]$b.Children.Add($sp)
 }
-function Remove-BrowserExt($X) {
+# Chromium : adresse de la page de l'extension copiée, à coller dans le navigateur de l'utilisateur. Avant : navigateur lancé
+# par l'application, donc en administrateur (et, élevée avec un autre compte, sur le profil de ce compte-là, où l'extension
+# n'est pas) ; une adresse chrome:// ou edge:// ne peut pas passer par l'Explorateur comme une page https.
+function Remove-BrowserExt($X, $Btn) {
     if ($X.B -ne 'Firefox') {
-        $bi = $ExtBrowsers[$X.B]
-        $ar = @(); if ($X.Prof) { $ar += "--profile-directory=`"$($X.Prof)`"" }; $ar += ($bi.Url + $X.Id)
-        try { Start-Process -FilePath $bi.Exe -ArgumentList $ar -ErrorAction Stop; Write-UiLog "Extensions : page de « $($X.Name) » ouverte dans $($X.BN)." 'APP' }
-        catch { Show-Info "Ouverture de $($X.BN) impossible : $($_.Exception.Message)`n`nÀ faire dans $($X.BN) : menu > Extensions > Gérer les extensions." 'Error' }
+        $bi = $ExtBrowsers[$X.B]; $url = $bi.Url + $X.Id
+        if (Invoke-CopyButton $Btn $url 'Copiée') {
+            Show-Info ("Adresse copiée : $url`n`nLa coller dans la barre d'adresse de $($X.BN)" + $(if ($X.Prof) { " (profil $($X.Prof))" } else { '' }) + ", puis cliquer sur Supprimer dans la page de l'extension.")
+        }
         return
     }
     if (@(Get-Process -Name firefox -ErrorAction SilentlyContinue).Count) { Show-Info 'Fermer Firefox puis recommencer : l''extension ne peut être retirée que navigateur fermé.' 'Warn'; return }
@@ -154,7 +174,7 @@ function Remove-BrowserExt($X) {
     try {
         # fichier de l'extension dans le dossier du profil Firefox seulement (chemin lu dans extensions.json)
         if ("$($X.Dir)" -notlike (Join-Path $UserProfilePath 'AppData\Roaming\Mozilla\Firefox\Profiles\*')) { throw "emplacement inattendu : $($X.Dir)" }
-        if ($X.Dir -and (Test-Path -LiteralPath $X.Dir)) { Remove-Item -LiteralPath $X.Dir -Recurse -Force -ErrorAction Stop }
+        if ($X.Dir -and (Test-Path -LiteralPath $X.Dir)) { [_OlivM.SafeFs]::RemoveTree($X.Dir) }
         Write-UiLog "Extensions : « $($X.Name) » supprimée de Firefox." 'OK'; Add-SessionEvent 'Réglages' 'Extensions' "$($X.Name) (Firefox) supprimée" 'ok'
     } catch { Write-UiLog "Extensions : $($_.Exception.Message)" 'ERROR'; Show-Info "Suppression impossible : $($_.Exception.Message)" 'Error' }
     Update-ExtCard

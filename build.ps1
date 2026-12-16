@@ -242,12 +242,27 @@ if (-not $SkipLint) {
         $set = Join-Path (Join-Path $root 'tools') 'PSScriptAnalyzerSettings.psd1'
         # PSScriptAnalyzer lève au hasard une NullReferenceException interne (cache des commandes, 1.25.0 : 7 fichiers sur 80
         # au premier essai, deux échecs de suite constatés) : jusqu'à 5 essais, puis échec signalé comme plantage de l'outil
-        $lintRun = {
+        $lintOnce = {
             param($Code)
             for ($k = 1; ; $k++) {
                 try { return @(Invoke-ScriptAnalyzer -ScriptDefinition $Code -Settings $set -ErrorAction Stop) }
                 catch { if ($k -ge 5) { throw "PSScriptAnalyzer : plantage de l'outil après $k essais ($($_.Exception.Message)) - relancer le build" } }
             }
+        }
+        # même cache défaillant : PSUseCmdletCorrectly signale parfois à tort une commande standard (Split-Path « paramètres
+        # obligatoires manquants » dans 10 fichiers non modifiés, constaté le 15/12/2026) : ces constats sont recontrôlés par
+        # 3 analyses de plus et seuls ceux présents à chaque fois sont gardés (un vrai défaut l'est toujours)
+        $lintRun = {
+            param($Code)
+            $r = @(& $lintOnce $Code)
+            if (-not @($r | Where-Object { $_.RuleName -eq 'PSUseCmdletCorrectly' }).Count) { return $r }
+            $key = { param($x) '{0}|{1}|{2}' -f $x.Line, $x.RuleName, $x.Message }
+            $keep = @{}; foreach ($x in $r) { $keep[(& $key $x)] = 1 }
+            for ($k = 0; $k -lt 3; $k++) {
+                $seen = @{}; foreach ($x in @(& $lintOnce $Code)) { $seen[(& $key $x)] = 1 }
+                foreach ($kk in @($keep.Keys)) { if (-not $seen.ContainsKey($kk)) { $keep.Remove($kk) } }
+            }
+            @($r | Where-Object { $_.RuleName -ne 'PSUseCmdletCorrectly' -or $keep.ContainsKey((& $key $_)) })
         }
         foreach ($f in $files) {
             foreach ($l in @(& $lintRun ([IO.File]::ReadAllText($f.FullName, $utf8)))) {

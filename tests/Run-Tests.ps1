@@ -818,7 +818,7 @@ try {
 $oemDefs = @(foreach ($a in $asts) { $a.FindAll({ param($x) $x -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -in 'Get-SafeHpia', 'Install-LenovoModuleDirect' }, $true) })
 Test-Eq 'Constructeur : dossier protégé exigé'    @($oemDefs | Where-Object { $_.Extent.Text -match '-not \$Sync\.AppDirSafe' }).Count 2
 Test-Eq 'Clé USB : bootsect de l''ISO non lancé'  ([regex]::Matches($code, '&\s*\$bs\b').Count) 0
-Test-Eq 'Batterie : rapport hors de %TEMP%'       ([regex]::Matches($code, '(?i)TEMP[^\r\n]*batterie').Count) 0
+Test-Eq 'Batterie : rapport hors de %TEMP%'       ([regex]::Matches($code, '(?i)(env:TEMP|GetTempPath)[^\r\n]*batterie').Count) 0
 
 # ---------- lot 2 : variables d'environnement sans valeur au Journal (F-14)
 Import-SrcFunction 'Get-EnvLogDetail'
@@ -1302,7 +1302,7 @@ Test-Eq 'Pages différées : lecture arrivée'             (Test-LazyPreWait 5) 
 $Sync = @{ TwPreSrc = $null; TwPreDone = $false }
 Test-Eq 'Pages différées : aucune lecture lente'        (Test-LazyPreWait 5) $false
 $Sync = $null
-Test-Eq 'Pages différées : page affichée pendant l''attente' ((Get-SrcFunctionText 'Show-PageContent') -match 'Show-LazyWait' -and (Get-SrcFunctionText 'Invoke-LazyStep') -match 'Hide-LazyWait') $true
+Test-Eq 'Pages différées : page affichée pendant l''attente' ((Get-SrcFunctionText 'Show-PageContent') -match 'Show-LazyWait' -and (Get-SrcFunctionText 'Invoke-LazyStepCore') -match 'Hide-LazyWait') $true
 # E-03 : points de restauration lus en arrière-plan
 $rsrc7 = [IO.File]::ReadAllText((Join-Path $root 'src\76-restauration-langues.ps1'), $utf8)
 Test-Eq 'Restauration : liste lue en arrière-plan' ((Get-SrcFunctionText 'Show-RestorePointMenu') -notmatch 'Get-ComputerRestorePoint' -and ([regex]::Matches($rsrc7, 'Get-ComputerRestorePoint -ErrorAction')).Count -eq 1 -and (Get-SrcFunctionText 'Start-RestorePointRead') -match 'IsEnabled = \$false[\s\S]*Start-BgJob ''RestPts''') $true
@@ -1728,7 +1728,7 @@ Test-Eq 'X-11 : plus de Move-Item par nom'           ($code -notmatch 'Move-Item
 
 # ---------- revue 1.20.16, C-07 : zoom général appliqué aux menus (mesuré à 100 % dans la Sandbox avant correction)
 $xsrc = [IO.File]::ReadAllText((Join-Path $root 'src\30-interface-xaml.ps1'), $utf8)
-Test-Eq 'C-07 : menus et sous-menus suivent UiMenuZoom' ([regex]::Matches($xsrc, [regex]::Escape('Margin="0,0,12,12" LayoutTransform="{DynamicResource UiMenuZoom}"')).Count) 2
+Test-Eq 'C-07 : menus, sous-menus et listes déroulantes suivent UiMenuZoom' ([regex]::Matches($xsrc, [regex]::Escape('Margin="0,0,12,12" LayoutTransform="{DynamicResource UiMenuZoom}"')).Count) 3
 Test-Eq 'C-07 : ressource mise à jour par Set-UiZoom' ($code -match '(?s)function Set-UiZoom.{0,200}Set-MenuZoom \$Z') $true
 Test-Eq 'C-07 : fenêtres à zoom propre, menus à 100 %' ($code.Contains('$W.Resources[''UiMenuZoom''] = [Windows.Media.Transform]::Identity')) $true
 Test-Eq 'C-07 : liste de choix des réglages' ($code.Contains('SetResourceReference([Windows.FrameworkElement]::LayoutTransformProperty, ''UiMenuZoom'')')) $true
@@ -1774,7 +1774,6 @@ Test-Eq 'X-16 : contrôle sur les deux boutons' (([regex]::Matches($code, 'if \(
 # d'interface occupé en permanence)
 Add-Type -AssemblyName PresentationFramework
 Import-SrcFunction 'Set-CleanSizePending', 'Stop-CleanSizePending', 'Remove-AbsentCleanItem'
-function Test-Anim { $true }
 function Update-GroupState { param($G) $null = $G }
 $ptb = [Windows.Controls.TextBlock]::new(); Set-CleanSizePending $ptb
 Test-Eq 'P-21 : « ... » animé pendant le calcul' $ptb.HasAnimatedProperties $true
@@ -1784,11 +1783,15 @@ $Sync = @{ CleanAbsent = @{ abs = 1 } }
 Remove-AbsentCleanItem
 Test-Eq 'P-21 : élément absent, animation arrêtée' ('{0}|{1}|{2}' -f $ptb.HasAnimatedProperties, $ptb.Opacity, $CleanUI.ContainsKey('abs')) 'False|1|False'
 Test-Eq 'P-21 : plus d''animation sans fin'      ($code -notmatch 'RepeatBehavior\]::Forever') $true
-Remove-Item function:Test-Anim, function:Update-GroupState -ErrorAction SilentlyContinue
+Remove-Item function:Update-GroupState -ErrorAction SilentlyContinue
+# H-10 (1.21.40) : animations toujours jouées (choix d'Olivier), plus de Test-Anim ni de chemin « sans animation »
+Test-Eq 'H-10 : Test-Anim retiré'                      ($code -cmatch 'Test-Anim\b|\$Anim\.Mode') $false
+Test-Eq 'H-10 : sortie de fenêtre toujours animée'     ((Get-SrcFunctionText 'Add-WindowAnim') -match '-CloseWindow \$s') $true
 
 # P-21 (suite) : barre indéterminée masquée, animation du modèle Windows arrêtée (vraie fenêtre hors écran)
 Import-SrcFunction 'Update-IdleBar', 'Register-IdleBar'
 $IdleBarProp = [ComponentModel.DependencyPropertyDescriptor]::FromProperty([Windows.Controls.ProgressBar]::IsIndeterminateProperty, [Windows.Controls.ProgressBar])
+$IdleBarHandler = [EventHandler] { param($s, $e) Update-IdleBar $s }
 function Get-BarAnimated($B) {
     $st = [Collections.Generic.Stack[object]]::new(); $st.Push($B); $a = $false
     while ($st.Count) { $o = $st.Pop(); if ($o -ne $B -and $o -is [Windows.UIElement] -and $o.HasAnimatedProperties) { $a = $true }; for ($i = 0; $i -lt [Windows.Media.VisualTreeHelper]::GetChildrenCount($o); $i++) { $st.Push([Windows.Media.VisualTreeHelper]::GetChild($o, $i)) } }
@@ -1902,6 +1905,471 @@ if (Test-Prereq ([bool]$cmdI) 'I-02 : commande du lanceur introuvable') {
         Test-Eq 'I-02 : script remplacé jamais exécuté'     ("$c2|$(@($o2) -join '')") '3|'
     } finally { $env:_OLIVM_SELF = $oldEnv[0]; $env:_OLIVM_SCRIPT_SHA256 = $oldEnv[1]; Remove-Item -LiteralPath $sf -Force -ErrorAction SilentlyContinue }
 }
+
+# ---------- revue 1.21.34, lot 1.21.36
+$natSon = [IO.File]::ReadAllText((Join-Path $root 'native\Son.cs'), $utf8)
+$natCam = [IO.File]::ReadAllText((Join-Path $root 'native\Camera.cs'), $utf8)
+$natDisk = [IO.File]::ReadAllText((Join-Path $root 'native\AnalyseDisque.cs'), $utf8)
+$natScr = [IO.File]::ReadAllText((Join-Path $root 'native\Ecrans.cs'), $utf8)
+# A-03 : PROPVARIANT de 24 octets (16 avant : GetValue et PropVariantClear écrivaient au-delà de la variable)
+if (Test-NativeType 'Son' 'A-03 : taille de PROPVARIANT') { Test-Eq 'A-03 : PROPVARIANT 24 octets' ([Runtime.InteropServices.Marshal]::SizeOf([type]'_OlivM.Son+PropVar')) 24 }
+# A-04 : test du micro, objets COM libérés à l'arrêt et en cas d'échec au démarrage
+Test-Eq 'A-04 : MicStop libère le flux'                ($natSon -match '(?s)public static void MicStop\(\) \{.+?ReleaseComObject\(MicMe\).+?ReleaseComObject\(MicCl\)') $true
+Test-Eq 'A-04 : échec du démarrage, flux libéré'       ([regex]::Matches($natSon, '\{ MicStop\(\); return rc; \}').Count -ge 3) $true
+# A-05 / C-05 : webcam, numéro de génération propre à chaque fil (plus de drapeau Run partagé)
+Test-Eq 'A-05 : drapeau partagé retiré'                ($natCam -match '\bRun\b') $false
+Test-Eq 'A-05 : boucle liée à sa génération'           ($natCam -match 'while \(Alive\(g\)\)' -and $natCam -match 'if \(Alive\(g\)\) \{ [^\n]*Buf = o;') $true
+# B-06 : moniteur, valeur de température et Run de noms distincts (casse ignorée par PowerShell)
+Test-Eq 'B-06 : paramètre $V écrasé'                   ($code -match 'param\(\$Lab, \$V\)') $false
+# B-01 : installateur PawnIO hors de %TEMP%, sous un nom unique, dossier protégé exigé ; module vérifié sur les octets renvoyés
+$pawn = [regex]::Match($code, "(?s)Start-BgJob 'PawnSetup' @'.+?'@").Value
+Test-Eq 'B-01 : installateur hors de %TEMP%'           ($pawn -match 'env:TEMP') $false
+Test-Eq 'B-01 : dossier protégé, nom unique'           ($pawn -match 'AppDirSafe' -and $pawn -match "PawnIO_setup-' \+ \[guid\]::NewGuid\(\)" -and $pawn -match '\} finally \{ Remove-Item -LiteralPath \$f') $true
+$pmod = ''
+foreach ($a in $asts) { $f = $a.Find({ param($x) $x -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -eq 'Get-PawnModule' }, $true); if ($f) { $pmod = $f.Extent.Text; break } }
+Test-Eq 'B-01 : module, une seule lecture vérifiée'    ($pmod -and $pmod -notmatch 'Get-FileHash' -and ([regex]::Matches($pmod, 'ReadAllBytes')).Count -eq 2) $true
+# B-02 / C-14 : aucune boîte modale ouverte directement par la suite d'une tâche de fond (passage du minuteur)
+$modal = @('Show-Info', 'Show-Dialog', 'Confirm-Action', 'Show-StressResult')
+$inTick = [Collections.Generic.List[string]]::new()
+foreach ($asg in $main.FindAll({ param($x) $x -is [System.Management.Automation.Language.AssignmentStatementAst] -and "$($x.Left)" -like '$BgJobDone`[*' }, $true)) {
+    foreach ($c in $asg.Right.FindAll({ param($x) $x -is [System.Management.Automation.Language.CommandAst] -and $modal -contains $x.GetCommandName() }, $true)) {
+        $ok = $false
+        for ($p = $c.Parent; $p -and $p -ne $asg; $p = $p.Parent) { if ($p -is [System.Management.Automation.Language.CommandAst] -and $p.GetCommandName() -eq 'Invoke-OutOfTick') { $ok = $true; break } }
+        if (-not $ok) { $inTick.Add(('{0} : {1}' -f $asg.Left, $c.GetCommandName())) }
+    }
+}
+Test-Eq 'B-02 : test de charge, boîte hors du minuteur' ($code -match 'Invoke-OutOfTick \{ Show-StressResult \}' -and $code -notmatch ';\s*Show-StressResult \}') $true
+Test-Eq 'C-14 : suites de tâches de fond sans boîte modale directe' (@($inTick | Where-Object { $_ -match "'(OffLang|WinLang|BtOp)'" }) -join ' ; ') ''
+# C-10 : tout script passé à Start-BgJob par une variable $...Script est défini dans src
+$bgVars = @([regex]::Matches($code, 'Start-BgJob ''[^'']+'' \$(\w+Script)\b') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+$bgMiss = @($bgVars | Where-Object { $code -notmatch ('(?m)^\s*\${0}\s*=' -f [regex]::Escape($_)) })
+Test-Eq 'C-10 : scripts de tâches de fond définis'     ($bgMiss -join ', ') ''
+Test-Eq 'C-10 : propriétés du son sans tâche fantôme'  ($code -match 'SndPropsScript') $false
+# C-08 : écrans, retour à l'instantané d'avant le changement (et non au mode opposé)
+Test-Eq 'C-08 : instantané natif'                      ($natScr -match 'public static byte\[\]\[\] Save\(\)' -and $natScr -match 'public static int Restore\(byte\[\]\[\] s\)') $true
+Test-Eq 'C-08 : mode non confirmé, instantané remis'   ((Get-SrcFunctionText 'Set-ScreenTopology') -match 'Restore-ScreenSnapshot \$snap' -and (Get-SrcFunctionText 'Invoke-ScreenAction') -match 'Restore-ScreenSnapshot \$snap') $true
+# C-15 : outil de déploiement d'Office refusé si le dossier de l'application n'est pas protégé
+Test-Eq 'C-15 : setup.exe d''Office, dossier protégé'  ([regex]::Match($code, '(?s)\$OfficeLangScript = @''.+?''@').Value -match 'if \(-not \$Sync\.AppDirSafe\) \{ throw') $true
+# D-04 : corbeille, avertissement avant toute suppression définitive (FOF_WANTNUKEWARNING)
+Test-Eq 'D-04 : FOF_WANTNUKEWARNING'                   ($natDisk -match 'recycle \? 0x0040 \| 0x4000 : 0') $true
+# D-02 : fenêtre sans barre de zoom, pas d'erreur à l'ouverture
+Import-SrcFunction Initialize-ChildZoom
+$wz = [pscustomobject]@{ Uid = 'Essai' }; $wz | Add-Member -MemberType ScriptMethod -Name FindName -Value { param($n) $null = $n; $null }
+$zErr = ''; try { Initialize-ChildZoom $wz } catch { $zErr = "$($_.Exception.Message)" }
+Test-Eq 'D-02 : barre de zoom absente, sans erreur'    $zErr ''
+# D-10 : services, contrôle avant le marquage « occupé »
+$svcA = Get-SrcFunctionText 'Invoke-SvcAction'
+Test-Eq 'D-10 : action refusée sans bloquer l''onglet' ($svcA.IndexOf('Test-SvcActionAllowed') -ge 0 -and $svcA.IndexOf('Test-SvcActionAllowed') -lt $svcA.IndexOf('$SvcUI.Busy = @{')) $true
+# D-12 : message de Confirm-Action entre parenthèses quand il est concaténé (sinon arguments perdus dans $args)
+Test-Eq 'D-12 : Confirm-Action concaténé'              ($code -match 'Confirm-Action "[^"]*"\s*\+') $false
+# G-02 : tâche d'ouverture de session en priorité normale, ancienne tâche réenregistrée
+Test-Eq 'G-02 : priorité de la tâche'                  ((Get-SrcFunctionText 'Set-AutoStart') -match '\$td\.Settings\.Priority = 4') $true
+Test-Eq 'G-02 : tâche restée à 7 réenregistrée'        ((Get-SrcFunctionText 'Update-AutoStart') -match 'Settings\.Priority -gt 6') $true
+# I-18 / I-19 : mise à jour de l'application
+Test-Eq 'I-18 : bandeau revenu après « Plus tard »'    ($code -match 'if \(\$chg -or \$UpdUI\.Manual\) \{ \$UpdUI\.Dismissed = \$false \}') $true
+Test-Eq 'I-19 : texte d''état inexistant retiré'       ($code -match 'SetUI\.UpdStatus') $false
+# texte d'une fonction des scripts du worker (here-strings, hors de l'AST principal)
+function Get-WorkerFunctionText([string]$Name) { $m = [regex]::Match($code, '(?ms)^function ' + [regex]::Escape($Name) + '\b.*?(?=^function |^''@)'); if ($m.Success) { $m.Value } else { '' } }
+
+# Mise à jour constructeur : HP Image Assistant extrait dans Program Files\HP\HPIA (le paquet winget l'extrayait dans
+# C:\SWSetup, copie refusée avant exécution et réinstallée au même endroit par le bouton) ; arguments vus par winget
+Invoke-Expression ([regex]::Match($code, '(?ms)^function Get-OemToolArg\b.*?(?=^''@)').Value)
+$oa = @(Get-OemToolArg 'HP.ImageAssistant'); $oj = $oa -join ' '
+Test-Eq 'HPIA : réinstallation forcée'                    ($oa -contains '--force') $true
+Test-Eq 'HPIA : extraction dans Program Files\HP\HPIA'    ($oj -match ([regex]::Escape('--override "/s /e /f \"' + (Join-Path $env:ProgramFiles 'HP\HPIA') + '\""') + '$')) $true
+Test-Eq 'Dell : arguments winget sans override'           ((@(Get-OemToolArg 'Dell.CommandUpdate.Universal') -join ' ') -match '--override|--force') $false
+$oemSrc = [IO.File]::ReadAllText((Join-Path (Join-Path $root 'src') '52-constructeur.ps1'), [Text.UTF8Encoding]::new($false))
+Test-Eq 'Outil constructeur : un seul jeu d''arguments winget' ([regex]::Matches($oemSrc, "'install', '-e', '--id'").Count -eq 1 -and [regex]::Matches($oemSrc, 'Get-OemToolArg (\$Id|\$Sync\.OemToolId)').Count -eq 2) $true
+Test-Eq 'HPIA hors Program Files : installation tentée'   ($code -match 'if \(-not \$pfHp -and \(Install-OemTool ''HP\.ImageAssistant''') $true
+Test-Eq 'HPIA 4096 (grand public) : pas une erreur'       ($code -match '(?s)elseif \(\$rc -eq 4096\) \{.*?\$res\.Note = .*?\}\s*elseif \(\$rc -ne 0 -and \$rc -ne 4104\)') $true
+Test-Eq 'Outil constructeur en échec : pilotes WU lus'    ($code -match '(?s)\$res\.Error = \$_\.Exception\.Message; Write-TaskLog "Mises à jour constructeur.*?Get-WuDriverItem 3 4') $true
+Test-Eq 'Carte : pilotes WU listés sous l''erreur'        ($code -match 'if \(-not \$r\.WuDone\) \{ Add-OemAssistantLine \$p \$r; return \}') $true
+
+# Assistant du constructeur des modèles grand public, installé s'il manque
+# fonction seule (suivie dans le script de recherche par le bloc principal, à ne pas exécuter ici)
+Invoke-Expression ([regex]::Match($code, '(?ms)^function Get-OemAssistant\b.*?^\}').Value)
+$oaId = { param($v, $m, $c) $x = Get-OemAssistant $v $m $c; if ($x) { $x.Id } else { '' } }
+Test-Eq 'Assistant : HP Pavilion'                         (& $oaId 'HP' 'HP Pavilion Laptop 15-eh1xxx' $false) 'HP.SupportAssistant'
+Test-Eq 'Assistant : HP 15s (grand public)'               (& $oaId 'HP' 'HP 15s-fq2xxx' $false) 'HP.SupportAssistant'
+Test-Eq 'Assistant : HP non suivi par HPIA (4096)'        (& $oaId 'HP' 'HP 470 G7 Notebook PC' $true) 'HP.SupportAssistant'
+Test-Eq 'Assistant : HP EliteBook (professionnel)'        (& $oaId 'HP' 'HP EliteBook 840 G8 Notebook PC' $false) ''
+Test-Eq 'Assistant : HP 250 G8 (professionnel)'           (& $oaId 'HP' 'HP 250 G8 Notebook PC' $false) ''
+Test-Eq 'Assistant : Dell Inspiron'                       (& $oaId 'Dell Inc.' 'Inspiron 15 3520' $false) 'XPDCCXDN26VNBT'
+Test-Eq 'Assistant : Dell G15'                            (& $oaId 'Dell Inc.' 'Dell G15 5530' $false) 'XPDCCXDN26VNBT'
+Test-Eq 'Assistant : Dell Latitude (professionnel)'       (& $oaId 'Dell Inc.' 'Latitude 5440' $false) ''
+Test-Eq 'Assistant : Lenovo IdeaPad'                      (& $oaId 'LENOVO' ('IdeaPad 5 15ALC05 ' + [char]0xB7 + ' 82LN') $false) '9WZDNCRFJ4MV'
+Test-Eq 'Assistant : Lenovo ThinkPad (professionnel)'     (& $oaId 'LENOVO' ('ThinkPad T14 Gen 3 ' + [char]0xB7 + ' 21AH') $false) ''
+Test-Eq 'Assistant : autre constructeur'                  (& $oaId 'ASUSTeK COMPUTER INC.' 'VivoBook' $false) ''
+Test-Eq 'Assistant : Microsoft Store par winget'          ((@(Get-OemToolArg '9WZDNCRFJ4MV') -join ' ') -match '--source msstore$') $true
+Test-Eq 'Assistant : HP Support Assistant (source winget)' ((@(Get-OemToolArg 'HP.SupportAssistant') -join ' ') -match 'msstore|--override') $false
+Test-Eq 'Assistant : installé après la recherche'         ($code -match '(?s)\$as = Get-OemAssistant \$man \$res\.Model \(\[bool\]\$res\.HpConsumer\).*?Install-OemTool \$as\.Id \$as\.Name 5 5') $true
+# Nettoyage : avancement réel élément par élément et bilan (avant : barre sans fin, rien sur ce qui était nettoyé)
+Import-SrcFunction Format-SizeUi, Get-PluralOf, Format-CleanFreed, Get-CleanRunState
+Test-Eq 'Nettoyage : 1,5 Go libéré (accord)'              (Format-CleanFreed (1.5GB)) '1,50 Go libéré'
+Test-Eq 'Nettoyage : 300 Mo libérés'                      (Format-CleanFreed (300MB)) '300,00 Mo libérés'
+Test-Eq 'Nettoyage : élément vidé'                        (Get-CleanRunState @{ State = 'ok'; Freed = 2.5GB; Approx = $false; Left = 0 }).T '2,50 Go libérés'
+Test-Eq 'Nettoyage : élément déjà vide'                   (Get-CleanRunState @{ State = 'ok'; Freed = 0; Approx = $false; Left = 0 }).T 'déjà vide'
+Test-Eq 'Nettoyage : outil Windows, espace approché'      (Get-CleanRunState @{ State = 'ok'; Freed = 3GB; Approx = $true; Left = 0 }).T 'environ 3,00 Go libérés'
+Test-Eq 'Nettoyage : fichiers ouverts conservés'          (Get-CleanRunState @{ State = 'warn'; Freed = 10MB; Approx = $false; Left = 3 }).T '10,00 Mo libérés, 3 éléments conservés (fichiers ouverts)'
+Test-Eq 'Nettoyage : échec en rouge'                      (Get-CleanRunState @{ State = 'fail'; Freed = 0; Msg = 'x' }).B 'ErrFgBrush'
+Test-Eq 'Nettoyage : en attente'                          (Get-CleanRunState @{ State = 'wait'; Freed = 0 }).T 'en attente'
+# worker exécuté sur des éléments factices : états, octets libérés, pourcentage final et poids selon la taille
+$wkClean = Get-WorkerFunctionText 'Invoke-Task_Clean'
+Test-Eq 'Nettoyage : fonction du worker trouvée'          ($wkClean.Length -gt 500) $true
+$ckSync = @{ Params = @{ Clean = @('A', 'B', 'C') }; CleanSizes = @{ A = [double]900; B = [double]100; C = [double]0 }; Aborted = $false; TaskPct = -1 }
+$ckRes = & {
+    $Sync = $ckSync; $script:ClearLeft = 0
+    $CleanItems = @(
+        [pscustomobject]@{ Id = 'A'; Group = 'G'; Label = 'Élément A'; Clean = $null; Pre = $null; Post = $null }
+        [pscustomobject]@{ Id = 'B'; Group = 'G'; Label = 'Élément B'; Clean = $null; Pre = $null; Post = $null }
+        [pscustomobject]@{ Id = 'C'; Group = 'G'; Label = 'Élément C'; Clean = { throw 'refusé' }; Pre = $null; Post = $null })
+    function Write-TaskLog { }
+    function Write-Ignored { }
+    function Format-Size([double]$Bytes) { "$Bytes" }
+    function Get-FreeSpace { [double]0 }
+    function Resolve-CleanTarget($Item) { if ($Item.Id -eq 'A') { @{ Kind = 'D'; Path = 'a1' }, @{ Kind = 'D'; Path = 'a2' } } else { @{ Kind = 'D'; Path = 'b1' } } }
+    function Clear-Folder([string]$Path) { if ($Path -eq 'b1') { $script:ClearLeft += 2 }; [double]400 }
+    Invoke-Expression $wkClean
+    Invoke-Task_Clean | Out-Null
+    $Sync.CleanRun
+}
+Test-Eq 'Nettoyage : ordre de la sélection'               (@($ckRes.Order) -join ',') 'A,B,C'
+Test-Eq 'Nettoyage : A vidé (2 dossiers)'                 ('{0}|{1}' -f $ckRes.Items.A.State, $ckRes.Items.A.Freed) 'ok|800'
+Test-Eq 'Nettoyage : B avec fichiers conservés'           ('{0}|{1}' -f $ckRes.Items.B.State, $ckRes.Items.B.Left) 'warn|2'
+Test-Eq 'Nettoyage : C en échec, message gardé'           ('{0}|{1}' -f $ckRes.Items.C.State, $ckRes.Items.C.Msg) 'fail|refusé'
+Test-Eq 'Nettoyage : total libéré'                        ([double]$ckRes.Freed) ([double]1200)
+Test-Eq 'Nettoyage : terminé à 100 %'                     ('{0}|{1}' -f $ckRes.Done, $ckRes.Pct) 'True|100'
+Test-Eq 'Nettoyage : poids selon la taille (A > B > C)'   ($ckRes.Items.A.W -gt $ckRes.Items.B.W -and $ckRes.Items.B.W -gt $ckRes.Items.C.W -and [math]::Abs($ckRes.Items.A.W + $ckRes.Items.B.W + $ckRes.Items.C.W - 1) -lt 1e-9) $true
+Test-Eq 'Nettoyage : barre globale sur l''avancement réel' ($code -match '\$Sync\.TaskRes\.Id -eq ''Clean''\) \{ \$pct = \[double\]\$cr\.Pct \}') $true
+Test-Eq 'Nettoyage : bilan figé si la tâche est arrêtée'  ($code -match '(?s)\$cr -and -not \$cr\.Done\).*?elseif \(\$e\.State -eq ''wait''\) \{ \$e\.State = ''skip'' \}') $true
+# I-12 (1.21.40) : Ctrl+1 à Ctrl+9 aux onglets (Ctrl+6 = Périphériques), Ctrl+0 au zoom, info-bulles sans raccourci inexistant
+$zk = "$($main.Find({ param($x) $x -is [System.Management.Automation.Language.AssignmentStatementAst] -and "$($x.Left)" -eq '$ZoomKeys' }, $true).Right)"
+Test-Eq 'I-12 : onglets, Ctrl+1 à Ctrl+9'              ($code -match [regex]::Escape("if (`$ctrl -and `$k -match '^(D|NumPad)([1-9])$') {")) $true
+Test-Eq 'I-12 : Ctrl+6 hors des touches de zoom'       ($zk -match "'D6'") $false
+Test-Eq 'I-12 : Ctrl+0 et pavé numérique au zoom'      (([regex]::Matches($zk, "'D0', 'NumPad0'").Count) -eq 3 -and ([regex]::Matches($zk, "'Subtract', 'OemMinus'").Count) -eq 3) $true
+Test-Eq 'I-12 : info-bulles Ctrl+1 à Ctrl+9'           ((Get-SrcFunctionText 'Set-TabFormat') -match '\$ix -ge 1 -and \$ix -le 9\)') $true
+Test-Eq 'I-12 : Périphériques en 6e onglet'            ([array]::IndexOf([string[]](Get-SrcValue 'PageNames'), 'Hw')) 5
+# I-05 : cartes de l'onglet Réseau personnalisables
+Test-Eq 'I-05 : onglet Réseau dans les cartes'         ((Get-SrcValue 'CardPages').Contains('Net')) $true
+# H-02 : filtre des applications (Configuration) sans motif générique
+Test-Eq 'H-02 : filtre sans -like'                     ($code -match '-like "\*\$t\*"') $false
+# H-03 : déploiement proposé seulement par l'exe de C:\Oliv_Deploiement, dossier mis en conformité
+$cfgDep = Get-SrcFunctionText 'Test-CfgDeploy'
+Test-Eq 'H-03 : lancé par l''exe du déploiement'       ($cfgDep -match '"\$env:_OLIVM_EXE" -ine \(Join-Path \$CfgDeployDir') $true
+Test-Eq 'H-03 : droits du dossier contrôlés'           ($cfgDep -match '\[_OlivM\.AppDir\]::Fix\(\$CfgDeployDir\)' -and $cfgDep -match 'Get-DirAclState \$CfgDeployDir') $true
+# E-07 : liste d'avant rétablie seulement pour la recherche en ligne qui l'a posée
+Test-Eq 'E-07 : WuPrev effacé à chaque lancement'      ((Get-SrcFunctionText 'Start-WuSearch') -match '\$Sync\.WuPrev = \$null') $true
+# E-13 : compteur des mises à jour cohérent avec « Installer tout »
+Test-Eq 'E-13 : versions inconnues hors du compte'     ((Get-SrcFunctionText 'Update-SoftView') -match '\$upd = @\(\$apps \| Where-Object \{ \$_\.To -and \$_\.Src -and -not \$_\.Unknown') $true
+
+# D-09 : fusion sur place quand la composition change (suffixe des services par utilisateur), sans reconstruction
+Import-SrcFunction 'Merge-ListData'
+$mA = '{"Name":"a","State":"Stopped"}' | ConvertFrom-Json; $mB = [pscustomobject]@{ Name = 'CDPUserSvc_1'; State = 'Running' }
+$mPanel = [pscustomobject]@{ Children = [Collections.ArrayList]::new() }
+$mRowA = [pscustomobject]@{ DataContext = $mA }; $mRowB = [pscustomobject]@{ DataContext = $mB }
+[void]$mPanel.Children.Add($mRowA); [void]$mPanel.Children.Add($mRowB)
+$ml = @{ Data = @($mA, $mB); Rows = @{ a = @{ Row = $mRowA }; CDPUserSvc_1 = @{ Row = $mRowB } } }
+$script:mRebuild = 0; $script:mNew = @()
+$mC = [pscustomobject]@{ Name = 'CDPUserSvc_2'; State = 'Running' }
+Merge-ListData $ml 'Name' @([pscustomobject]@{ Name = 'a'; State = 'Running' }, $mC) { $script:mRebuild++ } { param($k) $null = $k } { param($s) $script:mNew += $s.Name; $r = [pscustomobject]@{ DataContext = $s }; $ml.Rows[$s.Name] = @{ Row = $r }; $r } $mPanel
+Test-Eq 'D-09 : suffixe changé, pas de reconstruction' $script:mRebuild 0
+Test-Eq 'D-09 : seule la nouvelle ligne construite'   ($script:mNew -join ',') 'CDPUserSvc_2'
+Test-Eq 'D-09 : ligne disparue retirée'                ('{0}|{1}' -f ($mPanel.Children.Count), $ml.Rows.ContainsKey('CDPUserSvc_1')) '2|False'
+Test-Eq 'D-09 : ligne existante mise à jour sur place' ('{0}|{1}' -f $mA.State, [object]::ReferenceEquals($ml.Data[0], $mA)) 'Running|True'
+Test-Eq 'D-09 : ordre à remettre signalé'              ('{0}|{1}' -f $ml.Changed, (@($ml.Data | ForEach-Object { $_.Name }) -join ',')) 'True|a,CDPUserSvc_2'
+$ml.Pending = [Collections.Generic.Queue[object]]::new(); $ml.Pending.Enqueue($mA)
+Merge-ListData $ml 'Name' @($mA) { $script:mRebuild++ } { param($k) $null = $k } { param($s) $s } $mPanel
+Test-Eq 'D-09 : construction par tranches en cours, reconstruction' $script:mRebuild 1
+$svcL = Get-SrcFunctionText 'Update-SvcList'; $svcC = Get-SrcFunctionText 'Add-SvcRowChunk'
+Test-Eq 'D-09 : services par tranches de 40'           ($svcL -match 'Add-SvcRowChunk \$SvcUI\.Gen' -and $svcL -notmatch 'foreach \(\$s in \$d\) \{ \[void\]\$Ui\.SvcList' -and $svcC -match '\$n -lt 40' -and $svcC -match 'DispatcherPriority\]::Background' -and $svcC -match '\$Gen -ne \$SvcUI\.Gen') $true
+Test-Eq 'D-09 : fusion sur place appelée'              ($code -match 'Merge-ListData \$SvcUI .+New-SvcRow \$s \} \$Ui\.SvcList' -and $code -match 'Merge-ListData \$TskUI .+New-TskRow \$t \} \$Ui\.TskList') $true
+# D-08 : doublons, groupes affichés par tranches
+$dupS = Get-SrcFunctionText 'Show-DupGroup'; $dupC = Get-SrcFunctionText 'Add-DupGroupChunk'
+Test-Eq 'D-08 : doublons par tranches de 40 groupes'   ($dupS -notmatch 'CheckBox' -and $dupC -match '\$n -lt 40' -and $dupC -match 'DispatcherPriority\]::Background' -and $dupC -match '\$Gen -ne \$DupUI\.Gen') $true
+Test-Eq 'D-08 : corbeille après la construction'       ((Get-SrcFunctionText 'Update-DupStatus') -match 'Del\.IsEnabled = .+-not \$DupUI\.Pending') $true
+# D-17 : extensions des navigateurs lues en tâche de fond
+$extU = Get-SrcFunctionText 'Update-ExtCard'
+Test-Eq 'D-17 : extensions hors du fil d''interface'   ($extU -notmatch 'Get-BrowserExt\)' -and $extU -match "Start-BgJob 'Ext'" -and $extU -match 'Lecture des extensions\.\.\.' -and $code -match "\`$BgJobDone\['Ext'\] = \{ Show-ExtCard \}") $true
+# D-19 : espace disque, catégorie mise en cache, légende hors du redessin, redimensionnement regroupé
+Test-Eq 'D-19 : légende hors de Show-TreeMap'          ((Get-SrcFunctionText 'Show-TreeMap') -match 'Show-TreeLegend') $false
+Test-Eq 'D-19 : redimensionnement regroupé'            ($code -match 'Map\.Add_SizeChanged\(\{ \$TreeUI\.SizeTimer\.Stop\(\); \$TreeUI\.SizeTimer\.Start\(\) \}\)') $true
+if (Test-NativeType 'DirNode' 'D-19 : cache de catégorie') {
+    Import-SrcFunction 'Get-TreeCatKey', 'Get-TreeName', 'Get-TreeCategory'
+    $TreeUI = @{}
+    $tn = [_OlivM.DirNode]::new(); $tn.Name = 'Windows'; $tn.IsDir = $true
+    $tk1 = Get-TreeCatKey $tn; $tn.Name = 'NTlite'; $tk2 = Get-TreeCatKey $tn
+    Test-Eq 'D-19 : catégorie calculée une fois'       ('{0}|{1}|{2}' -f $tk1, $tk2, $TreeUI.CatKey.Count) 'Sys|Sys|1'
+    $to = [_OlivM.DirNode]::new(); $to.Name = '3 autres éléments'; $to.Other = $true; $to.Parent = $tn
+    Test-Eq 'D-19 : tuile regroupée non mise en cache' ('{0}|{1}' -f (Get-TreeCatKey $to), $TreeUI.CatKey.Count) 'More|1'
+}
+# ---------- revue 1.21.34, lot 1.21.37 : démarrage et blocages de l'interface
+# G-05 / B-14 : étape remise à vide même en erreur, dernière étape terminée gardée
+Import-SrcFunction 'Invoke-TickStep'
+$Sync = @{ UiStep = 'ancienne' }; $PerfLog = $null; $TickErrors = @{}
+function Write-FileLog { param($m, $l) $null = $m, $l }
+Invoke-TickStep 'essai' { throw 'échec voulu' }
+Test-Eq 'G-05 : étape en échec remise à vide'          ('{0}|{1}' -f $Sync.UiStep, $Sync.UiLast) '|essai'
+Remove-Item function:Write-FileLog; $Sync = $null
+$tickNames = @([regex]::Matches($code, "Invoke-TickStep '([^']+)'") | ForEach-Object { $_.Groups[1].Value })
+Test-Eq 'G-05 / B-13 : libellés Accueil et Windows Update distincts' (@($tickNames | Where-Object { $_ -in 'Accueil', 'Windows Update' }).Count) 0
+Test-Eq 'G-05 : Show-Page remet l''étape à vide'        ((Get-SrcFunctionText 'Show-Page') -match 'finally \{ \$Sync\.UiLast = .+\$Sync\.UiStep = ''''') $true
+Test-Eq 'G-05 : suite de tâche de fond nommée'          ((Get-SrcFunctionText 'Close-BgJob') -match 'fin de la tâche de fond \$k') $true
+# G-04 / G-06 : chien de garde sur horloge monotone, contrôle de son propre retard, message enrichi
+$wdS = [regex]::Match($code, "(?s)\`$WatchdogScript = @'.+?'@").Value; $wdF = Get-SrcFunctionText 'Watch-UiFreeze'
+Test-Eq 'G-04 : horloge monotone'                       ($wdS -notmatch 'DateTime' -and $wdF -notmatch 'DateTime' -and $wdS -match 'UiWatch' -and $code -match '\$Sync\.UiWatch = \[Diagnostics\.Stopwatch\]::StartNew\(\)') $true
+Test-Eq 'G-04 : retard du chien de garde ignoré'        ($wdS -match 'if \(\$gap -gt 1\.5\) \{ \$Sync\.UiPingEpoch' -and $wdS -match 'UiPingEpochSeen -ne') $true
+Test-Eq 'G-06 : message avec onglet, fenêtre, dernière étape' ($wdF -match 'onglet \{2\} ; fenêtre \{3\} ; dernière étape terminée' -and $wdF -match "'ERROR'") $true
+# G-03 : détections attendues 60 s, même règle à l'ouverture d'un onglet
+Import-SrcFunction 'Test-LazyWait', 'Test-LazyPreWait'
+$Sync = @{ TwPreSrc = $null; TwPreDone = $false }
+function Get-LazyElapsed { $script:lzEl }
+function Test-NeedPreReady { $script:lzReady }
+$script:lzReady = $false; $script:lzEl = 20
+Test-Eq 'G-03 : détections attendues au-delà de 8 s'    (Test-LazyWait) $true
+$script:lzEl = 61
+Test-Eq 'G-03 : attente limitée à 60 s'                 (Test-LazyWait) $false
+$script:lzReady = $true; $script:lzEl = 5
+Test-Eq 'G-03 : détections arrivées'                    (Test-LazyWait) $false
+Remove-Item function:Get-LazyElapsed, function:Test-NeedPreReady; $Sync = $null
+Test-Eq 'G-03 : même attente à l''ouverture d''un onglet' ((Get-SrcFunctionText 'Show-PageContent') -match 'Test-LazyWait\)\) \{ Show-LazyWait' -and (Get-SrcFunctionText 'Invoke-LazyNext') -match 'Test-LazyWait') $true
+# G-07 / B-11 : préparation de la fenêtre allégée
+Test-Eq 'G-07 : Microsoft.VisualBasic non chargé'       ($code -match 'AssemblyName Microsoft\.VisualBasic') $false
+Test-Eq 'G-07 : lecture rapide de l''Accueil après l''affichage' ((Get-SrcFunctionText 'Initialize-InfoPage') -match '(?m)^\s*Update-InfoFast -Force\s*$') $false
+Test-Eq 'G-07 : icône de notification après l''affichage' ((Get-SrcFunctionText 'Start-MainWindow') -match 'BeginInvoke\(\[Action\]\{ try \{ \[void\]\(Initialize-AppNotifier\)') $true
+$infS = [regex]::Match($code, "(?s)\`$InfoScript = @'.+?'@").Value
+Test-Eq 'B-11 : barrettes lues par la passe initiale'    ($code -notmatch 'RamModsScript' -and ([regex]::Matches($infS, 'Get-CimInstance Win32_PhysicalMemory\b')).Count -eq 1 -and ([regex]::Matches($infS, 'Get-CimInstance Win32_(SystemEnclosure|ComputerSystem)\b')).Count -eq 2) $true
+Test-Eq 'G-07 : packs de langue en tâche de fond (C-02)' ((Get-SrcFunctionText 'Get-WinLangPack') -notmatch 'runspacefactory|\.Invoke\(\)' -and (Get-SrcFunctionText 'Get-WinLangPack') -match "Start-BgJob 'WinPacks'") $true
+# G-08 : fenêtre masquée, Planificateur et volumes hors du fil d'interface, étapes au repos
+Test-Eq 'G-08 : fenêtre masquée comme réduite'          ((Get-SrcFunctionText 'Update-Periodic') -match "\`$min = .+-or -not \`$Window\.IsVisible") $true
+Test-Eq 'G-08 : stratégies de groupe au repos'          ((Get-SrcFunctionText 'Update-Periodic') -match 'if \(\$idle\) \{ 0 \} else \{ 1 \}') $true
+$rbF = Get-SrcFunctionText 'Get-RebootState'
+Test-Eq 'G-08 : Planificateur et volumes en tâche de fond' ($rbF -notmatch 'Schedule\.Service|VolDirty' -and [regex]::Match($code, "(?s)\`$RebootSchedScript = @'.+?'@").Value -match 'Schedule\.Service') $true
+Test-Eq 'B-13 : collecte sans relecture forcée'         ((Get-SrcFunctionText 'Show-InfoSlow') -match 'Update-InfoFast -Force') $false
+# C-11 / C-12 : noms des écrans gardés, caméras filtrées à la source
+Test-Eq 'C-11 : WMI des écrans non relue à chaque lecture' ((Get-SrcFunctionText 'Read-ScreenState') -notmatch 'ScreenUI\.Wmi = \$null' -and (Get-SrcFunctionText 'Get-ScreenName') -match 'ScreenUI\.Names') $true
+Test-Eq 'C-12 : caméras filtrées à la source'           ($code -match 'Get-PnpDevice -PresentOnly -Class Camera, Image') $true
+# F-08 / F-09 : worker sans détection des navigateurs inutile, winget cherché une fois
+Test-Eq 'F-08 : navigateurs pour le nettoyage seulement' ((Get-SrcFunctionText 'Start-Worker') -match "\`$Ids -contains 'Clean'" -and (Get-SrcFunctionText 'Start-Worker') -match 'New-PsJob \(\$pre \+') $true
+Test-Eq 'F-09 : chemin de winget passé'                 ((Get-SrcFunctionText 'Get-WingetInstallerSize') -notmatch 'Find-Winget' -and $code -match 'Get-WingetInstallerSize "\$\(\$x\.Id\)" \$wg') $true
+# B-03 / B-07 / B-04 / B-09 / B-10 : fil permanent des capteurs, relevés espacés, échecs mémorisés
+$mtS = [regex]::Match($code, "(?s)\`$MonTempScript = @'.+?'@").Value
+Test-Eq 'B-03 : fil permanent, session CIM réutilisée'  ($mtS -match 'TempWake\.WaitOne' -and $mtS -match 'New-CimSession' -and $code -notmatch "Start-BgJob 'MonTemp'") $true
+Test-Eq 'B-07 : relevé jamais lancé en double'          ((Get-SrcFunctionText 'Request-TempReading') -match "if \(-not \`$BgJobs\.ContainsKey\('Temp'\)\)") $true
+Test-Eq 'B-04 : disques relus toutes les 30 s'          ($mtS -match 'TempDiskAt\)\.TotalSeconds -lt 30') $true
+Test-Eq 'B-09 : nvidia-smi après NVAPI, délai de 3 s'   ($mtS -match 'WaitForExit\(3000\)' -and $mtS.IndexOf('NvTemp]::Read()') -lt $mtS.IndexOf('nvidia-smi.exe')) $true
+Test-Eq 'B-10 : échec du module PawnIO mémorisé'        ($mtS -match 'PawnModErrAt\)\.TotalMinutes -lt 10') $true
+$natGpu = [IO.File]::ReadAllText((Join-Path $root 'native\Gpu.cs'), $utf8); $natCpuT = [IO.File]::ReadAllText((Join-Path $root 'native\CpuTemp.cs'), $utf8)
+Test-Eq 'B-08 : plus de 32 adaptateurs graphiques'       ($natGpu -match 'n > 256' -and $natGpu -notmatch 'n > 32\)') $true
+Test-Eq 'B-07 : lectures natives sous verrou'           ([regex]::Matches($natCpuT, 'lock \(L\)').Count -ge 3) $true
+# E-01 à E-08 : Logiciels
+Test-Eq 'E-01 : inventaire sérialisé en tâche de fond'  ($code -match '\$Sync\.WgJson = @\{ Ticks' -and (Get-SrcFunctionText 'Update-SoftCard') -match 'Save-SoftInventory -Arrived' -and (Get-SrcFunctionText 'Update-SoftCard') -match 'Invoke-OutOfTick \{ try \{ Update-SoftView \}') $true
+Test-Eq 'E-02 : vue dessinée une seule fois'            ((Get-SrcFunctionText 'Set-SoftScope') -match 'Start-SoftSearch -ListOnly -NoView' -and (Get-SrcFunctionText 'Initialize-SoftView') -match 'vue dessinée par Set-SoftScope') $true
+Test-Eq 'E-03 : tranches de lignes limitées en temps'   ((Get-SrcFunctionText 'Update-SoftView') -match 'Add-SoftRow \$todo \$avail 1000 35') $true
+Test-Eq 'E-04 : boutons des lignes repris au changement d''état' ((Get-SrcFunctionText 'Update-SoftStatus') -match 'if \(\$SoftUI\.ActSig -ne \$bs\)') $true
+Test-Eq 'E-06 : Store, attente annulable de 45 s, échec mémorisé' ($code -match 'while \(-not \$t\.Wait\(500\)\)' -and $code -match 'TotalSeconds -ge 45' -and $code -match 'StoreFailAt\)\.TotalHours -lt 6') $true
+Test-Eq 'E-08 : liste Appx reprise moins d''1 h'        ($code -match "\`$Sync\.WgListOnly -and \`$pv -and" -and $code -notmatch 'if \(-not \(Get-Module -ListAvailable -Name Microsoft\.WinGet\.Client\)\)') $true
+Test-Eq 'E-09 : tailles calculées en tâche de fond'     ((Get-SrcFunctionText 'Show-SoftAdvanced') -match "Start-BgJob 'SoftAdv'" -and (Get-SrcFunctionText 'Show-SoftAdvanced') -match 'Get-AppxPackage -Name \$pn') $true
+
+# ---------- revue 1.21.34, lot 1.21.38 : bugs restants, accords, retours visuels
+# B-15 : capteurs homonymes numérotés
+Import-SrcFunction 'Set-UniqueSensorName'
+$sl = Set-UniqueSensorName @(@{ N = 'RTX 3060' }, @{ N = 'RTX 3060' }, @{ N = 'iGPU' })
+Test-Eq 'B-15 : capteurs homonymes distingués'         ((@($sl) | ForEach-Object { $_.N }) -join '|') 'RTX 3060 (1)|RTX 3060 (2)|iGPU'
+# C-21 : libellé du choix pour le Journal
+Import-SrcFunction 'Get-PickLabel'
+Test-Eq 'C-21 : libellé du choix sans « par défaut »'   (Get-PickLabel @(@{ L = 'Rapide (par défaut)'; V = 3 }, @{ L = 'Lent'; V = 0 }) 3) 'rapide'
+Test-Eq 'C-21 : valeur brute si inconnue'               (Get-PickLabel @(@{ L = 'Lent'; V = 0 }) 7) '7'
+# C-07 : Bluetooth, même appareil par conteneur, sinon par nom exact (plus par début de nom)
+Import-SrcFunction 'Test-BtSameDevice'
+Test-Eq 'C-07 : même conteneur'                         (Test-BtSameDevice @{ Ct = 'c1'; Name = 'Jabra' } @{ Ct = @('c1'); Names = @('X') }) $true
+Test-Eq 'C-07 : autre conteneur, même nom'              (Test-BtSameDevice @{ Ct = 'c2'; Name = 'Jabra' } @{ Ct = @('c1'); Names = @('Jabra') }) $false
+Test-Eq 'C-07 : sans conteneur, nom exact'              (Test-BtSameDevice @{ Ct = ''; Name = 'Jabra Evolve2' } @{ Ct = @(); Names = @('Jabra Evolve2') }) $true
+Test-Eq 'C-07 : début de nom seul refusé'               (Test-BtSameDevice @{ Ct = ''; Name = 'Jabra' } @{ Ct = @(); Names = @('Jabra Evolve2') }) $false
+# I-01 / G-09 : entrée de la stratégie locale lue dans Registry.pol
+Import-SrcFunction 'Get-LocalPolicyEntry', 'Format-PolEntryValue'
+$polT = Join-Path ([IO.Path]::GetTempPath()) ('olivm-pol-' + [guid]::NewGuid().ToString('N') + '.pol')
+try {
+    $u16 = [Text.Encoding]::Unicode
+    [IO.File]::WriteAllBytes($polT, (ConvertTo-PolData @(
+        @{ Key = 'SOFTWARE\Policies\Microsoft\Dsh'; Name = 'AllowNewsAndInterests'; Type = 4; Data = [BitConverter]::GetBytes([int]1) },
+        @{ Key = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer'; Name = '**del.NoDriveTypeAutoRun'; Type = 1; Data = $u16.GetBytes(' ' + [char]0) },
+        @{ Key = 'SOFTWARE\X'; Name = 'S'; Type = 1; Data = $u16.GetBytes('abc' + [char]0) })))
+    Test-Eq 'I-01 : DWORD imposé par la stratégie'      (Format-PolEntryValue (Get-LocalPolicyEntry 'SOFTWARE\Policies\Microsoft\Dsh' 'AllowNewsAndInterests' $polT)) '1'
+    Test-Eq 'I-01 : suppression imposée'                (Format-PolEntryValue (Get-LocalPolicyEntry 'SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer' 'NoDriveTypeAutoRun' $polT)) '(supprimée)'
+    Test-Eq 'I-01 : chaîne'                             (Format-PolEntryValue (Get-LocalPolicyEntry 'SOFTWARE\X' 'S' $polT)) 'abc'
+    Test-Eq 'I-01 : valeur absente de la stratégie'     ($null -eq (Get-LocalPolicyEntry 'SOFTWARE\X' 'Autre' $polT)) $true
+} finally { Remove-Item -LiteralPath $polT -Force -ErrorAction SilentlyContinue }
+# I-01 (1.21.40) : valeur de stratégie écrite directement, entrée de Registry.pol mise à jour à sa place (jamais créée)
+Import-SrcFunction 'Test-PolicyKey', 'ConvertTo-PolValueData', 'Update-PolEntryList', 'Update-LocalPolicyVersion', 'Write-FileAtomic'
+Test-Eq 'I-01 : clés de stratégie'                     ('{0}|{1}|{2}' -f (Test-PolicyKey 'SOFTWARE\Policies\Microsoft\Dsh'), (Test-PolicyKey 'SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer'), (Test-PolicyKey 'SYSTEM\CurrentControlSet\Control\GraphicsDrivers')) 'True|True|False'
+$polU = Join-Path ([IO.Path]::GetTempPath()) ('olivm-pol-' + [guid]::NewGuid().ToString('N'))
+try {
+    [void][IO.Directory]::CreateDirectory($polU); $polF = Join-Path $polU 'Registry.pol'
+    $u16 = [Text.Encoding]::Unicode
+    [IO.File]::WriteAllBytes($polF, (ConvertTo-PolData @(
+        @{ Key = 'SOFTWARE\Policies\Microsoft\Dsh'; Name = 'AllowNewsAndInterests'; Type = 4; Data = [BitConverter]::GetBytes([int]1) },
+        @{ Key = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer'; Name = '**del.NoDriveTypeAutoRun'; Type = 1; Data = $u16.GetBytes(' ' + [char]0) },
+        @{ Key = 'SOFTWARE\Policies\X'; Name = 'S'; Type = 1; Data = $u16.GetBytes('abc' + [char]0) },
+        @{ Key = 'SOFTWARE\Policies\X'; Name = 'Q'; Type = 11; Data = [BitConverter]::GetBytes([long]7) })))
+    $polB = [IO.File]::ReadAllBytes($polF); $polL = Read-PolFile $polF
+    $nl = Update-PolEntryList $polL 'SOFTWARE\Policies\Microsoft\Dsh' 'AllowNewsAndInterests' 0
+    Test-Eq 'I-01 : DWORD mis à jour sur place'         ('{0}|{1}|{2}|{3}' -f $nl.Count, $nl[0].Name, $nl[0].Type, [BitConverter]::ToInt32($nl[0].Data, 0)) '4|AllowNewsAndInterests|4|0'
+    $nb = ConvertTo-PolData $nl; $diff = @(for ($i = 0; $i -lt $nb.Length; $i++) { if ($nb[$i] -ne $polB[$i]) { $i } })
+    Test-Eq 'I-01 : seul l''octet de la valeur change'  ('{0}|{1}' -f ($nb.Length -eq $polB.Length), $diff.Count) 'True|1'
+    Test-Eq 'I-01 : autres entrées intactes (octets)'   ([Convert]::ToBase64String((ConvertTo-PolData @($nl[1], $nl[2], $nl[3])))) ([Convert]::ToBase64String((ConvertTo-PolData @($polL[1], $polL[2], $polL[3]))))
+    Test-Eq 'I-01 : déjà à jour, rien à écrire'         ($null -eq (Update-PolEntryList $polL 'SOFTWARE\Policies\Microsoft\Dsh' 'AllowNewsAndInterests' 1)) $true
+    Test-Eq 'I-01 : entrée absente, rien de créé'       ($null -eq (Update-PolEntryList $polL 'SOFTWARE\Policies\Microsoft\Dsh' 'Autre' 0)) $true
+    $nl = Update-PolEntryList $polL 'SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer' 'NoDriveTypeAutoRun' 255
+    Test-Eq 'I-01 : suppression imposée remplacée'      ('{0}|{1}|{2}|{3}' -f $nl.Count, $nl[1].Name, $nl[1].Type, [BitConverter]::ToInt32($nl[1].Data, 0)) '4|NoDriveTypeAutoRun|4|255'
+    $nl = Update-PolEntryList $polL 'SOFTWARE\Policies\Microsoft\Dsh' 'AllowNewsAndInterests' $null
+    Test-Eq 'I-01 : valeur supprimée, **del.'           ('{0}|{1}' -f $nl[0].Name, $nl[0].Type) '**del.AllowNewsAndInterests|1'
+    $nl = Update-PolEntryList $polL 'SOFTWARE\Policies\X' 'S' 'xyz' 'String'
+    Test-Eq 'I-01 : chaîne, même type'                  ('{0}|{1}' -f $nl[2].Type, $u16.GetString($nl[2].Data).TrimEnd([char]0)) '1|xyz'
+    $nl = Update-PolEntryList $polL 'SOFTWARE\Policies\X' 'Q' 9 'DWord'
+    Test-Eq 'I-01 : QWORD gardé en QWORD'               ('{0}|{1}' -f $nl[3].Type, [BitConverter]::ToInt64($nl[3].Data, 0)) '11|9'
+    $dup = [Collections.Generic.List[object]]::new(@($polL)); $dup.Add([pscustomobject]@{ Key = 'SOFTWARE\Policies\Microsoft\Dsh'; Name = 'AllowNewsAndInterests'; Type = 4; Data = [BitConverter]::GetBytes([int]1) })
+    Test-Eq 'I-01 : doublon de la valeur retiré'        (Update-PolEntryList $dup 'SOFTWARE\Policies\Microsoft\Dsh' 'AllowNewsAndInterests' 0).Count 4
+    Write-PolFile $polF (Update-PolEntryList $polL 'SOFTWARE\Policies\Microsoft\Dsh' 'AllowNewsAndInterests' 0)
+    $rb = Read-PolFile $polF
+    Test-Eq 'I-01 : fichier réécrit et relu'            ('{0}|{1}|{2}' -f $rb.Count, [BitConverter]::ToInt32($rb[0].Data, 0), @(Get-ChildItem -LiteralPath $polU -Filter '*.tmp').Count) '4|0|0'
+    $iniU = Join-Path $polU 'gpt.ini'; [IO.File]::WriteAllText($iniU, "[General]`r`nVersion=131073`r`ndisplayName=Nouvel objet GPO`r`n")
+    Update-LocalPolicyVersion $iniU
+    $iniT = [IO.File]::ReadAllText($iniU)
+    Test-Eq 'I-01 : gpt.ini, version machine + 1'       ('{0}|{1}|{2}' -f ($iniT -match '(?m)^Version=131074\r?$'), ($iniT -match 'displayName=Nouvel objet GPO'), ($iniT -match 'gPCMachineExtensionNames=\[\{35378EAC')) 'True|True|True'
+} finally { try { [IO.Directory]::Delete($polU, $true) } catch { $null = $_ } }
+$regF = Get-SrcFunctionText 'Set-RegValue'
+Test-Eq 'I-01 : Set-RegValue aligne la stratégie'      ($regF -match 'if \(Test-PolicyKey \$key\)' -and $regF -match 'Sync-LocalPolicyEntry \$key \$Name \$Value \$Type') $true
+Test-Eq 'I-01 : un seul lecteur de Registry.pol'       ([regex]::Matches($code, 'function Read-PolFile|ReadAllBytes\([^)]*[Pp]ol').Count) 1
+$syncF = Get-SrcFunctionText 'Sync-LocalPolicyEntry'
+Test-Eq 'I-01 : sauvegarde, écriture sûre, gpt.ini'    ($syncF -match 'Backup-LocalPolicy' -and $syncF -match 'Write-PolFile' -and $syncF -match 'Update-LocalPolicyVersion' -and $syncF -notmatch 'gpupdate') $true
+
+# C-05 option 1 (1.21.40) : aperçu de la webcam dans un processus séparé ; protocole de la mémoire partagée, puis processus
+# d'aperçu réel lancé avec une source de synthèse (aucune caméra nécessaire)
+Test-Eq 'C-05 : aperçu hors du processus'              ($code -match '\[_OlivM\.Cam\]::(Start|Frame|Stop|Diag)') $false
+Test-Eq 'C-05 : arrêt à la fermeture de l''application' ((Get-SrcFunctionText 'Start-CamPreview') -match 'CamProxy\]::Start\(\$Idx, \$NativeDll\)' -and $code -match "try \{ \[_OlivM\.CamProxy\]::Stop\(500\) \}") $true
+if (Test-NativeType 'CamProxy' 'C-05 : processus d''aperçu de la webcam') {
+    $mmT = [IO.MemoryMappedFiles.MemoryMappedFile]::CreateNew([NullString]::Value, [_OlivM.CamShm]::Size); $vT = $mmT.CreateViewAccessor()
+    try {
+        [_OlivM.CamShm]::Init($vT)
+        $pxT = [byte[]]@(1..32); $sqT = 0; $bufT = [byte[]]::new(0); $wT = 0; $hT = 0
+        Test-Eq 'C-05 : mémoire partagée reconnue'      ([_OlivM.CamShm]::Valid($vT)) $true
+        Test-Eq 'C-05 : aucune image au départ'         ($null -eq [_OlivM.CamShm]::ReadFrame($vT, [ref]$sqT, [ref]$bufT, [ref]$wT, [ref]$hT)) $true
+        [void][_OlivM.CamShm]::WriteFrame($vT, $pxT, 4, 2)
+        $rT = [_OlivM.CamShm]::ReadFrame($vT, [ref]$sqT, [ref]$bufT, [ref]$wT, [ref]$hT)
+        Test-Eq 'C-05 : image relue à l''identique'     ('{0}|{1}x{2}|{3}' -f ([Convert]::ToBase64String($rT) -eq [Convert]::ToBase64String($pxT)), $wT, $hT, $sqT) 'True|4x2|2'
+        Test-Eq 'C-05 : même image non relue'           ($null -eq [_OlivM.CamShm]::ReadFrame($vT, [ref]$sqT, [ref]$bufT, [ref]$wT, [ref]$hT)) $true
+        [_OlivM.CamShm]::Set($vT, [_OlivM.CamShm]::OffSeq, 5)
+        Test-Eq 'C-05 : image en cours d''écriture'     ($null -eq [_OlivM.CamShm]::ReadFrame($vT, [ref]$sqT, [ref]$bufT, [ref]$wT, [ref]$hT)) $true
+        [_OlivM.CamShm]::Set($vT, [_OlivM.CamShm]::OffSeq, 8); [_OlivM.CamShm]::Set($vT, [_OlivM.CamShm]::OffW, 100000); [_OlivM.CamShm]::Set($vT, [_OlivM.CamShm]::OffH, 100000)
+        Test-Eq 'C-05 : taille hors limites ignorée'    ($null -eq [_OlivM.CamShm]::ReadFrame($vT, [ref]$sqT, [ref]$bufT, [ref]$wT, [ref]$hT)) $true
+        Test-Eq 'C-05 : image trop grande refusée'      ([_OlivM.CamShm]::WriteFrame($vT, [byte[]]::new(16), 5000, 5000)) $false
+        [_OlivM.CamShm]::WriteDiag($vT, 'ouverture refusée 0xC00D3704')
+        Test-Eq 'C-05 : diagnostic relu'                ([_OlivM.CamShm]::ReadDiag($vT)) 'ouverture refusée 0xC00D3704'
+        [_OlivM.CamShm]::WriteDiag($vT, ('x' * 300))
+        Test-Eq 'C-05 : diagnostic borné'               ([_OlivM.CamShm]::ReadDiag($vT)).Length 256
+    } finally { $vT.Dispose(); $mmT.Dispose() }
+    # DLL native compressée, comme $NativeDll dans le livrable
+    $msT = [IO.MemoryStream]::new(); $gzT = [IO.Compression.GZipStream]::new($msT, [IO.Compression.CompressionMode]::Compress)
+    $dllB = [IO.File]::ReadAllBytes($natDll); $gzT.Write($dllB, 0, $dllB.Length); $gzT.Dispose(); $natB64 = [Convert]::ToBase64String($msT.ToArray())
+    $waitCam = { param([scriptblock]$Cond, [int]$Ms) $sw = [Diagnostics.Stopwatch]::StartNew(); while (-not (& $Cond) -and $sw.ElapsedMilliseconds -lt $Ms) { Start-Sleep -Milliseconds 100 }; [bool](& $Cond) }
+    try {
+        # images de synthèse transmises, puis arrêt demandé : processus terminé
+        Test-Eq 'C-05 : processus d''aperçu lancé'      ([_OlivM.CamProxy]::Start(0, $natB64, 'motif', 0)) ''
+        $script:camSq = 0; $script:camOk = $false
+        $got = & $waitCam { $w = 0; $h = 0; $s = $script:camSq; $p = [_OlivM.CamProxy]::Frame([ref]$s, [ref]$w, [ref]$h); if ($p) { $script:camSq = $s; $script:camWh = "${w}x$h"; $script:camOk = $true }; $script:camOk } 30000
+        Test-Eq 'C-05 : images reçues de l''enfant'     ('{0}|{1}|{2}' -f $got, $script:camWh, [_OlivM.CamProxy]::State()) 'True|320x240|1'
+        $cid = [_OlivM.CamProxy]::ChildId(); [_OlivM.CamProxy]::Stop(5000)
+        Test-Eq 'C-05 : enfant arrêté à la demande'     ($null -eq (Get-Process -Id $cid -ErrorAction SilentlyContinue)) $true
+        Test-Eq 'C-05 : plus d''aperçu après l''arrêt'  ([_OlivM.CamProxy]::State()) 0
+        # plantage simulé (code 0xC0000005) : constaté, ce processus-ci continue
+        [void][_OlivM.CamProxy]::Start(0, $natB64, 'plantage', 0)
+        $got = & $waitCam { [_OlivM.CamProxy]::State() -ge 2 } 30000
+        Test-Eq 'C-05 : plantage de l''enfant constaté' ('{0}|{1}|{2:X8}' -f $got, [_OlivM.CamProxy]::State(), [_OlivM.CamProxy]::ExitCode()) 'True|3|C0000005'
+        [_OlivM.CamProxy]::Stop(2000)
+        # application disparue : l'enfant s'arrête seul (processus factice surveillé à la place de celui-ci)
+        $fakeParent = Start-Process (Join-Path $env:windir 'System32\ping.exe') -ArgumentList '-n', '60', '127.0.0.1' -WindowStyle Hidden -PassThru
+        try {
+            [void][_OlivM.CamProxy]::Start(0, $natB64, 'diag', $fakeParent.Id)
+            $got = & $waitCam { [_OlivM.CamProxy]::Diag() -eq 'caméra introuvable' } 30000
+            Test-Eq 'C-05 : diagnostic de l''enfant reçu' $got $true
+            Stop-Process -Id $fakeParent.Id -Force
+            $got = & $waitCam { [_OlivM.CamProxy]::State() -eq 2 } 10000
+            Test-Eq 'C-05 : enfant arrêté, parent disparu' $got $true
+        } finally { Stop-Process -Id $fakeParent.Id -Force -ErrorAction SilentlyContinue }
+    } finally { [_OlivM.CamProxy]::Stop(2000) }
+}
+# E-05 : tableau de « winget list », identifiant tronqué jamais utilisé
+$ssrc2 = [IO.File]::ReadAllText((Join-Path $root 'src\87a-logiciels.ps1'), $utf8)
+. ([scriptblock]::Create([regex]::Match($ssrc2, '(?ms)^function ConvertFrom-WgTable.*?^\}').Value))
+$wgL = @('Nom                Id                       Version    Disponible Source', ('-' * 72),
+    'Git                Git.Git                  2.45.1     2.47.0     winget',
+    ('Calculatrice       MSIX\Microsoft.WindowsCa{0} 11.2       ' -f [char]0x2026),
+    '1 mises à jour disponibles.')
+$wgT = @(ConvertFrom-WgTable $wgL)
+Test-Eq 'E-05 : lignes lues (en-tête français)'        $wgT.Count 2
+Test-Eq 'E-05 : paquet du catalogue'                   ('{0}|{1}|{2}|{3}' -f $wgT[0].Id, $wgT[0].Source, $wgT[0].IsUpdateAvailable, $wgT[0].Truncated) 'Git.Git|winget|True|False'
+Test-Eq 'E-05 : identifiant tronqué marqué, sans source' ('{0}|{1}' -f $wgT[1].Truncated, $wgT[1].Source) 'True|'
+Test-Eq 'E-05 : jamais passé à winget'                 ((Get-SrcFunctionText 'Get-SoftLocalId') -match '-not \$App\.Truncated' -and $ssrc2 -match "LocalId = \`$\(if \(\`$pk\.Truncated\) \{ '' \}") $true
+Test-Eq 'E-05 / E-12 : sortie lue en UTF-8, correspondance sautée en repli' ($ssrc2 -match 'StandardOutputEncoding' -and $ssrc2 -notmatch '\[Console\]::OutputEncoding = ' -and $ssrc2 -match 'Where-Object \{ -not \$cli -and') $true
+# I-14 : réinitialisation, liens et jonctions jamais suivis
+Import-SrcFunction 'Get-ResetEntry'
+$rsT = Join-Path ([IO.Path]::GetTempPath()) ('olivm-reset-' + [guid]::NewGuid().ToString('N'))
+try {
+    [void][IO.Directory]::CreateDirectory("$rsT\a\b"); [void][IO.Directory]::CreateDirectory("$rsT-cible")
+    [IO.File]::WriteAllText("$rsT\a\b\f.txt", 'x'); [IO.File]::WriteAllText("$rsT-cible\garder.txt", 'x')
+    $null = & cmd.exe /c mklink /J "$rsT\a\lien" "$rsT-cible" 2>&1
+    $re = Get-ResetEntry $rsT
+    Test-Eq 'I-14 : fichiers sous le dossier listés'    (@($re.Files | ForEach-Object { $_.Name }) -join ',') 'f.txt'
+    Test-Eq 'I-14 : jonction ni listée ni suivie'       (@($re.Dirs | Where-Object { $_.Name -eq 'lien' }).Count) 0
+} finally { try { [IO.Directory]::Delete("$rsT\a\lien") } catch { $null = $_ }; Remove-Item -LiteralPath $rsT, "$rsT-cible" -Recurse -Force -ErrorAction SilentlyContinue }
+# contrôles statiques des corrections du lot
+$dupS = [IO.File]::ReadAllText((Join-Path $root 'src\82b-doublons.ps1'), $utf8)
+Test-Eq 'D-05 : fichier gardé revérifié avant suppression' ($dupS -match '\$q\.NoKeep \+= \$f\.P' -and (Get-SrcFunctionText 'Remove-DupSelection') -match 'K = @\(\$t\.G\.Files') $true
+Test-Eq 'D-07 : 64 premiers Ko lus jusqu''au bout'      ($dupS -match 'while \(\$r -lt \$want\)' -and $dupS -match 'lecture incomplète') $true
+Test-Eq 'D-06 : fichiers et sous-dossiers séparés'      ([regex]::Matches($dupS, 'EnumerateFiles\(\)|EnumerateDirectories\(\)').Count -eq 2 -and $dupS -match '\$q\.Errs\[') $true
+Test-Eq 'D-03 : zoom des lignes ajoutées'               ((Get-SrcFunctionText 'Update-DupRowZoom') -match 'Update-WinTextZoom' -and $code -match 'Doublons = \{ @\(\$DupUI\.ListScroll') $true
+Test-Eq 'D-13 : administrateurs lus par ADSI'           ((Get-SrcFunctionText 'Invoke-AccAction') -match 'Get-LocalAdminSid' -and (Get-SrcFunctionText 'Invoke-AccAction') -notmatch '(?m)^\s*[^#\s][^#]*Get-LocalGroupMember') $true
+Test-Eq 'D-14 : valeur non reprise hors listes'         ((Get-SrcFunctionText 'Save-EnvBackup') -match 'if \(Test-EnvList \$Var\)') $true
+Test-Eq 'D-18 : adresse copiée, navigateur non lancé'   ((Get-SrcFunctionText 'Remove-BrowserExt') -match 'Invoke-CopyButton' -and (Get-SrcFunctionText 'Remove-BrowserExt') -notmatch 'Start-Process') $true
+Test-Eq 'D-25 / E-16 : caches écrits par fichier temporaire' ((Get-SrcFunctionText 'Save-ListCache') -match 'Write-FileAtomic' -and $code -match "constructeur\.json'; \`$ot = \`$of \+ '\.tmp'") $true
+Test-Eq 'E-17 : TLS 1.2 ajouté, jamais imposé seul'     ($code -notmatch 'SecurityProtocol = \[Net\.SecurityProtocolType\]::Tls12') $true
+# fonctions du worker : dans une chaîne ici-même, absentes de l'arbre du script principal (texte jusqu'à la fonction suivante)
+Test-Eq 'F-07 : raccourci copié par handle'             ((Get-WorkerFunctionText 'Add-PortableShortcut') -match 'SafeFs\]::CopyFile' -and (Get-WorkerFunctionText 'Add-PortableShortcut') -notmatch 'CreateDirectory') $true
+Test-Eq 'F-03 : événement du service demandé'           ((Get-WorkerFunctionText 'Get-ServiceFailText') -match '-match \$pat' -and (Get-WorkerFunctionText 'Get-ServiceFailText') -notmatch "'wuauserv\|Windows Update'") $true
+Test-Eq 'H-05 : barre désabonnée au déchargement'       ((Get-SrcFunctionText 'Register-IdleBar') -match 'Add_Unloaded' -and (Get-SrcFunctionText 'Register-IdleBar') -match 'RemoveValueChanged') $true
+Test-Eq 'H-07 : case décochée gardée'                   ((Get-SrcFunctionText 'Update-CfgManualRow') -match 'elseif \(-not \$was\)') $true
+Test-Eq 'I-02 : écart non tranché, référence gardée'    ((Get-SrcFunctionText 'Save-TweakReference') -match '\$old\.ContainsKey\(\$id\)') $true
+$tabL = Get-SrcValue 'TabLabels'; $navI = Get-SrcValue 'CardPages'
+Test-Eq 'I-04 : noms d''onglets cohérents'              (@($navI.Keys | Where-Object { $tabL.Contains($_) -and $tabL[$_] -ne $navI[$_] }).Count) 0
+Test-Eq 'I-10 : icône des résultats Périphériques'      ($code -match '\$glyph = @\{[^}]*Hw = 0xE772') $true
+Test-Eq 'I-16 : suppression refusée signalée'           ((Get-SrcFunctionText 'Set-AutoStart') -match 'catch \{ if \(Get-AutoStartTask\) \{ throw \} \}') $true
+Test-Eq 'A-07 : taille relue au changement de format'   ($natCam -match 'static bool Size\(' -and $natCam -match 'sf & 0x20') $true
+Test-Eq 'C-03 : repli IChannelAudioVolume'              ($natSon -match 'IChannelAudioVolume' -and $natSon -match '1C158861-B533-4B30-B1CF-E853E51C59B8') $true
+# A-18 / C-25 : code natif mort retiré (classe Bt, compteur HardLinks, lecture NoFx des effets audio)
+$natAll = (@(Get-ChildItem -LiteralPath (Join-Path $root 'native') -Filter '*.cs' | ForEach-Object { [IO.File]::ReadAllText($_.FullName, $utf8) }) -join "`n")
+Test-Eq 'A-18 : classe Bt, HardLinks et NoFx retirés'   ($natAll -cnotmatch 'class Bt\b|HardLinks|NoFx' -and $code -cnotmatch '\bNoFx\b') $true
+Test-Eq 'A-18 : membres internes non publics'           ($natAll -cnotmatch 'public static (long ReadSmn|readonly int\[\] Scales|string Describe|string Long)\b') $true
+Test-Eq 'B-23 / E-21 : champs jamais lus retirés'       ($code -cnotmatch 'InfoUI\.(DiskPanel|TempCard|DiagTitle|DiskSig|StorGroups|StorSel)\b|SoftUI\.(Stale|CardText|RunStop)\b|SoftUI\.Sel = |Stop-SoftUpgrade') $true
+Test-Eq 'Inventaire K : copie de carte commune'         ($code -cnotmatch '\[Windows\.Clipboard\]::SetText\(\$sb' -and $code -cmatch 'Invoke-CopyButton \$s \$sb\.ToString\(\)\.Trim\(\)') $true
+# 1.21.39 : composants communs (chevron de dépliant, textes d'information, cases, boutons radio, interrupteurs)
+Import-SrcFunction Get-FoldGlyph
+Test-Eq 'Chevron : replié vers la droite'               ([int][char](Get-FoldGlyph $false)) 0xE76C
+Test-Eq 'Chevron : déplié vers le bas'                  ([int][char](Get-FoldGlyph $true)) 0xE70D
+$codeNc = (@($code -split "`n" | Where-Object { $_ -notmatch '^\s*#' }) -join "`n")
+Test-Eq 'Chevron : plus de triangles ni de flèches haut / bas faits main' ($codeNc -cnotmatch '0x25B8|\(\$Fold\.Open\) \{ 0xE70E|\(\$o\) \{ 0xE70E|\(\$open\) \{ 0xE70D \}') $true
+$ckMade = @([regex]::Matches($codeNc, '\[Windows\.Controls\.(CheckBox|RadioButton|Expander)\]::new\(\)') | ForEach-Object { $_.Value })
+Test-Eq 'Cases, radios, dépliants : créés par les helpers seulement' $ckMade.Count 4
+Test-Eq 'Helpers : New-CheckBox, New-RadioButton, New-Toggle, New-HoverCheck' ((Get-SrcFunctionText 'New-CheckBox') -match 'TaskCheck' -and (Get-SrcFunctionText 'New-RadioButton') -match 'TaskRadio' -and $code -match 'x:Key="TaskRadio"') $true
+Test-Eq 'Avertissements de carte : New-NoteText'        ($codeNc -cnotmatch '\$w\.SetResourceReference\(\[Windows\.Controls\.TextBlock\]::ForegroundProperty, ''WarnFgBrush''\)|\$warn\.SetResourceReference') $true
+Test-Eq 'Texte muet : pas de taille 12 redondante'      ($codeNc -cnotmatch "'Muted'\)?; *\`$\w+(\.\w+)?\.FontSize = 12;") $true
+# D-24 / E-20 / I-22 : composants communs définis dans les fichiers de base (0x à 3x), avant les onglets qui les utilisent
+$baseFn = 'New-PickBox', 'Set-PickBoxValue', 'Show-PickMenu', 'Get-PickLabel', 'New-ToolRow', 'New-ToolIconButton', 'New-ToolButton', 'New-ToolBar', 'New-ToolTextBox', 'Select-Folder', 'Get-UpdAuto', 'Get-SoftAuto', 'Get-AlertOn', 'Set-AffichageValue', 'Get-JobProgress', 'Add-ProgressLine', 'Add-StateLine', 'Get-InstallLabel', 'Show-CopyFeedback', 'Read-ListCache', 'Save-ListCache', 'Merge-ListData', 'Set-ListHeader', 'Set-ListOrder', 'New-SvcCol', 'Format-TskDate', 'Get-Plural'
+$fnFile = @{}
+foreach ($sf in Get-ChildItem -LiteralPath (Join-Path $root 'src') -Filter '*.ps1') { foreach ($mm in [regex]::Matches([IO.File]::ReadAllText($sf.FullName, $utf8), '(?m)^function ([\w-]+)')) { $fnFile[$mm.Groups[1].Value] = $sf.Name } }
+Test-Eq 'D-24 : composants communs dans les fichiers de base' (@($baseFn | Where-Object { "$($fnFile[$_])" -notmatch '^[0-3]\d' }) -join ', ') ''
+Test-Eq 'I-22 : choix enregistrés par Set-AffichageValue' ((Get-SrcFunctionText 'Set-AppPref') -cnotmatch "SetValue\('AlertesPoste'") $true
+Test-Eq 'Couleurs : ligne « À appliquer » et texte sur accent en ressources' ($codeNc -cnotmatch "New-Brush '#2ED97706'|if \(\`$sel\) \{ \`$(n|pt)\.Foreground = \[Windows\.Media\.Brushes\]::White" -and (Get-SrcValue 'Themes').Dark.StagedRowBrush -eq (Get-SrcValue 'Themes').Light.StagedRowBrush) $true
+Test-Eq 'Accords : Doublons, portable, processus arrêtés' ($codeNc -cnotmatch 'fichier\(s\) cochés|fichier\(s\) en double|fichier\(s\) à la corbeille|lancée\(s\)|processus arrêté\(s\)') $true
 
 $total =$script:Pass + $script:Fail.Count
 if ($script:Skip.Count) {

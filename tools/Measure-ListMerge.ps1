@@ -3,7 +3,7 @@
     Mesure la fusion d'une liste relue (Services, Tâches planifiées) dans les lignes déjà affichées : Merge-ListData.
 
 .DESCRIPTION
-    Charge Merge-ListData depuis src\79-services.ps1 (arbre syntaxique, rien d'autre n'est exécuté), construit N lignes
+    Charge Merge-ListData depuis src\33-listes.ps1 (arbre syntaxique, rien d'autre n'est exécuté), construit N lignes
     factices au format de la liste des services (objets lus depuis le cache JSON : PSCustomObject), puis chronomètre la
     fusion de données neuves de même composition (cas de chaque actualisation). Aucune fenêtre, aucune modification du
     poste. Windows PowerShell 5.1.
@@ -14,10 +14,10 @@
 [CmdletBinding()]
 param([int]$Rows = 280, [int]$Runs = 7)
 $ErrorActionPreference = 'Stop'
-$src = Join-Path (Split-Path -Parent $PSScriptRoot) 'src\79-services.ps1'
+$src = Join-Path (Split-Path -Parent $PSScriptRoot) 'src\33-listes.ps1'
 $ast = [Management.Automation.Language.Parser]::ParseFile($src, [ref]$null, [ref]$null)
 $f = $ast.Find({ param($x) $x -is [Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -eq 'Merge-ListData' }, $true)
-if (-not $f) { throw 'Merge-ListData introuvable dans src\79-services.ps1.' }
+if (-not $f) { throw 'Merge-ListData introuvable dans src\33-listes.ps1.' }
 . ([scriptblock]::Create($f.Extent.Text))
 
 function New-SampleItem([int]$I, [string]$State) {

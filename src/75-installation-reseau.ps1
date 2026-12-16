@@ -112,6 +112,8 @@ function Show-UsbDialog {
     Register-IdleBar $UsbUI.Bar
     $UsbUI.Win = $dlg; $UsbUI.Iso = $null; $UsbUI.Deploy = $null
     $UsbUI.Bypass.Style = $Window.FindResource('TaskCheck'); $UsbUI.DeployOn.Style = $Window.FindResource('TaskCheck')
+    # boutons radio au style de l'application (avant : aspect Windows d'origine, blanc en thème sombre)
+    $UsbUI.SrcDl.Style = $Window.FindResource('TaskRadio'); $UsbUI.SrcIso.Style = $Window.FindResource('TaskRadio')
     $UsbUI.DeployBtn.Add_Click({ Show-CfgDeployChoice })
     $UsbUI.DeployOn.Add_Click({ if ($UsbUI.DeployOn.IsChecked -and -not $UsbUI.Deploy) { $UsbUI.DeployOn.IsChecked = $false; Show-CfgDeployChoice } })
     foreach ($v in 'Windows 11', 'Windows 10') { [void]$UsbUI.Ver.Items.Add($v) }; $UsbUI.Ver.SelectedIndex = 0
@@ -216,7 +218,7 @@ try {
     if (-not $iso) {
         # 1. lien officiel : Fido (dépôt GitHub de Pete Batard), signature Akeo Consulting exigée
         Set-UsbState 'Recherche du lien de téléchargement chez Microsoft' -1 'Script Fido (github.com/pbatard/Fido)'
-        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
         [void][IO.Directory]::CreateDirectory($p.Tools)
         $fido = Join-Path $p.Tools 'Fido.ps1'
         (New-Object Net.WebClient).DownloadFile('https://raw.githubusercontent.com/pbatard/Fido/master/Fido.ps1', $fido)

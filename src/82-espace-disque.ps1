@@ -1,17 +1,3 @@
-# Sélecteur de dossier moderne (IFileOpenDialog + FOS_PICKFOLDERS, celui de l'Explorateur) ; FolderBrowserDialog en secours
-function Select-Folder([string]$Title, [string]$Start, $Owner) {
-    if (-not $Owner) { $Owner = $Window }
-    try {
-        $h = [Windows.Interop.WindowInteropHelper]::new($Owner).Handle
-        return [_OlivM.FolderPick]::Pick($h, $Title, $Start)
-    } catch {
-        Write-FileLog "Sélecteur de dossier moderne indisponible : $($_.Exception.Message)" 'WARN'
-        if (-not $Sync.FormsLoaded) { Add-Type -AssemblyName System.Windows.Forms, System.Drawing; $Sync.FormsLoaded = $true }
-        $fb = [Windows.Forms.FolderBrowserDialog]::new(); $fb.Description = $Title; $fb.SelectedPath = $Start
-        if ("$($fb.ShowDialog())" -eq 'OK') { return $fb.SelectedPath }
-        return $null
-    }
-}
 
 # Analyseur d'espace disque (fenêtre séparée) : parcours Win32 FindFirstFileEx en arrière-plan, vue en blocs (treemap)
 $TreeUI = @{}
@@ -146,7 +132,10 @@ function Show-SpaceAnalyzer {
     $TreeUI.Stop.Add_Click({ [_OlivM.DirScan]::Cancel = $true; $TreeUI.Stop.IsEnabled = $false; $TreeUI.Status.Text = 'Annulation en cours...' })
     $TreeUI.Up.Add_Click({ if ($TreeUI.Stack.Count) { $TreeUI.Stack.RemoveAt($TreeUI.Stack.Count - 1); Show-TreeNode } })
     $TreeUI.Open.Add_Click({ if ($TreeUI.Node) { Start-Process explorer.exe -ArgumentList ('"{0}"' -f $TreeUI.Node.Path) } })
-    $TreeUI.Map.Add_SizeChanged({ if ($TreeUI.Node) { Show-TreeMap; if ($TreeUI.Sel) { Set-TreeSelection $TreeUI.Sel } } })
+    # redimensionnement : plan redessiné une fois le redimensionnement arrêté (150 ms), et non à chaque pixel
+    $TreeUI.SizeTimer = [Windows.Threading.DispatcherTimer]::new(); $TreeUI.SizeTimer.Interval = [TimeSpan]::FromMilliseconds(150)
+    $TreeUI.SizeTimer.Add_Tick({ $TreeUI.SizeTimer.Stop(); if ($TreeUI.Node -and $TreeUI.Win) { Show-TreeMap; if ($TreeUI.Sel) { Set-TreeSelection $TreeUI.Sel } } })
+    $TreeUI.Map.Add_SizeChanged({ $TreeUI.SizeTimer.Stop(); $TreeUI.SizeTimer.Start() })
     $TreeUI.Timer = [Windows.Threading.DispatcherTimer]::new(); $TreeUI.Timer.Interval = [TimeSpan]::FromMilliseconds(300)
     $TreeUI.Timer.Add_Tick({ Update-TreeScan })
     $w.Add_Closed({
@@ -159,7 +148,7 @@ function Show-SpaceAnalyzer {
             $Sync.TreeDelBg = @{ Path = $TreeUI.DelItem.Path; Size = $TreeUI.DelItem.Size; Recycle = [bool]$Sync.TreeDel.Recycle }
             $BgJobs['TreeDel'] = $TreeUI.DelJob; $TreeUI.DelJob = $null; $TreeUI.DelItem = $null
         }
-        $TreeUI.Win = $null; [GC]::Collect()
+        $TreeUI.Win = $null; $TreeUI.CatKey = $null; [GC]::Collect()
     })
     $w.Show()
 }
@@ -211,7 +200,7 @@ function Start-TreeScan {
     $TreeUI.Map.Children.Clear()
     $TreeUI.List.Children.Clear()
     $TreeUI.Legend.Children.Clear()
-    $TreeUI.CatFilter.Clear()
+    $TreeUI.CatFilter.Clear(); $TreeUI.CatKey = $null
     # pendant l'analyse : message centré dans le plan et dans la liste
     $TreeUI.MapHint.Text = 'Analyse en cours...'; $TreeUI.MapHint.Visibility = 'Visible'; $TreeUI.ListHint.Visibility = 'Visible'
     $TreeUI.Go.Visibility = 'Collapsed'
@@ -281,7 +270,7 @@ function Update-TreeScan {
         if ([_OlivM.DirScan]::Cancel) { $TreeUI.Status.Text = 'Annulation en cours (fin du dossier en cours)...'; return }
         $p = Get-TreeScanProgress ([double][_OlivM.DirScan]::Bytes) $TreeUI.Used ([_OlivM.DirScan]::TopDone) ([_OlivM.DirScan]::TopTotal)
         $TreeUI.Prog.Value = $p.Pct
-        $head = ('Analyse en cours  ·  {0}{1}  ·  {2:N0} ' + (Get-Plural ([_OlivM.DirScan]::Scanned) 'fichier' 'fichiers') + '  ·  {3:mm\:ss}  ·  ') -f $(if ($p.Pct -gt 0) { "$($p.Pct) %  ·  " } else { '' }), $p.Text, [_OlivM.DirScan]::Scanned, $el
+        $head = ('Analyse en cours  ·  {0}{1}  ·  {2:N0} ' + (Get-Plural ([_OlivM.DirScan]::Scanned) 'fichier' 'fichiers') + '  ·  {3}  ·  ') -f $(if ($p.Pct -gt 0) { "$($p.Pct) %  ·  " } else { '' }), $p.Text, [_OlivM.DirScan]::Scanned, (Format-Elapsed $el)
         $TreeUI.Status.Text = $head + (Get-FitPath $TreeUI.Status $head "$([_OlivM.DirScan]::Current)")
         return
     }
@@ -313,7 +302,7 @@ function Update-TreeScan {
     if (-not $cancel) {
         Send-AppNotification 'Analyse de l''espace disque terminée' ('{0} : {1} analysés' -f $root.Path, (Format-SizeUi $root.Size)) 'Info' $el
     }
-    $msg = ('{0} : {1} dans {2:N0} ' + (Get-Plural $root.Files 'fichier' 'fichiers') + '  ·  analysé en {3:mm\:ss}{4}') -f $root.Path, (Format-SizeUi $root.Size), $root.Files, $el, $(if ([int]$Sync.TreeDegree -gt 1) { "  ·  $($Sync.TreeDegree) dossiers en parallèle" } else { '  ·  séquentiel (disque dur)' })
+    $msg = ('{0} : {1} dans {2:N0} ' + (Get-Plural $root.Files 'fichier' 'fichiers') + '  ·  analysé en {3}{4}') -f $root.Path, (Format-SizeUi $root.Size), $root.Files, (Format-Elapsed $el), $(if ([int]$Sync.TreeDegree -gt 1) { "  ·  $($Sync.TreeDegree) dossiers en parallèle" } else { '  ·  séquentiel (disque dur)' })
     if ([_OlivM.DirScan]::Denied) {
         $msg += '  ·  {0:N0} {1}' -f [_OlivM.DirScan]::Denied, (Get-Plural ([_OlivM.DirScan]::Denied) 'dossier inaccessible' 'dossiers inaccessibles')
     }
@@ -397,8 +386,8 @@ function Start-TreeDelete($Item, [bool]$Recycle) {
     # corbeille de ce compte-là, invisible depuis la session de l'utilisateur (avant : « restauration possible depuis la
     # corbeille » sans plus de précision)
     $other = $(try { $UserSid -and [Security.Principal.WindowsIdentity]::GetCurrent().User.Value -ne $UserSid } catch { $false })
-    $note = $(if ($Recycle -and $other) { "Élément placé dans la corbeille du compte administrateur $env:USERDOMAIN\$env:USERNAME (l'application tourne sous ce compte) : il n'apparaîtra pas dans la corbeille de $UserName, restauration seulement depuis une session de ce compte. Un élément trop volumineux pour la corbeille peut être supprimé définitivement par Windows." }
-        elseif ($Recycle) { 'Restauration possible depuis la corbeille. Un élément trop volumineux pour la corbeille peut être supprimé définitivement par Windows.' } else { 'Suppression sans passer par la corbeille : aucune restauration possible.' })
+    $note = $(if ($Recycle -and $other) { "Élément placé dans la corbeille du compte administrateur $env:USERDOMAIN\$env:USERNAME (l'application tourne sous ce compte) : il n'apparaîtra pas dans la corbeille de $UserName, restauration seulement depuis une session de ce compte. Pour un élément trop volumineux pour la corbeille, Windows demande avant de le supprimer définitivement." }
+        elseif ($Recycle) { 'Restauration possible depuis la corbeille. Pour un élément trop volumineux pour la corbeille, Windows demande avant de le supprimer définitivement.' } else { 'Suppression sans passer par la corbeille : aucune restauration possible.' })
     if (-not (Confirm-Action ("$how`n`n$det`n`n$note"))) { return }
     $Sync.TreeDel = @{ Path = $Item.Path; Recycle = $Recycle }; $Sync.TreeDelResult = $null
     $TreeUI.DelItem = $Item
@@ -452,7 +441,7 @@ function Show-TreeNode {
     $n = $TreeUI.Stack[$TreeUI.Stack.Count - 1]; $TreeUI.Node = $n
     $TreeUI.PathText.Text = '{0}   ({1})' -f $n.Path, (Format-SizeUi $n.Size)
     $TreeUI.Up.IsEnabled = $TreeUI.Stack.Count -gt 1; $TreeUI.Open.IsEnabled = $true; $TreeUI.Open.Visibility = 'Visible'
-    Show-TreeMap; Show-TreeList
+    Show-TreeLegend $n; Show-TreeMap; Show-TreeList
     if ($TreeUI.Sel) { Set-TreeSelection $TreeUI.Sel }
     Update-WinTextZoom $TreeUI.Win $TreeUI.List
 }
@@ -472,7 +461,7 @@ function Get-TreeName($Item) {
     }
     , $l.ToArray()
 }
-function Get-TreeCatOf($Item) { $TreeCat[(Get-TreeCategory (Get-TreeName $Item) ([bool]$Item.IsDir) ([bool]$Item.Other))] }
+function Get-TreeCatOf($Item) { $TreeCat[(Get-TreeCatKey $Item)] }
 # fond de tuile : léger dégradé vertical (haut plus clair), mis en cache par couleur
 $TreeBrushes = @{}
 function Get-TileBrush([string]$Hex) {
@@ -484,13 +473,25 @@ function Get-TileBrush([string]$Hex) {
 }
 # Filtre par type : clic sur un type de la légende = n'afficher que ce type (plan et liste) ; clics suivants = types ajoutés
 # ou retirés ; aucun type choisi = tout afficher. Gardé en naviguant dans les dossiers, remis à zéro à chaque analyse.
-function Get-TreeCatKey($Item) { Get-TreeCategory (Get-TreeName $Item) ([bool]$Item.IsDir) ([bool]$Item.Other) }
+# catégorie calculée une seule fois par élément (elle ne change pas ; avant : remontée jusqu'à la racine et 2 à 3 boucles de
+# regex pour chaque enfant du dossier à chaque redessin, 1 à 2 s par pas de redimensionnement sur un dossier de 20 000
+# fichiers) ; tuiles « N autres éléments » (recréées à chaque dessin) non mises en cache
+function Get-TreeCatKey($Item) {
+    $k = $null
+    if (-not $Item.Other) {
+        if ($null -eq $TreeUI.CatKey) { $TreeUI.CatKey = [Collections.Generic.Dictionary[object, string]]::new() }
+        if ($TreeUI.CatKey.TryGetValue($Item, [ref]$k)) { return $k }
+    }
+    $k = Get-TreeCategory (Get-TreeName $Item) ([bool]$Item.IsDir) ([bool]$Item.Other)
+    if (-not $Item.Other) { $TreeUI.CatKey[$Item] = $k }
+    $k
+}
 function Test-TreeShown($Item) { -not $TreeUI.CatFilter -or $TreeUI.CatFilter.Count -eq 0 -or $TreeUI.CatFilter.Contains((Get-TreeCatKey $Item)) }
 function Set-TreeCatFilter([string]$Key) {
     # [string] : $null arrive en chaîne vide
     if ([string]::IsNullOrEmpty($Key)) { $TreeUI.CatFilter.Clear() }
     elseif (-not $TreeUI.CatFilter.Remove($Key)) { [void]$TreeUI.CatFilter.Add($Key) }
-    Show-TreeMap; Show-TreeList
+    Show-TreeLegend $TreeUI.Node; Show-TreeMap; Show-TreeList
     if ($TreeUI.Sel) { Set-TreeSelection $TreeUI.Sel }
 }
 function Show-TreeLegend($N) {
@@ -524,7 +525,7 @@ function Show-TreeLegend($N) {
         $d.VerticalAlignment = 'Center'
         $d.Margin = New-Thickness 0 0 7 0
         $t = New-Text $TreeCat[$k].L; $t.FontSize = 12; $t.VerticalAlignment = 'Center'; if ($sel) { $t.FontWeight = [Windows.FontWeights]::SemiBold }
-        $v = New-Text ('  ' + (Format-SizeUi $sum[$k])) 'Muted'; $v.FontSize = 12; $v.VerticalAlignment = 'Center'
+        $v = New-Text ('  ' + (Format-SizeUi $sum[$k])) 'Muted'; $v.VerticalAlignment = 'Center'
         [void]$sp.Children.Add($d); [void]$sp.Children.Add($t); [void]$sp.Children.Add($v); $pill.Child = $sp
         $pill.Add_MouseEnter({ param($s, $e)
             if ($s.BorderBrush -eq [Windows.Media.Brushes]::Transparent) { $s.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'HoverBrush') }
@@ -552,7 +553,7 @@ function Show-TreeLegend($N) {
 function Show-TreeMap {
     $cv = $TreeUI.Map; $cv.Children.Clear()
     $n = $TreeUI.Node; $w = $cv.ActualWidth; $h = $cv.ActualHeight
-    Show-TreeLegend $n
+    # légende : dessinée par Show-TreeNode et Set-TreeCatFilter seulement (inchangée au redimensionnement)
     if (-not $n -or $w -lt 20 -or $h -lt 20 -or $n.Size -le 0) { return }
     # éléments trop petits pour être lisibles (moins de ~2 200 px²) regroupés en une tuile « N autres éléments »
     $kids = @($n.Children | Where-Object { $_.Size -gt 0 -and (Test-TreeShown $_) })
@@ -671,7 +672,9 @@ function Set-TreeSelection($Item) {
 }
 function Show-TreeList {
     $l = $TreeUI.List; $l.Children.Clear(); $n = $TreeUI.Node
-    foreach ($it in @($n.Children | Where-Object { Test-TreeShown $_ } | Select-Object -First 200)) {
+    # éléments affichés filtrés une seule fois (avant : 2 passes complètes, liste puis compte du reste)
+    $shown = @($n.Children | Where-Object { Test-TreeShown $_ })
+    foreach ($it in @($shown | Select-Object -First 200)) {
         $row = [Windows.Controls.Border]::new(); $row.Style = $Window.FindResource('HoverPlain'); $row.DataContext = $it
         $g = [Windows.Controls.Grid]::new(); $g.Margin = New-Thickness 6 4 16 4
         foreach ($wd in '3*', '110', '180', '110', '*') {
@@ -728,7 +731,7 @@ function Show-TreeList {
         [void]$l.Children.Add($row)
     }
     # liste limitée aux 200 plus gros éléments : le reste annoncé (avant : coupée sans le dire)
-    $more = @($n.Children | Where-Object { Test-TreeShown $_ }).Count - 200
+    $more = $shown.Count - 200
     if ($more -gt 0) { $t = New-Text ('+ {0:N0} {1} plus {2}, non {3} : ouvrir un sous-dossier pour les voir' -f $more, (Get-Plural $more 'autre élément' 'autres éléments'), (Get-Plural $more 'petit' 'petits'), (Get-Plural $more 'affiché' 'affichés')) 'Muted'; $t.Margin = New-Thickness 26 6 16 6; [void]$l.Children.Add($t) }
 }
 

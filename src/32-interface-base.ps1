@@ -7,14 +7,35 @@ function Update-IdleBar($Bar) {
     try { [void][Windows.VisualStateManager]::GoToState($Bar, $(if ($Bar.IsVisible) { 'Indeterminate' } else { 'Determinate' }), $false) } catch { $null = $_ }
 }
 $IdleBarProp = [ComponentModel.DependencyPropertyDescriptor]::FromProperty([Windows.Controls.ProgressBar]::IsIndeterminateProperty, [Windows.Controls.ProgressBar])
+# abonnement au changement de IsIndeterminate : un seul délégué partagé, posé au chargement de la barre et retiré à son
+# déchargement (AddValueChanged garde une référence forte : avant, chaque barre retirée de l'écran restait en mémoire avec
+# sa carte, barres des cartes Windows Update / constructeur / activités recréées à chaque changement d'état)
+$IdleBarHandler = [EventHandler] { param($s, $e) Update-IdleBar $s }
 function Register-IdleBar($Bar) {
     if (-not $Bar) { return }
     $Bar.Add_IsVisibleChanged({ param($s, $e) Update-IdleBar $s })
-    $IdleBarProp.AddValueChanged($Bar, { param($s, $e) Update-IdleBar $s })
+    $Bar.Add_Loaded({ param($s, $e) $IdleBarProp.RemoveValueChanged($s, $IdleBarHandler); $IdleBarProp.AddValueChanged($s, $IdleBarHandler) })
+    $Bar.Add_Unloaded({ param($s, $e) $IdleBarProp.RemoveValueChanged($s, $IdleBarHandler) })
+    if ($Bar.IsLoaded) { $IdleBarProp.AddValueChanged($Bar, $IdleBarHandler) }
 }
 foreach ($n in 'UpdProg', 'SvcProg', 'TskProg', 'RunBar', 'ProgressBar') { Register-IdleBar $Ui[$n] }
 # pourcentage affiché seulement quand il est mesuré et non nul (« 42 %  ·  ») : pas de « 0 % » figé en début d'étape
 function Format-Pct([int]$Pct) { if ($Pct -gt 0) { "$Pct %  ·  " } else { '' } }
+# temps écoulé « mm:ss », « h:mm:ss » au-delà d'une heure ({0:mm\:ss} seul repartirait de zéro chaque heure)
+# Accord singulier / pluriel (0 et 1 au singulier), utilisé partout ; bibliothèque aussi ajoutée aux scripts des tâches de
+# fond de Windows Update ($WuLib, 51-windows-update.ps1). Avant : définie dans le fichier de Windows Update
+$PluralLib = @'
+function Get-Plural([double]$N, [string]$One, [string]$Many) { if ([math]::Abs($N) -lt 2) { $One } else { $Many } }
+# accord sur une valeur déjà formatée (« 1,5 Go », « 220,4 Go ») : nombre lu en tête de texte
+function Get-PluralOf([string]$Text, [string]$One, [string]$Many) {
+    $v = 2; if ($Text -match '^\s*([\d\s\u00A0\u202F]+(?:[.,]\d+)?)') {
+        try { $v = [double]::Parse(($Matches[1] -replace '[\s\u00A0\u202F]', '' -replace ',', '.'), [Globalization.CultureInfo]::InvariantCulture) } catch {}
+    }
+    Get-Plural $v $One $Many
+}
+'@
+. ([scriptblock]::Create($PluralLib))
+function Format-Elapsed($T) { $s = [TimeSpan]$T; if ($s.TotalHours -ge 1) { '{0}:{1:mm\:ss}' -f [int][math]::Floor($s.TotalHours), $s } else { '{0:mm\:ss}' -f $s } }
 # Journal de session (rapport d'intervention, 89-rapport.ps1) : actions réalisées depuis l'ouverture ; Level : ok | warn | error | info
 $Session = @{ Start = [DateTime]::Now; Events = [Collections.ArrayList]::new() }
 function Add-SessionEvent([string]$Cat, [string]$Title, [string]$Result, [string]$Level = 'ok', [string]$Detail = '') {
@@ -92,7 +113,7 @@ $Sync.HistRows = @(Select-HistoryUnique $out)
 # empilée, file d'attente relancée pendant la question). $Arg : table des valeurs utiles (lues à l'ouverture)
 function Invoke-OutOfTick([scriptblock]$Action, [hashtable]$Arg = @{}) {
     $Arg.Act = $Action
-    [void]$Window.Dispatcher.BeginInvoke([Action[object]]{ param($x) try { & $x.Act $x } catch { Write-Ignored 'Fenêtre ouverte après le minuteur' $_ } }, [Windows.Threading.DispatcherPriority]::Background, $Arg)
+    [void]$Window.Dispatcher.BeginInvoke([Action[object]]{ param($x) $Sync.UiStep = 'opération après le minuteur'; try { & $x.Act $x } catch { Write-Ignored 'Fenêtre ouverte après le minuteur' $_ } finally { $Sync.UiLast = 'opération après le minuteur'; $Sync.UiStep = '' } }, [Windows.Threading.DispatcherPriority]::Background, $Arg)
 }
 function Start-HistoryRead {
     if ($BgJobs.ContainsKey('Hist')) { return }
@@ -279,6 +300,13 @@ function Add-SecretKeyRow($Body, [string]$Label, [string]$Key, [string]$Tip, [st
         if ($t.Shown -and $t.Log) { Write-UiLog $t.Log 'APP' }
     }
     $cp = New-ToolIconButton 0xE8C8 'Copier' @{ Key = $Key; Log = $CopyLog } { param($s, $e) [void](Invoke-CopyButton $s $s.Tag.Key 'Copiée' $s.Tag.Log -Secret) }
+    # copie du texte sélectionné (Ctrl+C, menu Copier) faite comme celle du bouton : hors de l'historique Win+V et de la
+    # synchronisation du presse-papiers (avant : clé affichée copiée en clair par une simple sélection)
+    [Windows.DataObject]::AddCopyingHandler($v, [Windows.DataObjectCopyingEventHandler] {
+        param($s, $e)
+        $e.CancelCommand(); $t = ("$($s.SelectedText)" -replace "-`r?`n", '-')
+        if ($t) { [void](Set-ClipText $t 'Clé copiée' -Secret) }
+    })
     [void]$sp.Children.Add($eye); [void]$sp.Children.Add($cp)
     [Windows.Controls.Grid]::SetColumn($sp, $col); [void]$g.Children.Add($sp)
     $v
@@ -318,9 +346,9 @@ function New-Brush([string]$Hex) {
 }
 $Themes = @{
     Dark  = @{ BgBrush='#1E1F22'; PanelBrush='#2B2D31'; LineBrush='#4A4E56'; FgBrush='#F2F3F5'; MutedBrush='#B5BAC1'; AccentBrush='#2563EB'; AccentHoverBrush='#1D4ED8'; HeadBrush='#7AB8FF'; BtnBrush='#383A40'; BtnHoverBrush='#44474E'; OnAccentBrush='#FFFFFF'; HoverBrush='#35373C'; ScrollBrush='#5A5E66'; CheckBorderBrush='#8E939C'; SelBrush='#3B82F6'
-               OkFgBrush='#4ADE80'; WarnFgBrush='#FBBF24'; ErrFgBrush='#FCA5A5'; PendBgBrush='#3A2E14'; ToggleOffBrush='#7C818B'; DisabledFgBrush='#8B9099' }
+               OkFgBrush='#4ADE80'; WarnFgBrush='#FBBF24'; ErrFgBrush='#FCA5A5'; PendBgBrush='#3A2E14'; ToggleOffBrush='#7C818B'; DisabledFgBrush='#8B9099'; StagedRowBrush='#2ED97706' }
     Light = @{ BgBrush='#F2F3F5'; PanelBrush='#FFFFFF'; LineBrush='#C2C8D0'; FgBrush='#1D1F23'; MutedBrush='#555C67'; AccentBrush='#2563EB'; AccentHoverBrush='#1D4ED8'; HeadBrush='#1D4ED8'; BtnBrush='#E6EAF0'; BtnHoverBrush='#D6DEEA'; OnAccentBrush='#FFFFFF'; HoverBrush='#E8EEF6'; ScrollBrush='#B0B7C0'; CheckBorderBrush='#7A828D'; SelBrush='#2563EB'
-               OkFgBrush='#166534'; WarnFgBrush='#92400E'; ErrFgBrush='#B91C1C'; PendBgBrush='#FFF1D6'; ToggleOffBrush='#7A828D'; DisabledFgBrush='#7C828C' }
+               OkFgBrush='#166534'; WarnFgBrush='#92400E'; ErrFgBrush='#B91C1C'; PendBgBrush='#FFF1D6'; ToggleOffBrush='#7A828D'; DisabledFgBrush='#7C828C'; StagedRowBrush='#2ED97706' }
 }
 function Set-Theme([string]$Name) {
     foreach ($k in $Themes[$Name].Keys) { $Window.Resources[$k] = New-Brush $Themes[$Name][$k] }
@@ -592,7 +620,7 @@ function Set-Badge($R, [string]$State) {
     if ($imp) { $txt = $imp.Text }
     $R.Badge.ToolTip = $(if ($imp) { $imp.Tip } else { $null })
     $R.BadgeText.Text = $txt
-    if ($State -eq 'staged') { $R.Row.Background = New-Brush '#2ED97706' } else { $R.Row.ClearValue([Windows.Controls.Border]::BackgroundProperty) }
+    if ($State -eq 'staged') { $R.Row.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'StagedRowBrush') } else { $R.Row.ClearValue([Windows.Controls.Border]::BackgroundProperty) }
     if ($bg) {
         $R.Badge.Background = New-Brush $bg; $R.Badge.BorderBrush = New-Brush $bg
         $R.BadgeText.Foreground = [Windows.Media.Brushes]::White
@@ -602,6 +630,58 @@ function Set-Badge($R, [string]$State) {
         $R.BadgeText.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush')
         if ($imp) { $R.Badge.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, $imp.Brush); $R.BadgeText.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $imp.Brush) }
     }
+}
+
+# Chevron de dépliant, le même dans toute l'application (Segoe MDL2 : vers la droite replié, vers le bas déplié, 10 px,
+# couleur muette). Avant : triangles en texte (ligne Mémoire, processeur des Températures), flèches haut / bas (Son),
+# tailles de 9 à 12. -Run : morceau de texte à placer dans un TextBlock, collé à un libellé
+function Get-FoldGlyph([bool]$Open) { [string][char]$(if ($Open) { 0xE70D } else { 0xE76C }) }
+function Set-FoldChevron($El, [bool]$Open) { $El.Text = Get-FoldGlyph $Open }
+function New-FoldChevron([bool]$Open, [switch]$Run) {
+    if ($Run) { $x = [Windows.Documents.Run]::new('') } else { $x = [Windows.Controls.TextBlock]::new(); $x.VerticalAlignment = 'Center' }
+    $x.FontFamily = [Windows.Media.FontFamily]::new('Segoe MDL2 Assets'); $x.FontSize = 10
+    $x.SetResourceReference([Windows.Documents.TextElement]::ForegroundProperty, 'MutedBrush')
+    Set-FoldChevron $x $Open
+    $x
+}
+# Dépliant : en-tête cliquable (chevron commun + $Header) et contenu $Panel replié dessous, dépliage animé (Set-Fold).
+# Remplace l'Expander de WPF (flèche ronde d'origine, seul de l'application). Renvoie le bloc à ajouter par l'appelant
+function New-FoldHeader($Header, $Panel, [bool]$Open) {
+    $sp = [Windows.Controls.StackPanel]::new()
+    $hb = [Windows.Controls.Border]::new(); $hb.Style = $Window.FindResource('HoverPlain'); $hb.Cursor = [Windows.Input.Cursors]::Hand; $hb.Padding = New-Thickness 4 4 4 4
+    $dp = [Windows.Controls.DockPanel]::new(); $ch = New-FoldChevron $Open; $ch.Margin = New-Thickness 0 0 10 0
+    [Windows.Controls.DockPanel]::SetDock($ch, 'Left'); [void]$dp.Children.Add($ch); [void]$dp.Children.Add($Header); $hb.Child = $dp
+    $hb.Tag = @{ P = $Panel; C = $ch }
+    $hb.Add_MouseLeftButtonUp({ param($s, $e) $t = $s.Tag; $o = $t.P.Visibility -ne 'Visible'; Set-Fold $t.P $o; Set-FoldChevron $t.C $o })
+    $Panel.Visibility = $(if ($Open) { 'Visible' } else { 'Collapsed' })
+    [void]$sp.Children.Add($hb); [void]$sp.Children.Add($Panel)
+    $sp
+}
+# Texte d'information d'une carte ou d'une fenêtre : muet (style Muted, 12 px) ou avertissement / erreur / succès (-Kind Warn,
+# Err, Ok : texte courant dans la couleur d'état du thème), toujours avec retour à la ligne. Marge par défaut : retrait des
+# lignes de carte. Avant : construit à la main dans chaque carte, avec des marges différentes. $Parent : panneau où l'ajouter
+function New-NoteText([string]$Text, [string]$Kind = 'Muted', $Margin = $null, $Parent = $null) {
+    if ($Kind -eq 'Muted') { $t = New-Text $Text 'Muted' }
+    else { $t = New-Text $Text; $t.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, ('{0}FgBrush' -f $Kind)) }
+    $t.TextWrapping = 'Wrap'
+    $t.Margin = $(if ($null -ne $Margin) { $Margin } else { New-Thickness 46 6 18 6 })
+    if ($Parent) { [void]$Parent.Children.Add($t) }
+    $t
+}
+# Case à cocher de l'application (style TaskCheck : case arrondie, coche bleue, aussi en thème sombre), centrée verticalement.
+# Avant : style recopié à la main, ou case Windows d'origine (blanche, survol bleu Aero) dans 3 fenêtres
+function New-CheckBox($Content, [bool]$On, [scriptblock]$Click, $Tag) {
+    $c = [Windows.Controls.CheckBox]::new(); $c.Style = $Window.FindResource('TaskCheck'); $c.VerticalAlignment = 'Center'
+    $c.Content = $Content; $c.IsChecked = $On
+    if ($null -ne $Tag) { $c.Tag = $Tag }
+    if ($Click) { $c.Add_Click($Click) }
+    $c
+}
+# Bouton radio de l'application (style TaskRadio, même gabarit que TaskCheck, rond) ; $Group : groupe exclusif
+function New-RadioButton($Content, [string]$Group, [bool]$On) {
+    $r = [Windows.Controls.RadioButton]::new(); $r.Style = $Window.FindResource('TaskRadio'); $r.GroupName = $Group
+    $r.Content = $Content; $r.IsChecked = $On
+    $r
 }
 
 # Bouton « Afficher tout (N) » / « Afficher moins » sous une liste raccourcie : centré, chevron vers le bas ou le haut
@@ -647,6 +727,11 @@ function New-Button([string]$Text, [string]$StyleKey = 'ActionBtn') {
     $b
 }
 
+# interrupteur (style Toggle de l'application), centré verticalement ; clic optionnel
+function New-Toggle([bool]$On, [scriptblock]$Click) {
+    $x = [Windows.Controls.CheckBox]::new(); $x.Style = $Window.FindResource('Toggle'); $x.IsChecked = $On; $x.VerticalAlignment = 'Center'
+    if ($Click) { $x.Add_Click($Click) }; $x
+}
 function Add-KV($Body, [string]$Key, [string]$Value, [string]$Color) {
     $hb = [Windows.Controls.Border]::new()
     $hb.Style = $Window.FindResource('HoverPlain'); $hb.Margin = New-Thickness 38 0 10 0; $hb.Tag = 'kv'
@@ -740,3 +825,204 @@ $EditMenuOpening = [Windows.Controls.ContextMenuEventHandler]{
 foreach ($ty in [Windows.Controls.TextBox], [Windows.Controls.RichTextBox], [Windows.Controls.PasswordBox]) {
     [Windows.EventManager]::RegisterClassHandler($ty, [Windows.FrameworkElement]::ContextMenuOpeningEvent, $EditMenuOpening)
 }
+
+# ---------- Composants communs à plusieurs onglets, rangés ici (avant : dans Écrans, Périphériques, Outils, Espace disque,
+# Windows Update, Accueil, Mise à jour, où d'autres onglets les utilisaient) : listes déroulantes, lignes et boutons des
+# outils, sélecteur de dossier, choix enregistrés, lignes d'état et d'avancement, retour visuel des copies
+# liste déroulante au style des menus de l'application (comme Show-ChoiceMenu des réglages) : bouton arrondi avec le choix
+# en cours et une flèche ; menu flottant arrondi avec ombre, coche bleue sur le choix en cours, lignes surlignées au
+# survol, défilement au-delà de 12 lignes. $Items : @{ L = libellé ; V = valeur }. $OnPick : param($Value, $Tag)
+function New-PickBox($Items, $Cur, [scriptblock]$OnPick, $Tag, [double]$Width = 240) {
+    $b = [Windows.Controls.Button]::new(); $b.Style = $Window.FindResource('ActionBtn'); $b.Width = $Width; $b.Height = 30; $b.HorizontalAlignment = 'Left'; $b.Margin = New-Thickness 0 3 0 3
+    $b.HorizontalContentAlignment = 'Stretch'; $b.Padding = New-Thickness 12 0 10 0
+    $dp = [Windows.Controls.DockPanel]::new()
+    $ar = New-Text ([string][char]0xE70D); $ar.FontFamily = [Windows.Media.FontFamily]::new('Segoe MDL2 Assets'); $ar.FontSize = 10; $ar.VerticalAlignment = 'Center'; $ar.Margin = New-Thickness 8 0 0 0
+    [Windows.Controls.DockPanel]::SetDock($ar, 'Right'); [void]$dp.Children.Add($ar)
+    $cl = @($Items | Where-Object { "$($_.V)" -eq "$Cur" })[0]
+    $t = New-Text $(if ($cl) { $cl.L } else { '' }); $t.VerticalAlignment = 'Center'; $t.TextTrimming = 'CharacterEllipsis'; [void]$dp.Children.Add($t)
+    $b.Content = $dp
+    $b.Tag = @{ Items = @($Items); Cur = $Cur; Pick = $OnPick; Tag = $Tag; Text = $t }
+    $b.Add_Click({ param($s, $e) Show-PickMenu $s })
+    $b
+}
+# choix affiché par une liste New-PickBox (valeur courante et texte du bouton)
+function Set-PickBoxValue($Btn, $V) {
+    $bt = $Btn.Tag; $bt.Cur = $V
+    if ($bt.Text) { $bt.Text.Text = "$(@($bt.Items | Where-Object { "$($_.V)" -eq "$V" })[0].L)" }
+}
+function Show-PickMenu($Btn) {
+    $d = $Btn.Tag
+    $pop = [Windows.Controls.Primitives.Popup]::new(); $pop.StaysOpen = $false; $pop.AllowsTransparency = $true; $pop.PopupAnimation = 'Fade'
+    $pop.PlacementTarget = $Btn; $pop.Placement = 'Bottom'; $pop.VerticalOffset = 4
+    $bd = [Windows.Controls.Border]::new(); $bd.CornerRadius = [Windows.CornerRadius]::new(8); $bd.BorderThickness = New-Thickness 1 1 1 1; $bd.Padding = New-Thickness 4 4 4 4; $bd.Margin = New-Thickness 0 0 12 12
+    $bd.SetResourceReference([Windows.FrameworkElement]::LayoutTransformProperty, 'UiMenuZoom')
+    $bd.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'PanelBrush'); $bd.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'LineBrush')
+    $sh = [Windows.Media.Effects.DropShadowEffect]::new(); $sh.BlurRadius = 16; $sh.ShadowDepth = 3; $sh.Opacity = 0.25; $bd.Effect = $sh
+    $bd.MinWidth = $Btn.ActualWidth
+    $bd.SetValue([Windows.Documents.TextElement]::FontFamilyProperty, [Windows.Media.FontFamily]::new('Segoe UI')); $bd.SetValue([Windows.Documents.TextElement]::FontSizeProperty, [double]13)
+    $sv = [Windows.Controls.ScrollViewer]::new(); $sv.VerticalScrollBarVisibility = 'Auto'; $sv.MaxHeight = 12 * 32
+    $list = [Windows.Controls.StackPanel]::new(); $sv.Content = $list; $bd.Child = $sv
+    $sel = $null
+    foreach ($o in $d.Items) {
+        $on = "$($o.V)" -eq "$($d.Cur)"
+        $it = [Windows.Controls.Border]::new(); $it.CornerRadius = [Windows.CornerRadius]::new(5); $it.Padding = New-Thickness 8 6 14 6; $it.Cursor = [Windows.Input.Cursors]::Hand
+        $it.Background = [Windows.Media.Brushes]::Transparent; $it.Tag = @{ V = $o.V; Pop = $pop; Btn = $Btn }
+        $g = [Windows.Controls.StackPanel]::new(); $g.Orientation = 'Horizontal'
+        $ck = New-Text $(if ($on) { [string][char]0xE73E } else { '' }); $ck.FontFamily = [Windows.Media.FontFamily]::new('Segoe MDL2 Assets'); $ck.FontSize = 12; $ck.Width = 22; $ck.VerticalAlignment = 'Center'
+        $ck.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'AccentBrush')
+        $tx = New-Text "$($o.L)"; $tx.VerticalAlignment = 'Center'; if ($on) { $tx.FontWeight = [Windows.FontWeights]::SemiBold }
+        [void]$g.Children.Add($ck); [void]$g.Children.Add($tx); $it.Child = $g
+        $it.Add_MouseEnter({ param($s, $e) $s.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'HoverBrush') })
+        $it.Add_MouseLeave({ param($s, $e) $s.Background = [Windows.Media.Brushes]::Transparent })
+        # choix courant et texte du bouton mis à jour avant l'appel (fenêtres qui ne reconstruisent pas la liste : micro,
+        # webcam ; avant, le bouton gardait l'ancien choix et revenir au premier était impossible)
+        $it.Add_MouseLeftButtonUp({ param($s, $e) $t = $s.Tag; $t.Pop.IsOpen = $false; $bt = $t.Btn.Tag
+            if ("$($t.V)" -ne "$($bt.Cur)") { Set-PickBoxValue $t.Btn $t.V; & $bt.Pick $t.V $bt.Tag } })
+        [void]$list.Children.Add($it); if ($on) { $sel = $it }
+    }
+    $pop.Child = $bd; $pop.IsOpen = $true
+    if ($sel) { $sel.BringIntoView() }
+}
+# libellé d'un choix de liste pour le Journal, en minuscules et sans « (par défaut) » ; valeur brute si absente
+function Get-PickLabel($Items, $V) {
+    $l = "$(@($Items | Where-Object { "$($_.V)" -eq "$V" })[0].L)" -replace '\s*\(par défaut\)\s*$', ''
+    $(if ($l.Trim()) { $l.Trim().ToLower() } else { "$V" })
+}
+# ---- éléments communs : ligne (survol, hors index de la recherche), bouton icône, saisie de texte
+function New-ToolRow([string]$Main, [string]$Sub, [object[]]$Buttons, [string]$Tip) {
+    $b = [Windows.Controls.Border]::new(); $b.Style = $Window.FindResource('SvcRow'); $b.Padding = New-Thickness 10 4 6 4; $b.Margin = New-Thickness 30 1 10 1
+    $g = [Windows.Controls.Grid]::new(); foreach ($w in 0, -1) { [void]$g.ColumnDefinitions.Add($(if ($w) { $c = [Windows.Controls.ColumnDefinition]::new(); $c.Width = [Windows.GridLength]::Auto; $c } else { New-SvcCol 0 })) }
+    $sp = [Windows.Controls.StackPanel]::new(); $sp.VerticalAlignment = 'Center'; $sp.Margin = New-Thickness 0 0 8 0
+    $t1 = New-Text $Main; $t1.FontWeight = [Windows.FontWeights]::SemiBold; $t1.TextTrimming = 'CharacterEllipsis'; [void]$sp.Children.Add((New-LabelWithHelp $t1 $Tip))
+    $t2 = $null; if ($Sub) { $t2 = New-Text $Sub 'Muted'; $t2.TextTrimming = 'CharacterEllipsis'; [void]$sp.Children.Add($t2) }
+    [void]$g.Children.Add($sp)
+    $bp = [Windows.Controls.StackPanel]::new(); $bp.Orientation = 'Horizontal'; $bp.VerticalAlignment = 'Center'
+    foreach ($x in $Buttons) { if ($x) { [void]$bp.Children.Add($x) } }
+    [Windows.Controls.Grid]::SetColumn($bp, 1); [void]$g.Children.Add($bp)
+    $b.Child = $g
+    @{ Row = $b; Main = $t1; Sub = $t2; Btns = $bp }
+}
+function New-ToolIconButton([int]$Glyph, [string]$Tip, $Tag, [scriptblock]$Click) {
+    $x = [Windows.Controls.Button]::new(); $x.Style = $Window.FindResource('IconBtn'); $x.Content = [string][char]$Glyph; $x.Width = 32; $x.Height = 28; $x.Margin = New-Thickness 2 0 0 0
+    $x.ToolTip = $Tip; $x.Tag = $Tag; $x.Add_Click($Click); $x
+}
+function New-ToolButton([string]$Text, $Tag, [scriptblock]$Click, [string]$StyleKey = 'ActionBtn') {
+    $x = New-Button $Text $StyleKey; $x.Height = 30; $x.MinWidth = 0; $x.Padding = New-Thickness 12 0 12 0; $x.Margin = New-Thickness 0 0 8 0; $x.Tag = $Tag; $x.Add_Click($Click); $x
+}
+function New-ToolBar([object[]]$Buttons) {
+    $w = [Windows.Controls.WrapPanel]::new(); $w.Margin = New-Thickness 38 8 10 12
+    foreach ($x in $Buttons) { if ($x) { $x.Margin = New-Thickness 0 0 8 4; [void]$w.Children.Add($x) } }
+    $w
+}
+function New-ToolTextBox([string]$Text, [bool]$Multi, [double]$Height = 0) {
+    $t = [Windows.Controls.TextBox]::new(); $t.Text = $Text; $t.Padding = New-Thickness 8 6 8 6; $t.FontSize = 13
+    $t.SetResourceReference([Windows.Controls.Control]::BackgroundProperty, 'BgBrush'); $t.SetResourceReference([Windows.Controls.Control]::ForegroundProperty, 'FgBrush')
+    $t.SetResourceReference([Windows.Controls.Control]::BorderBrushProperty, 'LineBrush'); $t.SetResourceReference([Windows.Controls.TextBox]::CaretBrushProperty, 'FgBrush')
+    if ($Multi) { $t.AcceptsReturn = $true; $t.TextWrapping = 'NoWrap'; $t.VerticalScrollBarVisibility = 'Auto'; $t.HorizontalScrollBarVisibility = 'Auto'; $t.FontFamily = [Windows.Media.FontFamily]::new('Consolas'); $t.Height = $(if ($Height) { $Height } else { 220 }) }
+    $t
+}
+# Sélecteur de dossier moderne (IFileOpenDialog + FOS_PICKFOLDERS, celui de l'Explorateur) ; FolderBrowserDialog en secours
+function Select-Folder([string]$Title, [string]$Start, $Owner) {
+    if (-not $Owner) { $Owner = $Window }
+    try {
+        $h = [Windows.Interop.WindowInteropHelper]::new($Owner).Handle
+        return [_OlivM.FolderPick]::Pick($h, $Title, $Start)
+    } catch {
+        Write-FileLog "Sélecteur de dossier moderne indisponible : $($_.Exception.Message)" 'WARN'
+        if (-not $Sync.FormsLoaded) { Add-Type -AssemblyName System.Windows.Forms, System.Drawing; $Sync.FormsLoaded = $true }
+        $fb = [Windows.Forms.FolderBrowserDialog]::new(); $fb.Description = $Title; $fb.SelectedPath = $Start
+        if ("$($fb.ShowDialog())" -eq 'OK') { return $fb.SelectedPath }
+        return $null
+    }
+}
+function Get-UpdAuto { $v = Get-RegValue $CardRegKey 'MajAuLancement'; $null -eq $v -or [int]$v -eq 1 }
+# recherche des mises à jour des logiciels installés (winget, Microsoft Store) en arrière-plan 30 s après le lancement ;
+# choix dans HKCU\Software\Oliv_Maintenance\Affichage\MajLogicielsAuLancement (activé par défaut)
+function Get-SoftAuto { $v = Get-RegValue $CardRegKey 'MajLogicielsAuLancement'; $null -eq $v -or [int]$v -eq 1 }
+# choix enregistré dans le registre : $true si l'écriture a réussi (l'interface n'affiche le choix qu'à cette condition)
+function Set-AffichageValue([string]$Name, [int]$Value) {
+    try { $k = Open-RegKey $CardRegKey $true $true; try { $k.SetValue($Name, $Value, [Microsoft.Win32.RegistryValueKind]::DWord) } finally { $k.Close() }; $true }
+    catch { Write-UiLog "Enregistrement du choix impossible ($Name) : $($_.Exception.Message)" 'ERROR'; Show-Info "Choix non enregistré.`n`n$($_.Exception.Message)" 'Error'; $false }
+}
+# ---------- Avancement réel des recherches en arrière-plan : étape publiée par le script (Set-JobStep) et, pendant une étape
+# longue, dernière progression publiée par la commande elle-même (Write-Progress d'Install-Module, d'un module constructeur...).
+# Étape sans mesure possible (recherche Windows Update : l'API ne donne aucune progression) : pourcentage du début d'étape.
+function Get-JobProgress([string]$Key, [string]$Job) {
+    $s = $Sync["${Key}Step"]
+    if (-not $s) { return @{ Pct = 0; Text = 'préparation' } }
+    $sub = [double]$s.Sub; $detail = ''
+    if ($sub -lt 0 -and $Job -and $BgJobs[$Job]) {
+        try {
+            $pr = $BgJobs[$Job].PS.Streams.Progress
+            if ($pr.Count -gt 400) { $pr.Clear() }
+            elseif ($pr.Count) {
+                $last = $pr[$pr.Count - 1]
+                if ("$($last.RecordType)" -ne 'Completed' -and $last.PercentComplete -ge 0) {
+                    $sub = [double]$last.PercentComplete
+                    $detail = "$($last.StatusDescription)".Trim()
+                }
+            }
+        } catch {}
+    }
+    $pct = [int][math]::Floor(100 * (($s.Step - 1) + $(if ($sub -ge 0) { [math]::Min([double]100, $sub) / 100 } else { 0 })) / $s.Steps)
+    $t = '{0} (étape {1}/{2})' -f $s.Label, $s.Step, $s.Steps
+    if ($detail -and $detail.Length -lt 60) { $t += "  ·  $detail" }
+    @{ Pct = [math]::Min([double]99, $pct); Text = $t }
+}
+# ligne d'état + barre fine sous le texte ; renvoie @{ Text; Bar } pour la mise à jour sans reconstruire la carte
+function Add-ProgressLine($Panel, [string]$Text) {
+    $t = New-Text $Text; $t.FontWeight = [Windows.FontWeights]::SemiBold; $t.Margin = New-Thickness 46 4 18 2
+    $t.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush'); [void]$Panel.Children.Add($t)
+    $pb = [Windows.Controls.ProgressBar]::new(); Register-IdleBar $pb
+    $pb.Height = 4
+    $pb.Minimum = 0
+    $pb.Maximum = 100
+    $pb.Margin = New-Thickness 46 2 18 6
+    $pb.BorderThickness = New-Thickness 0 0 0 0
+    $pb.SetResourceReference([Windows.Controls.Control]::BackgroundProperty, 'BgBrush')
+    $pb.SetResourceReference([Windows.Controls.Control]::ForegroundProperty, 'AccentBrush')
+    [void]$Panel.Children.Add($pb)
+    @{ Text = $t; Bar = $pb }
+}
+# Ligne d'état pleine largeur dans une carte (« Aucune mise à jour disponible »...) ; même vocabulaire pour Windows Update
+# et le constructeur : « disponible » = proposée, pas encore installée
+function Add-StateLine($Panel, [string]$Text, [string]$Brush) {
+    $t = New-Text $Text; $t.FontWeight = [Windows.FontWeights]::SemiBold; $t.Margin = New-Thickness 46 4 10 4
+    $t.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $Brush); [void]$Panel.Children.Add($t)
+}
+# libellé commun aux 2 cartes : 1 élément / tout / sélection
+# même libellé partout, quel que soit le nombre de mises à jour : rien de coché = tout, sinon la sélection
+function Get-InstallLabel([int]$Total, [int]$Checked) {
+    if ($Checked) { "Installer la sélection ($Checked)" } else { "Installer tout ($Total)" }
+}
+# Retour visuel d'une copie : « Copié » / « Copiée » (ou échec) en couleur collé à une coche, pendant 3 s, puis contenu,
+# infobulle, largeur et couleur d'origine du bouton rétablis. $Word : libellé accordé (ancien 3e paramètre = phrase ignorée)
+$CopyFb = @{}
+function Show-CopyFeedback($Btn, [bool]$Ok, [string]$Word = 'Copié') {
+    if ($Word -notmatch '^Copi') { $Word = 'Copié' }
+    $h = [Runtime.CompilerServices.RuntimeHelpers]::GetHashCode($Btn)
+    if (-not $CopyFb.ContainsKey($h)) { $CopyFb[$h] = @{ Content = $Btn.Content; Tip = $Btn.ToolTip; Width = $Btn.Width; Timer = $null } }
+    $st = $CopyFb[$h]
+    $Btn.ToolTip = $null; $Btn.Width = [double]::NaN
+    $sp = [Windows.Controls.StackPanel]::new(); $sp.Orientation = 'Horizontal'
+    $tx = New-Text $(if ($Ok) { $Word } else { 'Échec de la copie' })
+    $tx.FontFamily = [Windows.Media.FontFamily]::new('Segoe UI'); $tx.FontSize = 12; $tx.FontWeight = [Windows.FontWeights]::SemiBold
+    $tx.VerticalAlignment = 'Center'; $tx.Margin = New-Thickness 6 0 6 0
+    $gl = New-Text ([string][char]$(if ($Ok) { 0xE73E } else { 0xE783 }))
+    $gl.FontFamily = [Windows.Media.FontFamily]::new('Segoe MDL2 Assets'); $gl.VerticalAlignment = 'Center'
+    [void]$sp.Children.Add($gl); [void]$sp.Children.Add($tx)
+    $Btn.Content = $sp
+    $Btn.SetResourceReference([Windows.Controls.Control]::ForegroundProperty, $(if ($Ok) { 'OkFgBrush' } else { 'ErrFgBrush' }))
+    if ($st.Timer) { $st.Timer.Stop() }
+    $t = [Windows.Threading.DispatcherTimer]::new(); $t.Interval = [TimeSpan]::FromSeconds(3); $t.Tag = @{ Btn = $Btn; H = $h }
+    $t.Add_Tick({
+        param($s, $e)
+        $s.Stop(); $b = $s.Tag.Btn; $o = $CopyFb[$s.Tag.H]; $CopyFb.Remove($s.Tag.H)
+        if ($o) { $b.Content = $o.Content; $b.ToolTip = $o.Tip; $b.Width = $o.Width }
+        $b.ClearValue([Windows.Controls.Control]::ForegroundProperty)
+        if ($b.Uid -eq 'hover' -and -not $b.Tag.IsMouseOver) { $b.Visibility = 'Hidden' }
+    })
+    $st.Timer = $t; $t.Start()
+}
+# alertes du poste en notification Windows (Paramètres > Fenêtre et notifications), activées par défaut
+function Get-AlertOn { $v = Get-RegValue $CardRegKey 'AlertesPoste'; $null -eq $v -or [int]$v -eq 1 }

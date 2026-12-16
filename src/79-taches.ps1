@@ -82,8 +82,8 @@ $BgJobDone['TskRead'] = {
         Write-UiLog $m 'ERROR'; return
     }
     $TskUI.Stamp = $r.Stamp; $TskUI.Fresh = $true
-    Merge-ListData $TskUI 'Key' @($r.Items | Sort-Object Ms, Name) { Update-TskList } { param($k) Set-TskRowLook $k }
-    if ($TskUI.SortKey -in 'State', 'Last', 'Next') { Set-TskOrder }
+    Merge-ListData $TskUI 'Key' @($r.Items | Sort-Object Ms, Name) { Update-TskList } { param($k) Set-TskRowLook $k } { param($t) New-TskRow $t } $Ui.TskList
+    if ($TskUI.Changed -or $TskUI.SortKey -in 'State', 'Last', 'Next') { Set-TskOrder }
     Update-TskFilter
     Save-ListCache 'taches' $TskUI.Data $TskUI.Stamp
 }
@@ -92,12 +92,6 @@ function Update-TskList {
     foreach ($t in @($TskUI.Data | Where-Object { $_ })) { [void]$Ui.TskList.Children.Add((New-TskRow $t)) }
     Set-TskOrder
     Update-TskFilter
-}
-# date courte : aujourd'hui / hier / date
-function Format-TskDate($D) {
-    if (-not $D) { return 'jamais' }
-    $d = [DateTime]$D; $days = ([DateTime]::Today - $d.Date).Days
-    $(if ($days -eq 0) { "aujourd'hui {0:HH:mm}" -f $d } elseif ($days -eq 1) { 'hier {0:HH:mm}' -f $d } elseif ($days -eq -1) { 'demain {0:HH:mm}' -f $d } else { '{0:dd/MM/yyyy HH:mm}' -f $d })
 }
 # résultat de la dernière exécution (codes SCHED_S_* / SCHED_E_* courants)
 function Get-TskResultText([int]$Res, $Last) {

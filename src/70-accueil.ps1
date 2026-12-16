@@ -7,44 +7,8 @@ $CardCopyClick = {
     param($s, $e)
     $sb = [System.Text.StringBuilder]::new()
     Add-InfoLine $s.Tag $sb
-    $name = "$($s.Tag.Tag)" -replace '^card:', ''
-    $ok = $true
-    try {
-        [Windows.Clipboard]::SetText($sb.ToString().Trim())
-    } catch {
-        $ok = $false
-        Write-UiLog "Copie du bloc « $name » impossible : $($_.Exception.Message)" 'ERROR'
-    }
-    Show-CopyFeedback $s $ok 'Copié'
-}
-# Retour visuel d'une copie : « Copié » / « Copiée » (ou échec) en couleur collé à une coche, pendant 3 s, puis contenu,
-# infobulle, largeur et couleur d'origine du bouton rétablis. $Word : libellé accordé (ancien 3e paramètre = phrase ignorée)
-$CopyFb = @{}
-function Show-CopyFeedback($Btn, [bool]$Ok, [string]$Word = 'Copié') {
-    if ($Word -notmatch '^Copi') { $Word = 'Copié' }
-    $h = [Runtime.CompilerServices.RuntimeHelpers]::GetHashCode($Btn)
-    if (-not $CopyFb.ContainsKey($h)) { $CopyFb[$h] = @{ Content = $Btn.Content; Tip = $Btn.ToolTip; Width = $Btn.Width; Timer = $null } }
-    $st = $CopyFb[$h]
-    $Btn.ToolTip = $null; $Btn.Width = [double]::NaN
-    $sp = [Windows.Controls.StackPanel]::new(); $sp.Orientation = 'Horizontal'
-    $tx = New-Text $(if ($Ok) { $Word } else { 'Échec de la copie' })
-    $tx.FontFamily = [Windows.Media.FontFamily]::new('Segoe UI'); $tx.FontSize = 12; $tx.FontWeight = [Windows.FontWeights]::SemiBold
-    $tx.VerticalAlignment = 'Center'; $tx.Margin = New-Thickness 6 0 6 0
-    $gl = New-Text ([string][char]$(if ($Ok) { 0xE73E } else { 0xE783 }))
-    $gl.FontFamily = [Windows.Media.FontFamily]::new('Segoe MDL2 Assets'); $gl.VerticalAlignment = 'Center'
-    [void]$sp.Children.Add($gl); [void]$sp.Children.Add($tx)
-    $Btn.Content = $sp
-    $Btn.SetResourceReference([Windows.Controls.Control]::ForegroundProperty, $(if ($Ok) { 'OkFgBrush' } else { 'ErrFgBrush' }))
-    if ($st.Timer) { $st.Timer.Stop() }
-    $t = [Windows.Threading.DispatcherTimer]::new(); $t.Interval = [TimeSpan]::FromSeconds(3); $t.Tag = @{ Btn = $Btn; H = $h }
-    $t.Add_Tick({
-        param($s, $e)
-        $s.Stop(); $b = $s.Tag.Btn; $o = $CopyFb[$s.Tag.H]; $CopyFb.Remove($s.Tag.H)
-        if ($o) { $b.Content = $o.Content; $b.ToolTip = $o.Tip; $b.Width = $o.Width }
-        $b.ClearValue([Windows.Controls.Control]::ForegroundProperty)
-        if ($b.Uid -eq 'hover' -and -not $b.Tag.IsMouseOver) { $b.Visibility = 'Hidden' }
-    })
-    $st.Timer = $t; $t.Start()
+    # copie commune (5 essais si le presse-papiers est occupé, échec signalé), retour « Copié » sur l'icône
+    [void](Invoke-CopyButton $s $sb.ToString().Trim() 'Copié')
 }
 function Add-InfoCard($C, $Column) {
     Add-CardCopy $C; $C.Body.Children[0].Margin = New-Thickness 16 14 16 8
@@ -289,21 +253,35 @@ function Initialize-InfoPage {
     $InfoUI.RamPanel = [Windows.Controls.StackPanel]::new()
     $mr = $f['Mémoire'].Parent.Parent; $ix = $c.Body.Children.IndexOf($mr); $c.Body.Children.Insert($ix + 1, $InfoUI.RamPanel)
     # détail replié : clic sur la ligne Mémoire pour le dérouler / l'enrouler
-    $InfoUI.RamPanel.Visibility = 'Collapsed'; $mr.Cursor = [Windows.Input.Cursors]::Hand; $mr.ToolTip = 'Cliquer pour afficher ou masquer le détail de la mémoire'
+    # (curseur main, chevron et infobulle posés seulement quand le détail est lu et non vide : Set-RamFold)
+    $InfoUI.RamPanel.Visibility = 'Collapsed'; $InfoUI.RamRow = $mr
     # chevron devant le mot Mémoire (comme la ligne du processeur dans Températures) : vers la droite replié, vers le bas déroulé
-    $InfoUI.RamChev = [Windows.Controls.TextBlock]::new(); $InfoUI.RamChev.Text = [string][char]0x25B8; $InfoUI.RamChev.FontSize = 12; $InfoUI.RamChev.HorizontalAlignment = 'Left'; $InfoUI.RamChev.VerticalAlignment = 'Top'; $InfoUI.RamChev.Margin = New-Thickness 0 1 0 0
-    $InfoUI.RamChev.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush'); [void]$mr.Child.Children.Add($InfoUI.RamChev)
+    $InfoUI.RamChev = New-FoldChevron $false; $InfoUI.RamChev.HorizontalAlignment = 'Left'; $InfoUI.RamChev.VerticalAlignment = 'Top'; $InfoUI.RamChev.Margin = New-Thickness 0 4 0 0
+    $InfoUI.RamChev.Visibility = 'Hidden'; [void]$mr.Child.Children.Add($InfoUI.RamChev)
     $mr.Child.Children[0].Margin = New-Thickness 16 0 12 0
-    $mr.Add_PreviewMouseLeftButtonUp({
+    $mr.Add_PreviewMouseLeftButtonUp({ param($s, $e)
+        if (-not $InfoUI.RamFoldOn) { return }
+        # texte sélectionné dans la valeur (pour le copier) : pas de bascule du détail
+        $src = $e.OriginalSource; while ($src -and -not ($src -is [Windows.Controls.TextBox]) -and $src -ne $s) { $src = $(if ($src -is [Windows.Media.Visual]) { [Windows.Media.VisualTreeHelper]::GetParent($src) } else { $null }) }
+        if ($src -is [Windows.Controls.TextBox] -and $src.SelectionLength -gt 0) { return }
         $op = $InfoUI.RamPanel.Visibility -ne 'Visible'
-        $InfoUI.RamPanel.Visibility = $(if ($op) { 'Visible' } else { 'Collapsed' })
-        $InfoUI.RamChev.Text = [string]$(if ($op) { [char]0x25BE } else { [char]0x25B8 }) })
-    Start-BgJob 'RamMods' $RamModsScript
-    # températures (processeur, carte graphique) : relevées toutes les 5 s quand l'Accueil est affiché, ligne masquée si le
-    # matériel n'en fournit aucune (même relevé que le moniteur d'activité)
-    $InfoUI.TempTimer = [Windows.Threading.DispatcherTimer]::new(); $InfoUI.TempTimer.Interval = [TimeSpan]::FromSeconds(2)
-    $InfoUI.TempTimer.Add_Tick({ if ($Sync.CurPage -eq 'Info' -and $Window.WindowState -ne 'Minimized' -and $Window.IsVisible -and -not $BgJobs.ContainsKey('MonTemp')) { Start-BgJob 'MonTemp' $MonTempScript } })
-    $InfoUI.TempTimer.Start(); Start-BgJob 'MonTemp' $MonTempScript
+        # dépliage animé comme les autres dépliants (Set-Fold), chevron commun
+        Set-Fold $InfoUI.RamPanel $op; Set-FoldChevron $InfoUI.RamChev $op })
+    # détail des barrettes déjà lu (passe initiale terminée avant la construction de la page) : affiché tout de suite
+    if ($Sync.RamMods) { try { Show-RamModule } catch { Write-Ignored 'Détail de la mémoire' $_ } }
+    # températures (processeur, carte graphique) : relevé demandé toutes les 2 s au fil des capteurs quand l'Accueil est
+    # affiché (même relevé que le moniteur d'activité), relevé arrivé affiché au contrôle suivant (500 ms) ; ligne masquée si
+    # le matériel n'en fournit aucune. Premier relevé au premier passage du minuteur, donc après l'affichage de la fenêtre
+    # (avant : lancé pendant la préparation)
+    $InfoUI.TempTimer = [Windows.Threading.DispatcherTimer]::new(); $InfoUI.TempTimer.Interval = [TimeSpan]::FromMilliseconds(500)
+    $InfoUI.TempTimer.Add_Tick({
+            Invoke-TickStep 'températures (affichage)' { Show-TempReading }
+            $InfoUI.TempN = 1 + [int]$InfoUI.TempN
+            # test de charge en cours (ou bilan pas encore affiché) : relevé maintenu quel que soit l'onglet ou l'état de la
+            # fenêtre (avant : compte à rebours arrêté et bilan reporté au retour sur l'Accueil)
+            if ($InfoUI.TempN % 4 -eq 1 -and (($Sync.CurPage -eq 'Info' -and $Window.WindowState -ne 'Minimized' -and $Window.IsVisible) -or $InfoUI.StressWas)) { Invoke-TickStep 'températures (demande)' { Request-TempReading } }
+        })
+    $InfoUI.TempN = 0; $InfoUI.TempTimer.Start()
     Add-InfoCard $c $Ui.InfoLeft
 
     # Températures (façon Core Temp) : processeur (Tctl + CCD), cartes graphiques, disques ; actuel, min et max de la
@@ -314,17 +292,14 @@ function Initialize-InfoPage {
     $InfoUI.TempMin = @{}; $InfoUI.TempMax = @{}; $InfoUI.TempSig = ''
     [void](Add-CardIcon $c 0xE945 'Test de charge du processeur (5 min) : refroidissement sous charge maximale' { Start-CpuStress })
     [void](Add-CardIcon $c 0xE777 'Remettre à zéro les minimums et maximums' { $InfoUI.TempMin = @{}; $InfoUI.TempMax = @{}; $InfoUI.TempHist = @{}; $InfoUI.TempSig = ''; if ($Sync.MonTemp) { Update-TempCard $Sync.MonTemp }; Show-Toast 'Minimums et maximums remis à zéro' })
-    $InfoUI.TempCard = $c.Card
     # affiché tout de suite : « Lecture des capteurs... » jusqu'au 1er relevé (remplacé par les lignes)
-    $tw = [Windows.Controls.TextBlock]::new(); $tw.Text = 'Lecture des capteurs...'; $tw.Margin = New-Thickness 8 2 8 2
-    $tw.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush'); [void]$InfoUI.TempPanel.Children.Add($tw)
+    $tw = New-Text 'Lecture des capteurs...' 'Muted'; $tw.Margin = New-Thickness 8 2 8 2; [void]$InfoUI.TempPanel.Children.Add($tw)
     Add-InfoCard $c $Ui.InfoLeft
 
 
     $c = New-Card 'Sécurité et stabilité' '' ([string][char]0xE9D9)
     $InfoUI.DiagPanel = [Windows.Controls.StackPanel]::new(); [void]$c.Body.Children.Add($InfoUI.DiagPanel)
     [void](Add-KV $InfoUI.DiagPanel 'État' 'analyse en cours...')
-    $InfoUI.DiagTitle = $c.Title
     $InfoUI.DiagAge = Add-CardLabel $c
     [void](Add-CardIcon $c 0xE72C 'Actualiser' { Start-DiagCollector; Write-FileLog 'Diagnostic rapide relancé.' 'APP' })
     Add-InfoCard $c $Ui.InfoMid
@@ -441,13 +416,14 @@ function Initialize-InfoPage {
 
     $c = New-Card 'Stockage' '' ([string][char]0xEDA2)
     $InfoUI.VolPanel  = [Windows.Controls.StackPanel]::new(); [void]$c.Body.Children.Add($InfoUI.VolPanel)
-    $InfoUI.DiskPanel = [Windows.Controls.StackPanel]::new(); [void]$c.Body.Children.Add($InfoUI.DiskPanel)
     [void](Add-CardIcon $c 0xE72C 'Actualiser la santé des disques' { param($s, $e) Request-CardRefresh $s 'InfoDisk' 'Santé des disques relue' })
     Add-InfoCard $c $Ui.InfoRight
 
-    $InfoUI.F = $f; $InfoUI.Vols = @{}; $InfoUI.VolSig = ''; $InfoUI.DiskSig = ''; $InfoUI.NetSig = ''
+    $InfoUI.F = $f; $InfoUI.Vols = @{}; $InfoUI.VolSig = ''; $InfoUI.NetSig = ''
     Set-InfoStatic
-    Update-InfoFast -Force
+    # lecture rapide (redémarrage en attente, réseau) après l'affichage de la fenêtre, plus pendant sa préparation : faite
+    # par Show-PageContent si l'Accueil est l'onglet de démarrage (avant : faite 2 fois), sinon ici au premier repos
+    [void]$Window.Dispatcher.BeginInvoke([Action]{ if ($Sync.ShownPage -ne 'Info') { try { Update-InfoFast -Force } catch { Write-Ignored 'Accueil' $_ } } }, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
 }
 
 function Set-InfoStatic {
@@ -487,9 +463,11 @@ function Set-InfoStatic {
     $f['Processeur'].Text = $InfoUI.CpuName; $f['Processeur'].Parent.ToolTip = $InfoUI.CpuFull
     # installée (barrettes, lecture différée) puis utilisable par Windows (moins la mémoire réservée : vidéo intégrée, firmware)
     $InfoUI.RamUse = ''
+    # GlobalMemoryStatusEx (code natif, même valeur que Microsoft.VisualBasic ComputerInfo, sans charger cet assembly au
+    # démarrage)
     try {
-        Add-Type -AssemblyName Microsoft.VisualBasic
-        $InfoUI.RamUse = '{0:N1} Go utilisables' -f ([Microsoft.VisualBasic.Devices.ComputerInfo]::new().TotalPhysicalMemory / 1GB)
+        $m = [_OlivM.Perf]::Mem()
+        if ($m) { $InfoUI.RamUse = '{0:N1} Go utilisables' -f ([double]$m[0] / 1GB) }
     } catch {
         Write-Ignored 'Lecture de la mémoire installée' $_
     }
@@ -692,10 +670,10 @@ function Update-StorageLayoutCore {
         $disks = @($s.Disks | Sort-Object { $(if ("$($_.Id)" -match '^\d+$') { [int]$_.Id } else { 999 }) })
         if ($s.VolDisk) { $vd = $s.VolDisk }
     }
-    $sig = (@($vols | ForEach-Object { "$($_.Name)|$($_.Total)" }) + @($disks | ForEach-Object { "$($_.Id)|$($_.Name)|$($_.Health)|$($_.Wear)|$($_.Temp)" }) + @($vd.Keys | Sort-Object | ForEach-Object { "$_=$(@($vd[$_]) -join '+')" })) -join ','
+    $sig = (@($vols | ForEach-Object { "$($_.Name)|$($_.Total)" }) + @($disks | ForEach-Object { "$($_.Id)|$($_.Name)|$($_.Health)|$($_.Wear)" }) + @($vd.Keys | Sort-Object | ForEach-Object { "$_=$(@($vd[$_]) -join '+')" })) -join ','
     if ($sig -eq $InfoUI.VolSig) { return }
     $InfoUI.VolSig = $sig
-    $InfoUI.VolPanel.Children.Clear(); $InfoUI.Vols = @{}; $InfoUI.DiskPanel.Children.Clear(); $InfoUI.StorGroups = @(); $InfoUI.StorSel = $null
+    $InfoUI.VolPanel.Children.Clear(); $InfoUI.Vols = @{}
     $sep = '  ' + [char]0x00B7 + '  '
     $byId = @{}; foreach ($d in $disks) { $byId["$($d.Id)"] = $d }
     # une ligne discrète par volume : disque, modèle, type ; état coloré (sain en vert, avertissement en orange, défaillant en rouge)
@@ -710,8 +688,8 @@ function Update-StorageLayoutCore {
         $st = New-SelText $h[0] $h[1]; $st.FontSize = 12
         if ($h[1] -ne 'OkFgBrush') { $st.FontWeight = [Windows.FontWeights]::SemiBold }
         [void]$wp.Children.Add($t); [void]$wp.Children.Add($st)
-        # usure (orange dès 80 %, rouge dès 100 %) et température (orange dès 60 °C, rouge dès 70 °C), lecture seule ;
-        # une erreur ici ne fait jamais disparaître la ligne du disque
+        # usure (orange dès 80 %, rouge dès 100 %), lecture seule ; la température des disques n'est pas affichée ici (carte
+        # Températures et alerte « Disque chaud ») ; une erreur ici ne fait jamais disparaître la ligne du disque
         try {
         if ($null -ne $D.Wear) {
             $wb = $(if ($D.Wear -ge 100) { 'ErrFgBrush' } elseif ($D.Wear -ge 80) { 'WarnFgBrush' } else { 'MutedBrush' })
@@ -799,7 +777,10 @@ function Show-InfoSlow($S) {
             $bt.FontWeight = [Windows.FontWeights]::SemiBold; $bt.ToolTip = "Source : $($S.Battery.Source)"
         }
     }
-    if ($null -ne $S.Disks) { Update-StorageLayout; try { Update-InfoFast -Force } catch { Write-Ignored 'Accueil' $_ } }
+    # volumes redessinés seulement (signature effacée), sans relecture forcée du redémarrage en attente ni du réseau (avant :
+    # -Force à chaque publication de la collecte, 4 fois au démarrage) ; température des disques hors de la signature de
+    # la carte Stockage (jamais affichée : la carte était reconstruite à chaque variation)
+    if ($null -ne $S.Disks) { Update-StorageLayout; $InfoUI.VolFastSig = $null; try { Update-InfoFast } catch { Write-Ignored 'Accueil' $_ } }
 }
 
 # lignes recomposées de l'Accueil à partir des champs de données masqués (signature : réécriture seulement si changement)
@@ -886,18 +867,20 @@ function Add-InfoLine($El, $Sb) {
 }
 
 
-$RamModsScript = @'
-$r = @{ Mods = @(); Slots = 0 }
-try {
-    $r.Slots = [int](@(Get-CimInstance Win32_PhysicalMemoryArray -ErrorAction Stop | Where-Object { $_.Use -eq 3 } | Measure-Object -Property MemoryDevices -Sum).Sum)
-    $r.Mods = @(Get-CimInstance Win32_PhysicalMemory -ErrorAction Stop | ForEach-Object {
-        $mf = "$($_.Manufacturer)".Trim(); if ($mf -match '^(0x)?[0-9A-F]{4}$|Unknown|^$') { $mf = '' }
-        @{ Slot = "$($_.DeviceLocator)".Trim(); Bank = "$($_.BankLabel)".Trim(); Mf = $mf; Pn = "$($_.PartNumber)".Trim(); Gb = [math]::Round([double]$_.Capacity / 1GB); Cfg = [int]$_.ConfiguredClockSpeed; Max = [int]$_.Speed; Type = [int]$_.SMBIOSMemoryType; Ff = [int]$_.FormFactor } })
-} catch { $r.Err = $_.Exception.Message }
-$Sync.RamMods = $r
-'@
-$BgJobDone['RamMods'] = {
+# barrettes mémoire : lues par la passe initiale de l'Accueil ($InfoScript, même requête Win32_PhysicalMemory que le
+# total ; avant : tâche RamMods à part, lancée pendant la préparation de la fenêtre), affichées à sa fin
+$BgJobDone['Info'] = { $Sync.InfoBaseDone = $true; try { Show-RamModule } catch { Write-Ignored 'Détail de la mémoire' $_ } }
+# ligne Mémoire dépliable seulement si le détail existe (machine virtuelle, Win32_PhysicalMemory vide : ni chevron ni main)
+function Set-RamFold([bool]$On) {
+    $InfoUI.RamFoldOn = $On; $mr = $InfoUI.RamRow; if (-not $mr) { return }
+    $mr.Cursor = $(if ($On) { [Windows.Input.Cursors]::Hand } else { $null })
+    $mr.ToolTip = $(if ($On) { 'Cliquer pour afficher ou masquer le détail de la mémoire' } else { $null })
+    if ($InfoUI.RamChev) { $InfoUI.RamChev.Visibility = $(if ($On) { 'Visible' } else { 'Hidden' }) }
+    if (-not $On) { $InfoUI.RamPanel.Visibility = 'Collapsed' }
+}
+function Show-RamModule {
     $p = $InfoUI.RamPanel; $r = $Sync.RamMods; if (-not $p -or -not $r) { return }; $p.Children.Clear()
+    Set-RamFold (@($r.Mods | Where-Object { $_ }).Count -gt 0)
     # lignes de détail décalées sous Mémoire (clé indentée comme les cœurs sous le processeur)
     $p.Margin = New-Thickness 22 0 0 0
     $ty = @{ 24 = 'DDR3'; 26 = 'DDR4'; 34 = 'DDR5'; 35 = 'LPDDR5'; 30 = 'LPDDR4'; 29 = 'LPDDR3' }
@@ -911,9 +894,10 @@ $BgJobDone['RamMods'] = {
     if ($mods.Count -and @($mods | Where-Object { $_.Type -in 29, 30, 35 -or $_.Ff -notin 8, 12 }).Count -eq $mods.Count) {
         $tot = [int](($mods | Measure-Object -Property Gb -Sum).Sum)
         $v = Add-KV $p 'Type' ('Soudée sur la carte mère (non remplaçable)  ·  ' + (& $desc $mods[0] $tot)); $v.FontSize = 12
-        $v.ToolTip = "Windows la décrit en $($mods.Count) blocs de $($mods[0].Gb) Go (canaux ou puces), pas en barrettes."
+        $v.ToolTip = 'Windows la décrit en {0} {1} de {2} Go (canaux ou puces), pas en barrettes.' -f $mods.Count, (Get-Plural $mods.Count 'bloc' 'blocs'), $mods[0].Gb
         return
     }
     foreach ($m in $mods) { $v = Add-KV $p $(if ($m.Slot) { $m.Slot } else { 'Barrette' }) (& $desc $m $m.Gb); $v.FontSize = 12; $v.ToolTip = 'Lu dans le SMBIOS. Timings (CL...) non fournis par Windows.' }
-    if ($r.Slots -gt 0) { $v = Add-KV $p 'Emplacements' ('{0} sur {1} utilisés  ·  {2} libre(s)' -f $mods.Count, $r.Slots, [math]::Max([int]0, $r.Slots - $mods.Count)); $v.FontSize = 12 }
+    $free = [math]::Max([int]0, $r.Slots - $mods.Count)
+    if ($r.Slots -gt 0) { $v = Add-KV $p 'Emplacements' ('{0} sur {1} {2}  ·  {3} {4}' -f $mods.Count, $r.Slots, (Get-Plural $mods.Count 'utilisé' 'utilisés'), $free, (Get-Plural $free 'libre' 'libres')); $v.FontSize = 12 }
 }

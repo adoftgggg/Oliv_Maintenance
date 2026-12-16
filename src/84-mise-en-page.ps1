@@ -170,7 +170,9 @@ function Update-TabBadge {
 function Set-TabFormat([string]$Mode) {
     foreach ($p in $NavInfo.Keys) {
         $b = $Ui["Nav$p"]; $n = $NavInfo[$p]
-        $b.ToolTip = '{0}  (Ctrl+{1})' -f $n[0], (1 + [array]::IndexOf([string[]]$PageNames, [string]$p)); $b.Width = [double]::NaN; $b.MinWidth = 0
+        # raccourci affiché seulement s'il existe (Ctrl+1 à Ctrl+9 : 86-evenements.ps1)
+        $ix = 1 + [array]::IndexOf([string[]]$PageNames, [string]$p)
+        $b.ToolTip = $(if ($ix -ge 1 -and $ix -le 9) { '{0}  (Ctrl+{1})' -f $n[0], $ix } else { $n[0] }); $b.Width = [double]::NaN; $b.MinWidth = 0
         switch ($Mode) {
             'full'    { $b.FontSize = 14; $b.Content = New-TabContent $n[2] $n[0] $p; $b.Padding = New-Thickness 14 0 14 0 }
             'compact' { $b.FontSize = 13; $b.Content = New-TabContent $n[2] $n[0] $p; $b.Padding = New-Thickness 10 0 10 0 }

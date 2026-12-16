@@ -77,12 +77,24 @@ function Test-LazyPreWait([double]$Elapsed) {
     [bool]($Sync.TwPreSrc -and -not $Sync.TwPreDone -and $Elapsed -lt 30)
 }
 function Get-LazyElapsed { $(if ($Lazy.Clock) { $Lazy.Clock.Elapsed.TotalSeconds } else { [double]0 }) }
+# cartes de réglages à attendre : détections d'arrière-plan (matériel, applications installées : 60 s au plus) ou lecture
+# anticipée des réglages lents (30 s au plus) ; même règle pour la construction différée et l'ouverture d'un onglet
+function Test-LazyWait {
+    $el = Get-LazyElapsed
+    [bool]((-not (Test-NeedPreReady) -and $el -lt 60) -or (Test-LazyPreWait $el))
+}
 # Plus aucune attente sur le fil d'interface (avant : Start-Sleep de 50 ms en boucle, jusqu'à 30 s de fenêtre figée) :
 # l'attente de la lecture anticipée est faite par le minuteur d'Invoke-LazyNext ; une construction synchrone
 # (New-DeferredPage) lit directement les valeurs pas encore arrivées.
 function Invoke-LazyStep {
     if (-not $Lazy.Steps -or $Lazy.Steps.Count -eq 0) { return $false }
     $s = $Lazy.Steps.Dequeue()
+    # étape nommée pour le message de blocage (fichier seulement)
+    $was = $Sync.UiStep; $Sync.UiStep = ('construction différée : {0} {1} {2}' -f $s.K, $s.Page, $s.Group).Trim()
+    try { $null = Invoke-LazyStepCore $s } finally { $Sync.UiLast = $Sync.UiStep; $Sync.UiStep = $was }
+    $true
+}
+function Invoke-LazyStepCore($s) {
     switch ($s.K) {
         'T' {
             if ($s.Page -eq 'Perf') { Add-TweakCard 'Perf' $Ui.PerfLeft $Ui.PerfRight @('Windows Update') $s.Group }
@@ -97,7 +109,7 @@ function Invoke-LazyStep {
         'Startup' { New-StartupCard }
         'Lang' {
             try { New-LangCard } catch { Write-Ignored 'Langues et claviers' $_ }
-            try { New-PrivCards } catch { Write-Ignored 'Caméra, micro, localisation et extensions' $_ }
+            try { New-PrivCard } catch { Write-Ignored 'Caméra, micro, localisation et extensions' $_ }
         }
         'Debloat' { New-DebloatCard }
         'End' {
@@ -117,14 +129,14 @@ function Invoke-LazyStep {
             $mt.Start()
         }
     }
-    $true
 }
 function Invoke-LazyNext {
-    # réglages : attente de la détection matérielle d'arrière-plan (8 s au plus, fil d'interface libre) plutôt que de la
-    # refaire au premier plan (requêtes WMI et Appx bloquantes)
+    # réglages : attente de la détection matérielle d'arrière-plan (60 s au plus, fil d'interface libre) plutôt que de la
+    # refaire au premier plan (requêtes WMI et Appx bloquantes ; avant : 8 s, dépassées à l'ouverture de session, d'où la
+    # même lecture Appx et WMI relancée sur le fil d'interface pendant celle d'arrière-plan)
     # même minuteur pour la lecture anticipée des réglages lents (Defender, pare-feu, partage SMB : 30 s au plus)
     $nextT = $Lazy.Steps -and $Lazy.Steps.Count -and $Lazy.Steps.Peek().K -eq 'T'
-    if ($nextT -and ((-not (Test-NeedPreReady) -and $Lazy.Clock.Elapsed.TotalSeconds -lt 8) -or (Test-LazyPreWait (Get-LazyElapsed)))) {
+    if ($nextT -and (Test-LazyWait)) {
         if (-not $Lazy.Wait) {
             $Lazy.Wait = [Windows.Threading.DispatcherTimer]::new()
             $Lazy.Wait.Interval = [TimeSpan]::FromMilliseconds(150)

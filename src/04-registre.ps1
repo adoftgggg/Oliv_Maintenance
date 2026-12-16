@@ -1,4 +1,5 @@
-function Open-RegKey([string]$Path, [bool]$Write = $false, [bool]$Create = $false) {
+# -Throw : erreur d'ouverture (accès refusé) transmise à l'appelant au lieu de $null (clé absente : $null dans tous les cas)
+function Open-RegKey([string]$Path, [bool]$Write = $false, [bool]$Create = $false, [switch]$Throw) {
     if ($Path -like 'HKCU\*') {
         if ($HkuSidOk) { $root = [Microsoft.Win32.Registry]::Users; $sub = "$UserSid\" + $Path.Substring(5) }
         else { $root = [Microsoft.Win32.Registry]::CurrentUser; $sub = $Path.Substring(5) }
@@ -7,6 +8,7 @@ function Open-RegKey([string]$Path, [bool]$Write = $false, [bool]$Create = $fals
     elseif ($Path -like 'HKU\*')  { $root = [Microsoft.Win32.Registry]::Users; $sub = $Path.Substring(4) }
     else { return $null }
     if ($Create) { return $root.CreateSubKey($sub) }
+    if ($Throw) { return $root.OpenSubKey($sub, $Write) }
     try { $root.OpenSubKey($sub, $Write) } catch { $null }
 }
 function Get-RegValue([string]$Path, [string]$Name) {
@@ -20,7 +22,9 @@ function Get-RegValue([string]$Path, [string]$Name) {
 }
 function Set-RegValueDirect([string]$Path, [string]$Name, $Value, [string]$Type = 'DWord') {
     if ($null -eq $Value) {
-        $k = Open-RegKey $Path $true
+        # clé protégée (UCPD, ACL, Policies) : refus transmis (avant : avalé, suppression annoncée sans avoir eu lieu et repli
+        # par la stratégie locale jamais tenté)
+        $k = Open-RegKey $Path $true -Throw
         if ($k) { try { $k.DeleteValue($Name, $false) } finally { $k.Close() } }
         return
     }
@@ -36,14 +40,53 @@ function Set-RegValueDirect([string]$Path, [string]$Name, $Value, [string]$Type 
 }
 # Écriture refusée sous HKLM\SOFTWARE\Policies (pilote UCPD ou ACL) : la valeur passe par la stratégie de groupe locale
 # (Registry.pol + gpupdate), appliquée par le service Stratégie de groupe et non par PowerShell.
+# Suppression ($Value = $null) refusée : même repli (Set-LocalPolicyValue écrit alors « **del.<nom> »).
 function Set-RegValue([string]$Path, [string]$Name, $Value, [string]$Type = 'DWord') {
     try { Set-RegValueDirect $Path $Name $Value $Type }
     catch {
         $inner = $_.Exception; while ($inner.InnerException) { $inner = $inner.InnerException }
         if ($Path -like 'HKLM\SOFTWARE\Policies\*' -and $Type -eq 'DWord' -and ($inner -is [UnauthorizedAccessException] -or $inner -is [Security.SecurityException])) {
-            Write-UiLog ("Écriture directe refusée ($Path\$Name) : application par stratégie de groupe locale.") 'WARN'
+            Write-UiLog ("$(if ($null -eq $Value) { 'Suppression' } else { 'Écriture' }) directe refusée ($Path\$Name) : application par stratégie de groupe locale.") 'WARN'
             Set-LocalPolicyValue $Path.Substring(5) $Name $Value
+            return
         } else { throw }
+    }
+    # valeur HKLM aussi définie par la stratégie de groupe locale avec une autre valeur : Windows remettrait celle de la
+    # stratégie à sa prochaine actualisation (réglage « modifié hors de l'application » au lancement suivant, AutoRun et
+    # Widgets qui alternaient : I-01). Sous une clé de stratégie, l'entrée de Registry.pol est mise à jour à la nouvelle
+    # valeur (Sync-LocalPolicyEntry) ; elle n'est jamais retirée (le service Stratégie de groupe supprimerait alors la
+    # valeur qu'il avait posée, c'est-à-dire celle que l'on vient d'écrire). Mise à jour impossible : signalé au Journal.
+    if ($Path -like 'HKLM\*') {
+        $key = $Path.Substring(5)
+        if (Test-PolicyKey $key) {
+            try { if (Sync-LocalPolicyEntry $key $Name $Value $Type) { Write-UiLog "$Path\$Name : stratégie de groupe locale mise à jour (Windows ne remettra plus l'ancienne valeur)." 'OK'; return } }
+            catch { Write-Ignored 'Stratégie locale (mise à jour de Registry.pol)' $_ }
+        }
+        try {
+            $e = Get-LocalPolicyEntry $Path.Substring(5) $Name
+            if ($e) {
+                $pv = Format-PolEntryValue $e; $nv = $(if ($null -eq $Value) { '(supprimée)' } else { "$Value" })
+                if ("$pv" -ne $nv) { Write-UiLog ("$Path\$Name : la stratégie de groupe locale impose « $pv » (valeur écrite : $nv) ; Windows la remettra à la prochaine actualisation, à changer dans gpedit.msc.") 'WARN' }
+            }
+        } catch { Write-Ignored 'Stratégie locale' $_ }
+    }
+}
+# entrée de la stratégie de groupe locale de l'ordinateur (Registry.pol) pour une valeur HKLM (clé sans « HKLM\ ») ;
+# $null si absente ou fichier illisible
+function Get-LocalPolicyEntry([string]$Key, [string]$Name, [string]$File = (Join-Path $env:windir 'System32\GroupPolicy\Machine\Registry.pol')) {
+    if (-not (Test-Path -LiteralPath $File)) { return $null }
+    $list = $null; try { $list = Read-PolFile $File } catch { return $null }
+    foreach ($e in $list) { if ($e.Key -eq $Key -and ($e.Name -eq $Name -or $e.Name -eq "**del.$Name")) { return $e } }
+    $null
+}
+# valeur d'une entrée de Registry.pol en texte (« (supprimée) » pour une suppression imposée)
+function Format-PolEntryValue($E) {
+    if ("$($E.Name)" -like '[*][*]del.*') { return '(supprimée)' }
+    switch ([int]$E.Type) {
+        4 { if ($E.Data.Length -ge 4) { "$([BitConverter]::ToInt32($E.Data, 0))" } else { '' } }
+        11 { if ($E.Data.Length -ge 8) { "$([BitConverter]::ToInt64($E.Data, 0))" } else { '' } }
+        { $_ -in 1, 2 } { [Text.Encoding]::Unicode.GetString($E.Data).TrimEnd([char]0) }
+        default { "type $($E.Type)" }
     }
 }
 # Registry.pol (format PReg) : en-tête « PReg » + version 1, puis entrées [clé;valeur;type;taille;données] en UTF-16LE.
@@ -150,7 +193,15 @@ function Set-LocalPolicyValue([string]$Key, [string]$Name, $Value) {
     if ($null -eq $Value) { $keep.Add([pscustomobject]@{ Key = $Key; Name = "**del.$Name"; Type = 1; Data = [Text.Encoding]::Unicode.GetBytes(' ' + [char]0) }) }
     else { $keep.Add([pscustomobject]@{ Key = $Key; Name = $Name; Type = 4; Data = [BitConverter]::GetBytes([int]$Value) }) }
     Write-PolFile $pol $keep
-    # gpt.ini : valeurs modifiées sur place dans la section [General] (les autres sections et lignes sont conservées)
+    Update-LocalPolicyVersion $ini
+    Write-UiLog ("Stratégie locale écrite : HKLM\$Key\$Name = " + $(if ($null -eq $Value) { '(supprimée)' } else { $Value }) + ' (visible dans gpedit.msc), application par gpupdate en cours.') 'OK'
+    Start-Process -FilePath "$env:windir\System32\gpupdate.exe" -ArgumentList '/target:computer', '/wait:0' -WindowStyle Hidden
+    $GpState.Started = $true
+}
+# gpt.ini : version de la partie ordinateur incrémentée (16 bits de poids faible) et extension « Registre » déclarée, valeurs
+# modifiées sur place dans la section [General] (les autres sections et lignes sont conservées)
+function Update-LocalPolicyVersion([string]$Ini) {
+    $ErrorActionPreference = 'Stop'
     $lines = [Collections.Generic.List[string]]::new()
     if (Test-Path -LiteralPath $ini) { foreach ($l in @(Get-Content -LiteralPath $ini -Encoding Default)) { $lines.Add($l) } }
     $gen = -1; for ($x = 0; $x -lt $lines.Count; $x++) { if ($lines[$x] -match '^\s*\[General\]\s*$') { $gen = $x; break } }
@@ -170,9 +221,60 @@ function Set-LocalPolicyValue([string]$Key, [string]$Name, $Value) {
     else { $lines.Insert($end, "gPCMachineExtensionNames=$cse"); $end++ }
     if ($vi -ge 0) { $lines[$vi] = "Version=$ver" } else { $lines.Insert($end, "Version=$ver") }
     Write-FileAtomic $ini (($lines -join "`r`n") + "`r`n") ([Text.Encoding]::Default) -NoBackup
-    Write-UiLog ("Stratégie locale écrite : HKLM\$Key\$Name = " + $(if ($null -eq $Value) { '(supprimée)' } else { $Value }) + ' (visible dans gpedit.msc), application par gpupdate en cours.') 'OK'
-    Start-Process -FilePath "$env:windir\System32\gpupdate.exe" -ArgumentList '/target:computer', '/wait:0' -WindowStyle Hidden
-    $GpState.Started = $true
+}
+# clé (sans « HKLM\ ») gérée par la stratégie de groupe : seules ces valeurs sont alignées sur Registry.pol
+function Test-PolicyKey([string]$Key) { $Key -like 'SOFTWARE\Policies\*' -or $Key -like 'SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\*' }
+# données PReg d'une valeur dans le type donné (4 DWORD, 11 QWORD, 1 / 2 chaîne, 3 binaire) ; $null si type non pris en charge
+function ConvertTo-PolValueData([int]$Type, $Value) {
+    switch ($Type) {
+        4 { return ,[BitConverter]::GetBytes([int]$Value) }
+        11 { return ,[BitConverter]::GetBytes([long]$Value) }
+        { $_ -in 1, 2 } { return ,[Text.Encoding]::Unicode.GetBytes("$Value" + [char]0) }
+        3 { if ($Value -is [byte[]]) { return ,[byte[]]$Value } }
+    }
+    $null
+}
+# Registry.pol en mémoire : la 1re entrée de la valeur (ou de sa suppression imposée « **del.<nom> ») prend la nouvelle
+# valeur à sa place, dans le type de l'entrée (une suppression imposée remplacée par une valeur prend le type écrit) ;
+# valeur supprimée : entrée « **del.<nom> » comme Set-LocalPolicyValue ; doublons de la même valeur retirés ; autres entrées
+# inchangées (même ordre, mêmes octets). Nouvelle liste, ou $null si rien à changer (entrée absente : rien n'est créé ;
+# déjà à jour ; type non pris en charge).
+function Update-PolEntryList($List, [string]$Key, [string]$Name, $Value, [string]$Type = 'DWord') {
+    $out = [Collections.Generic.List[object]]::new(); $found = $false; $chg = $false
+    foreach ($e in $List) {
+        if (-not ($e.Key -eq $Key -and ($e.Name -eq $Name -or $e.Name -eq "**del.$Name"))) { $out.Add($e); continue }
+        if ($found) { $chg = $true; continue }
+        $found = $true; $del = "$($e.Name)" -like '[*][*]del.*'
+        if ($null -eq $Value) { $n = [pscustomobject]@{ Key = $e.Key; Name = $(if ($del) { $e.Name } else { "**del.$($e.Name)" }); Type = 1; Data = [Text.Encoding]::Unicode.GetBytes(' ' + [char]0) } }
+        else {
+            $t = $(if ($del) { switch ($Type) { 'DWord' { 4 } 'QWord' { 11 } 'Binary' { 3 } default { 1 } } } else { [int]$e.Type })
+            $d = ConvertTo-PolValueData $t $Value
+            if ($null -eq $d) { return $null }
+            $n = [pscustomobject]@{ Key = $e.Key; Name = $(if ($del) { $Name } else { $e.Name }); Type = $t; Data = $d }
+        }
+        if ($n.Name -cne $e.Name -or $n.Type -ne $e.Type -or [Convert]::ToBase64String([byte[]]$n.Data) -ne [Convert]::ToBase64String([byte[]]$e.Data)) { $out.Add($n); $chg = $true }
+        else { $out.Add($e) }
+    }
+    if (-not $chg) { return $null }
+    ,$out
+}
+# Valeur de stratégie écrite directement (I-01, choix d'Olivier en 1.21.40) : entrée de Registry.pol pour la même clé et
+# valeur mise à jour, au lieu de laisser la stratégie remettre l'ancienne valeur. Lecture stricte, sauvegarde, écriture
+# sûre et version de gpt.ini comme Set-LocalPolicyValue, sans gpupdate (valeur déjà en place). $true si Registry.pol a
+# été modifié, $false sinon (pas de fichier, pas d'entrée, entrée déjà à jour) ; erreur transmise à l'appelant.
+function Sync-LocalPolicyEntry([string]$Key, [string]$Name, $Value, [string]$Type = 'DWord') {
+    $ErrorActionPreference = 'Stop'
+    $root = Join-Path $env:windir 'System32\GroupPolicy'
+    $pol = Join-Path $root 'Machine\Registry.pol'; $ini = Join-Path $root 'gpt.ini'
+    if (-not (Test-Path -LiteralPath $pol)) { return $false }
+    $new = Update-PolEntryList (Read-PolFile $pol) $Key $Name $Value $Type
+    if ($null -eq $new) { return $false }
+    $saved = Backup-LocalPolicy $pol $ini
+    if ($saved) { Write-FileLog ('Sauvegarde de la stratégie locale : ' + ($saved -join ', ')) }
+    Write-PolFile $pol $new
+    Update-LocalPolicyVersion $ini
+    Write-FileLog ("Stratégie locale mise à jour : entrée HKLM\$Key\$Name de Registry.pol alignée sur la valeur écrite (" + $(if ($null -eq $Value) { '(supprimée)' } else { "$Value" }) + '), version de gpt.ini incrémentée.')
+    $true
 }
 function Test-RegKey([string]$Path) { $k = Open-RegKey $Path; if ($k) { $k.Close(); return $true }; $false }
 # Clé supprimable (revue 1.20.16, X-05) : $null si permis, sinon le motif. Refus : chemin vide, nom final vide (« ...\ » :

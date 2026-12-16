@@ -137,8 +137,7 @@ function Update-HostsCard {
     $b = $ToolsUI.HostsBody; $b.Children.Clear()
     $p = try { Split-HostsContent (Read-HostsFile) } catch {
         # illisible : rien d'affiché comme « aucune entrée » (trompeur), aucun bouton de modification ; relecture sur demande
-        $w = New-Text ("Fichier hosts illisible pour l'instant (ouvert par l'antivirus ou le service Client DNS ?) : $($_.Exception.Message)")
-        $w.TextWrapping = 'Wrap'; $w.Margin = New-Thickness 46 6 18 6; $w.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'WarnFgBrush'); [void]$b.Children.Add($w)
+        [void](New-NoteText ("Fichier hosts illisible pour l'instant (ouvert par l'antivirus ou le service Client DNS ?) : $($_.Exception.Message)") 'Warn' $null $b)
         [void]$b.Children.Add((New-ToolBar @(New-ToolButton 'Relire' $null { Update-HostsCard })))
         return
     }
@@ -147,20 +146,24 @@ function Update-HostsCard {
     if ($nb) {
         # ancien blocage par liste (versions précédentes) : relu à chaque démarrage par le service Client DNS (mesuré sur un poste :
         # 140 s de processeur, session inutilisable et sans réseau ~3 min)
-        $w = New-Text ('Ancien blocage par liste encore présent dans le fichier ({0:N0} domaines) : à chaque démarrage, le service Client DNS de Windows doit le relire en entier, le PC rame et reste sans réseau plusieurs minutes. À retirer : Restaurer l''original (le DNS AdGuard de Sécurité > Serveurs DNS bloque les pubs sans ce coût).' -f $nb)
-        $w.TextWrapping = 'Wrap'; $w.Margin = New-Thickness 46 6 18 6; $w.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'WarnFgBrush'); [void]$b.Children.Add($w)
+        $w = ('Ancien blocage par liste encore présent dans le fichier ({0:N0} domaines) : à chaque démarrage, le service Client DNS de Windows doit le relire en entier, le PC rame et reste sans réseau plusieurs minutes. À retirer : Restaurer l''original (le DNS AdGuard de Sécurité > Serveurs DNS bloque les pubs sans ce coût).' -f $nb)
+        [void](New-NoteText $w 'Warn' $null $b)
     }
     try { $fi = [IO.FileInfo]::new($HostsFile); [void](Add-KV $b 'Fichier hosts' ('{0}  ·  modifié le {1:dd/MM/yyyy HH:mm}' -f (Format-SizeUi $fi.Length), $fi.LastWriteTime)) } catch { Write-Ignored 'Date du fichier hosts' $_ }
     # entrées personnelles : une ligne par entrée (nom, effet, commentaire), suppression à l'unité
     $ents = @(Get-HostsEntry $p.Own)
     $h = New-Text $(if ($ents.Count) { 'Mes entrées ({0})' -f $ents.Count } else { 'Mes entrées : aucune' }); $h.FontWeight = [Windows.FontWeights]::SemiBold; $h.Margin = New-Thickness 46 10 10 4
     [void]$b.Children.Add($h)
-    foreach ($e in ($ents | Select-Object -First 12)) {
+    # même règle que les autres listes : $ListMax entrées, les suivantes sous « Afficher tout (N) » (avant : 12 puis un texte
+    # « + N autres entrées » non cliquable)
+    $more = [Windows.Controls.StackPanel]::new(); $i = 0
+    foreach ($e in $ents) {
         $del = New-ToolIconButton 0xE74D 'Retirer cette entrée' $e { param($s, $e2) Remove-HostsEntry $s.Tag }
         $sub = (Get-HostsMeaning $e.Ip) + $(if ($e.Comment) { '  ·  ' + $e.Comment } else { '' })
-        $r = New-ToolRow ($e.Names -join ', ') $sub @($del) $null; [void]$b.Children.Add($r.Row)
+        $r = New-ToolRow ($e.Names -join ', ') $sub @($del) $null
+        if ($i -lt $ListMax) { [void]$b.Children.Add($r.Row) } else { [void]$more.Children.Add($r.Row) }; $i++
     }
-    if ($ents.Count -gt 12) { $t = New-Text ('+ {0} autres entrées (Modifier le texte)' -f ($ents.Count - 12)) 'Muted'; $t.Margin = New-Thickness 46 2 10 0; [void]$b.Children.Add($t) }
+    Add-FoldMore $b $more $ents.Count 'Hosts'
     $btns = @()
     $btns += New-ToolButton 'Ajouter une entrée' $null { Add-HostsEntry }
     $btns += New-ToolButton 'Modifier le texte' $null { Edit-HostsFile }

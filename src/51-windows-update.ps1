@@ -1,16 +1,5 @@
-# Bibliothèque Windows Update partagée par le diagnostic, la recherche et l'installation (runspaces séparés)
-# Accord singulier / pluriel (0 et 1 au singulier)
-$PluralLib = @'
-function Get-Plural([double]$N, [string]$One, [string]$Many) { if ([math]::Abs($N) -lt 2) { $One } else { $Many } }
-# accord sur une valeur déjà formatée (« 1,5 Go », « 220,4 Go ») : nombre lu en tête de texte
-function Get-PluralOf([string]$Text, [string]$One, [string]$Many) {
-    $v = 2; if ($Text -match '^\s*([\d\s\u00A0\u202F]+(?:[.,]\d+)?)') {
-        try { $v = [double]::Parse(($Matches[1] -replace '[\s\u00A0\u202F]', '' -replace ',', '.'), [Globalization.CultureInfo]::InvariantCulture) } catch {}
-    }
-    Get-Plural $v $One $Many
-}
-'@
-. ([scriptblock]::Create($PluralLib))
+# Bibliothèque Windows Update partagée par le diagnostic, la recherche et l'installation (runspaces séparés) ; accords
+# ($PluralLib) : 32-interface-base.ps1
 $WuLib = $PluralLib + @'
 # Avancement réel d'une recherche en arrière-plan, lu par l'interface : étape courante / nombre d'étapes, libellé, et
 # fraction de l'étape (Sub, 0-100) quand elle est mesurable (nombre d'éléments analysés...) ; -1 = étape en cours, durée inconnue
@@ -168,50 +157,10 @@ $Sync.WuSearching = $false
 '@
 # fichier des durées de recherche (ancienne estimation au temps, v0.99.23 à v0.99.31) : retiré
 try { Remove-Item -LiteralPath (Join-Path (Get-LogPath 'Etat') 'durees-recherche.json') -Force -ErrorAction SilentlyContinue } catch {}
-# ---------- Avancement réel des recherches en arrière-plan : étape publiée par le script (Set-JobStep) et, pendant une étape
-# longue, dernière progression publiée par la commande elle-même (Write-Progress d'Install-Module, d'un module constructeur...).
-# Étape sans mesure possible (recherche Windows Update : l'API ne donne aucune progression) : pourcentage du début d'étape.
-function Get-JobProgress([string]$Key, [string]$Job) {
-    $s = $Sync["${Key}Step"]
-    if (-not $s) { return @{ Pct = 0; Text = 'préparation' } }
-    $sub = [double]$s.Sub; $detail = ''
-    if ($sub -lt 0 -and $Job -and $BgJobs[$Job]) {
-        try {
-            $pr = $BgJobs[$Job].PS.Streams.Progress
-            if ($pr.Count -gt 400) { $pr.Clear() }
-            elseif ($pr.Count) {
-                $last = $pr[$pr.Count - 1]
-                if ("$($last.RecordType)" -ne 'Completed' -and $last.PercentComplete -ge 0) {
-                    $sub = [double]$last.PercentComplete
-                    $detail = "$($last.StatusDescription)".Trim()
-                }
-            }
-        } catch {}
-    }
-    $pct = [int][math]::Floor(100 * (($s.Step - 1) + $(if ($sub -ge 0) { [math]::Min([double]100, $sub) / 100 } else { 0 })) / $s.Steps)
-    $t = '{0} (étape {1}/{2})' -f $s.Label, $s.Step, $s.Steps
-    if ($detail -and $detail.Length -lt 60) { $t += "  ·  $detail" }
-    @{ Pct = [math]::Min([double]99, $pct); Text = $t }
-}
-# ligne d'état + barre fine sous le texte ; renvoie @{ Text; Bar } pour la mise à jour sans reconstruire la carte
-function Add-ProgressLine($Panel, [string]$Text) {
-    $t = New-Text $Text; $t.FontWeight = [Windows.FontWeights]::SemiBold; $t.Margin = New-Thickness 46 4 18 2
-    $t.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush'); [void]$Panel.Children.Add($t)
-    $pb = [Windows.Controls.ProgressBar]::new(); Register-IdleBar $pb
-    $pb.Height = 4
-    $pb.Minimum = 0
-    $pb.Maximum = 100
-    $pb.Margin = New-Thickness 46 2 18 6
-    $pb.BorderThickness = New-Thickness 0 0 0 0
-    $pb.SetResourceReference([Windows.Controls.Control]::BackgroundProperty, 'BgBrush')
-    $pb.SetResourceReference([Windows.Controls.Control]::ForegroundProperty, 'AccentBrush')
-    [void]$Panel.Children.Add($pb)
-    @{ Text = $t; Bar = $pb }
-}
 function Update-WuProgress {
     $g = $InfoUI.WuProg; if (-not $g -or -not $Sync.WuSearching -or $Sync.WuCancel -or -not $Sync.WuStartT) { return }
     $p = Get-JobProgress 'Wu' 'Wu'
-    $g.Text.Text = '{0}{1}  ·  {2:mm\:ss}' -f (Format-Pct $p.Pct), $p.Text, ([DateTime]::Now - $Sync.WuStartT)
+    $g.Text.Text = '{0}{1}  ·  {2}' -f (Format-Pct $p.Pct), $p.Text, (Format-Elapsed ([DateTime]::Now - $Sync.WuStartT))
     $g.Bar.Value = $p.Pct
 }
 function Start-WuSearch {
@@ -220,7 +169,10 @@ function Start-WuSearch {
     # installation constructeur en cours (ses pilotes passent aussi par l'agent Windows Update) : jamais en même temps (avant :
     # recherche lancée, bloquée derrière l'installation, avancement figé)
     if ($Sync.OemInstalling) { Write-UiLog 'Recherche Windows Update non lancée : installation des mises à jour constructeur en cours (relancer une fois terminée).' 'WARN'; return $false }
-    $Sync.WuCancel = $false
+    # liste à rétablir en cas d'annulation : posée par Start-WuOnlineSearch seulement, effacée à chaque autre lancement
+    # (avant : annuler une lecture locale réaffichait le résultat d'une ancienne recherche en ligne, mises à jour déjà
+    # installées comprises)
+    $Sync.WuCancel = $false; $Sync.WuPrev = $null
     $Sync.WuSearching = $true; $Sync.WuStartT = [DateTime]::Now; $Sync.WuStep = $null
     Start-BgJob 'Wu' $WuSearchScript
     $true
@@ -248,7 +200,7 @@ function Stop-WuSearch {
     $Sync.WuCancel = $true
     Write-UiLog 'Recherche Windows Update annulée : dernier résultat conservé.' 'WARN'
     if ($Sync.WuPrev) { $Sync.WuPending = $Sync.WuPrev }
-    $Sync.WuShown = $null; Show-WuPending
+    $Sync.WuPrev = $null; $Sync.WuShown = $null; Show-WuPending
 }
 # Redémarrage programmé (shutdown.exe /r /t) : choix du moment, annulation (shutdown /a). Heure gardée en mémoire de session.
 $RebootFile = Join-Path (Get-LogPath 'Etat') 'redemarrage.txt'
@@ -272,9 +224,42 @@ try {
 # (PendingFileRenameOperations), changement de nom du poste, vérification de disque programmée (chkdsk : bit dirty du
 # volume ou BootExecute autre que « autocheck autochk * »). Redémarrage programmé par Windows Update (tâches
 # \Microsoft\Windows\UpdateOrchestrator\Reboot*, prochaine exécution) en plus de celui programmé par l'outil.
-# Lu au plus toutes les 20 s (registre, tâches planifiées, volumes) ; Force = relecture immédiate.
+# Lu au plus toutes les 20 s (registre) ; Force = relecture immédiate. Planificateur de tâches (COM) et ouverture de
+# chaque volume fixe (bit dirty) : tâche de fond courte, 60 s au plus entre deux lectures (avant : sur le fil d'interface,
+# un Planificateur occupé ou un disque en veille bloquait la fenêtre) ; résultat repris à la lecture suivante.
+$RebootSchedScript = @'
+$chk = [Collections.Generic.List[string]]::new()
+foreach ($d in [IO.DriveInfo]::GetDrives()) {
+    if ($d.DriveType -ne 'Fixed' -or -not $d.IsReady) { continue }
+    $l = $d.Name.TrimEnd('\')
+    try {
+        $h = [_OlivM.VolDirty]::CreateFile("\\.\$l", 0, 3, [IntPtr]::Zero, 3, 0, [IntPtr]::Zero)
+        try { $o = [uint32]0; $r = [uint32]0; if (-not $h.IsInvalid -and [_OlivM.VolDirty]::DeviceIoControl($h, 0x90078, [IntPtr]::Zero, 0, [ref]$o, 4, [ref]$r, [IntPtr]::Zero) -and ($o -band 1)) { $chk.Add($l) } } finally { $h.Dispose() }
+    } catch { Write-Ignored "Bit dirty de $l" $_ }
+}
+# redémarrage programmé par Windows Update (Paramètres > Planifier le redémarrage, ou échéance automatique)
+$wuAt = $null
+try {
+    $svc = New-Object -ComObject Schedule.Service; $svc.Connect()
+    foreach ($t in @($svc.GetFolder('\Microsoft\Windows\UpdateOrchestrator').GetTasks(1))) {
+        if ("$($t.Name)" -notmatch '^Reboot' -or -not $t.Enabled) { continue }
+        $n = [DateTime]$t.NextRunTime
+        if ($n.Year -gt 2000 -and $n -gt [DateTime]::Now -and (-not $wuAt -or $n -lt $wuAt)) { $wuAt = $n }
+    }
+} catch { Write-Ignored 'Tâches UpdateOrchestrator (redémarrage programmé)' $_ }
+$Sync.RebootSched = @{ At = [DateTime]::Now; Chk = @($chk); WuAt = $wuAt }
+'@
+# lecture d'arrière-plan arrivée : état relu au prochain appel (Accueil rafraîchi chaque seconde, alertes)
+$BgJobDone['Reboot'] = { $Sync.RebootState = $null }
+function Start-RebootSchedRead([bool]$Force) {
+    $s = $Sync.RebootSched
+    $age = $(if ($s) { ([DateTime]::Now - $s.At).TotalSeconds } else { [double]::MaxValue })
+    if ($BgJobs.ContainsKey('Reboot') -or $age -lt $(if ($Force) { 5 } else { 60 })) { return }
+    Start-BgJob 'Reboot' $RebootSchedScript
+}
 function Get-RebootState([switch]$Force) {
     if (-not $Force -and $Sync.RebootState -and ([DateTime]::Now - $Sync.RebootState.At).TotalSeconds -lt 20) { return $Sync.RebootState }
+    try { Start-RebootSchedRead ([bool]$Force) } catch { Write-Ignored 'Lecture du redémarrage programmé' $_ }
     $why = [Collections.Generic.List[string]]::new()
     $cbs = 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing'
     $wu = 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate'
@@ -302,29 +287,15 @@ function Get-RebootState([switch]$Force) {
     $cn1 = Get-RegValue 'HKLM\SYSTEM\CurrentControlSet\Control\ComputerName\ActiveComputerName' 'ComputerName'; $cn2 = Get-RegValue 'HKLM\SYSTEM\CurrentControlSet\Control\ComputerName\ComputerName' 'ComputerName'
     if ($cn1 -and $cn2 -and $cn1 -ne $cn2) { $why.Add("nouveau nom du poste ($cn2)") }
     # vérification de disque : bit dirty (chkdsk /f programmé sur un volume en cours d'utilisation) ou BootExecute modifié (chkntfs)
+    # volumes : dernière lecture d'arrière-plan (Start-RebootSchedRead)
+    $sched = $Sync.RebootSched
     $chk = [Collections.Generic.List[string]]::new()
-    foreach ($d in [IO.DriveInfo]::GetDrives()) {
-        if ($d.DriveType -ne 'Fixed' -or -not $d.IsReady) { continue }
-        $l = $d.Name.TrimEnd('\')
-        try {
-            $h = [_OlivM.VolDirty]::CreateFile("\\.\$l", 0, 3, [IntPtr]::Zero, 3, 0, [IntPtr]::Zero)
-            try { $o = [uint32]0; $r = [uint32]0; if (-not $h.IsInvalid -and [_OlivM.VolDirty]::DeviceIoControl($h, 0x90078, [IntPtr]::Zero, 0, [ref]$o, 4, [ref]$r, [IntPtr]::Zero) -and ($o -band 1)) { $chk.Add($l) } } finally { $h.Dispose() }
-        } catch { Write-Ignored "Bit dirty de $l" $_ }
-    }
+    if ($sched) { foreach ($l in @($sched.Chk)) { if ($l) { $chk.Add("$l") } } }
     foreach ($b in @((Get-RegValue 'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager' 'BootExecute'))) {
         if ("$b" -match '(?i)autochk' -and "$b".Trim() -notmatch '(?i)^autocheck\s+autochk\s+\*$' -and "$b" -match '([A-Za-z]:)') { if (-not $chk.Contains($Matches[1].ToUpper())) { $chk.Add($Matches[1].ToUpper()) } }
     }
     if ($chk.Count) { $why.Add('vérification du disque (chkdsk) sur ' + ($chk -join ', ')) }
-    # redémarrage programmé par Windows Update (Paramètres > Planifier le redémarrage, ou échéance automatique)
-    $wuAt = $null
-    try {
-        $svc = New-Object -ComObject Schedule.Service; $svc.Connect()
-        foreach ($t in @($svc.GetFolder('\Microsoft\Windows\UpdateOrchestrator').GetTasks(1))) {
-            if ("$($t.Name)" -notmatch '^Reboot' -or -not $t.Enabled) { continue }
-            $n = [DateTime]$t.NextRunTime
-            if ($n.Year -gt 2000 -and $n -gt [DateTime]::Now -and (-not $wuAt -or $n -lt $wuAt)) { $wuAt = $n }
-        }
-    } catch { Write-Ignored 'Tâches UpdateOrchestrator (redémarrage programmé)' $_ }
+    $wuAt = $(if ($sched -and $sched.WuAt -and $sched.WuAt -gt [DateTime]::Now) { $sched.WuAt } else { $null })
     $Sync.RebootState = @{ At = [DateTime]::Now; Why = @($why); WuAt = $wuAt; Chk = @($chk) }
     $Sync.RebootState
 }
@@ -608,23 +579,12 @@ try {
 } catch {
     Write-Ignored 'Lecture de la dernière recherche Windows Update' $_
 }
-# Ligne d'état pleine largeur dans une carte (« Aucune mise à jour disponible »...) ; même vocabulaire pour Windows Update
-# et le constructeur : « disponible » = proposée, pas encore installée
-function Add-StateLine($Panel, [string]$Text, [string]$Brush) {
-    $t = New-Text $Text; $t.FontWeight = [Windows.FontWeights]::SemiBold; $t.Margin = New-Thickness 46 4 10 4
-    $t.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $Brush); [void]$Panel.Children.Add($t)
-}
 # Installation : rien de coché = tout installer ; au moins 1 case cochée = la sélection seule
 function Get-WuChecked { @($Sync.WuPending.Items | Where-Object { $_ -and $_.Id -and $InfoUI.WuSel -and $InfoUI.WuSel[$_.Id] }) }
 function Get-WuSelection {
     $chk = @(Get-WuChecked)
     if ($chk.Count) { return $chk }
     @($Sync.WuPending.Items | Where-Object { $_ })
-}
-# libellé commun aux 2 cartes : 1 élément / tout / sélection
-# même libellé partout, quel que soit le nombre de mises à jour : rien de coché = tout, sinon la sélection
-function Get-InstallLabel([int]$Total, [int]$Checked) {
-    if ($Checked) { "Installer la sélection ($Checked)" } else { "Installer tout ($Total)" }
 }
 function Update-WuInstallButton {
     if (-not $InfoUI.WuBtn) { return }
@@ -710,7 +670,7 @@ function Show-WuPending {
             }
         }
         Add-FoldMore $InfoUI.WuPanel $more $all.Count 'Wu'
-        $hn = New-Text 'Clic droit sur une mise à jour pour la masquer (pilote qui pose problème...).' 'Muted'; $hn.FontSize = 12; $hn.Margin = New-Thickness 46 4 10 0; [void]$InfoUI.WuPanel.Children.Add($hn)
+        $hn = New-Text 'Clic droit sur une mise à jour pour la masquer (pilote qui pose problème...).' 'Muted'; $hn.Margin = New-Thickness 46 4 10 0; [void]$InfoUI.WuPanel.Children.Add($hn)
     }
     # mises à jour masquées : liste lue à la demande, réaffichage
     $hb = New-Button $(if ($BgJobs.ContainsKey('WuHide')) { 'Mises à jour masquées...' } else { 'Mises à jour masquées' }); $hb.Height = 28; $hb.Padding = New-Thickness 10 0 10 0; $hb.Margin = New-Thickness 46 6 10 0; $hb.HorizontalAlignment = 'Left'
@@ -799,7 +759,8 @@ try {
 } catch { $q.Msg = $_.Exception.Message }
 '@
 function Start-WuHide([string]$Id, [string]$Title, [bool]$Hide, [bool]$Quiet) {
-    if ($BgJobs.ContainsKey('WuHide')) { return }
+    # lecture déjà en cours (comptage au premier affichage) : demande de l'utilisateur signalée (avant : clic sans effet)
+    if ($BgJobs.ContainsKey('WuHide')) { if (-not $Quiet) { Show-Toast 'Lecture des mises à jour masquées en cours : réessayer dans un instant' $false }; return }
     if ($Id -and $Hide -and -not (Confirm-Action "Masquer cette mise à jour ?`n`n$Title`n`nWindows Update ne la proposera plus (ni ici, ni dans Paramètres) ; réaffichage possible avec le bouton « Mises à jour masquées ».")) { return }
     $Sync.WuHideReq = [hashtable]::Synchronized(@{ Id = $Id; T = $Title; Hide = $Hide; Quiet = $Quiet; Ok = $false; Msg = ''; List = @() })
     Start-BgJob 'WuHide' $WuHideScript

@@ -6,11 +6,14 @@ function Invoke-TickStep([string]$Name, [scriptblock]$Step) {
     $Sync.UiStep = $Name
     # mesure (_OLIVM_PERF=1 seulement) : temps cumulé par étape, écrit toutes les 10 s par Write-PerfTick
     $sw = $(if ($PerfLog) { [Diagnostics.Stopwatch]::StartNew() })
-    try { & $Step; $Sync.UiStep = '' }
+    # étape remise à vide même après une erreur (avant : l'étape en échec restait affichée et le blocage suivant, un clic
+    # par exemple, lui était attribué) ; dernière étape terminée gardée pour le message de blocage
+    try { & $Step }
     catch {
         $m = $_.Exception.Message
         if ($TickErrors[$Name] -ne $m) { $TickErrors[$Name] = $m; Write-FileLog ('Rafraîchissement ({0}) : {1}' -f $Name, $m) 'WARN' }
     }
+    finally { $Sync.UiLast = $Name; $Sync.UiStep = '' }
     if ($sw) { $PerfTick.Steps[$Name] = [double]$PerfTick.Steps[$Name] + $sw.Elapsed.TotalMilliseconds }
 }
 # mesure : temps du minuteur principal (total, par étape) et opérations du fil d'interface par priorité, cumulés sur 10 s
@@ -76,11 +79,11 @@ function Receive-LogQueue {
 # résultats des collectes en arrière-plan : affichés une seule fois par horodatage
 function Update-BgResult {
     $wp = $Sync.WuPending
-    if ($wp -and $wp.Stamp -ne $Sync.WuShown -and $InfoUI.WuPanel) { $Sync.WuShown = $wp.Stamp; Invoke-TickStep 'Windows Update' { Show-WuPending } }
+    if ($wp -and $wp.Stamp -ne $Sync.WuShown -and $InfoUI.WuPanel) { $Sync.WuShown = $wp.Stamp; Invoke-TickStep 'Windows Update (affichage)' { Show-WuPending } }
     $dg = $Sync.Diag
     if ($dg -and $dg.Stamp -ne $Sync.DiagShown) { $Sync.DiagShown = $dg.Stamp; Invoke-TickStep 'diagnostic' { Show-DiagResult $dg } }
     $slow = $Sync.InfoSlow
-    if ($slow -and $slow.Stamp -ne $Sync.InfoShown) { $Sync.InfoShown = $slow.Stamp; Invoke-TickStep 'Accueil' { Show-InfoSlow $slow } }
+    if ($slow -and $slow.Stamp -ne $Sync.InfoShown) { $Sync.InfoShown = $slow.Stamp; Invoke-TickStep 'Accueil (collecte)' { Show-InfoSlow $slow } }
     if ($Sync.InfoBaseDone -and -not $script:BatteryCardDone) { Invoke-TickStep 'carte Disques et batterie' { Update-BatteryCard } }
     if ($Sync.AppxScan -and $AppxList -and $Sync.AppxScan.Stamp -ne $script:AppxShown) {
         $script:AppxShown = $Sync.AppxScan.Stamp
@@ -122,7 +125,8 @@ function Watch-Oem {
             }
         }
     }
-    if ($Sync.Tick % 4 -eq 3 -and ($Sync.OemRunning -or $InfoUI.OemRunShown -or ($Sync.OemResult -and "$($Sync.OemResult.Time)" -ne $InfoUI.OemShown))) {
+    # 1 passage sur 4 (au repos : le seul traité, multiple de 4 ; avant : Tick % 4 = 3, jamais fait fenêtre réduite)
+    if ($Sync.Tick % 4 -eq $(if (Test-TimerIdle) { 0 } else { 3 }) -and ($Sync.OemRunning -or $InfoUI.OemRunShown -or ($Sync.OemResult -and "$($Sync.OemResult.Time)" -ne $InfoUI.OemShown))) {
         $InfoUI.OemShown = "$($Sync.OemResult.Time)"
         Show-OemResult
     }
@@ -163,9 +167,12 @@ function Test-TimerIdle { ($Window.WindowState -eq 'Minimized' -or -not $Window.
 function Test-BgJobTick([int]$Tick, [bool]$Idle) { if ($Idle) { $Tick % 4 -eq 0 } else { $Tick % 4 -eq 2 } }
 # rafraîchissements périodiques : 1 s pour l'essentiel, page visible seulement, rien si la fenêtre est réduite
 function Update-Periodic {
-    $t = $Sync.Tick; $min = $Window.WindowState -eq 'Minimized'
-    if ((Test-BgJobTick $t (Test-TimerIdle)) -and ($BgJobs.Count -or $BgOrphans.Count)) { Invoke-TickStep 'tâches de fond' { Close-BgJob } }
-    if ($t % 4 -eq 1 -and $GpRows.Count) { Invoke-TickStep 'stratégies de groupe' { Update-GpRow } }
+    # fenêtre réduite ou masquée dans la zone de notification (bouton Fermer, démarrage réduit : WindowState reste Normal) :
+    # rien d'affiché à rafraîchir (avant : Accueil et points de restauration relus chaque seconde fenêtre masquée)
+    $t = $Sync.Tick; $idle = Test-TimerIdle; $min = $Window.WindowState -eq 'Minimized' -or -not $Window.IsVisible
+    if ((Test-BgJobTick $t $idle) -and ($BgJobs.Count -or $BgOrphans.Count)) { Invoke-TickStep 'tâches de fond' { Close-BgJob } }
+    # au repos, seul le passage multiple de 4 est traité : étape décalée sur lui (avant : jamais faite fenêtre réduite)
+    if ($t % 4 -eq $(if ($idle) { 0 } else { 1 }) -and $GpRows.Count) { Invoke-TickStep 'stratégies de groupe' { Update-GpRow } }
     if ($t % 4 -eq 0 -and -not $min) { Invoke-TickStep 'points de restauration' { Update-RestoreLast } }
     if ($t % 4 -eq 0) { Invoke-TickStep 'logiciels' { Update-SoftCard } }
     # alertes du poste en notification (toutes les 60 s ; minuteur à 250 ms)
@@ -184,7 +191,7 @@ function Update-Periodic {
         if ($th -ne $Sync.Theme) { Set-Theme $th }
     } }
     if ($t % 4 -ne 0 -or $min) { return }
-    if ($Ui.PageInfo.Visibility -eq 'Visible') { Invoke-TickStep 'Accueil' { Update-Uptime; Update-DiagAge; Update-WuAge; Update-InfoFast } }
+    if ($Ui.PageInfo.Visibility -eq 'Visible') { Invoke-TickStep 'Accueil (rafraîchissement)' { Update-Uptime; Update-DiagAge; Update-WuAge; Update-InfoFast } }
     if ($Ui.PageMaint.Visibility -eq 'Visible') {
         $sig = '{0}|{1}' -f $Sync.CleanSizes.Count, $Sync.CleanScanDone
         if ($sig -ne $Sync.CleanSig -or $t % 20 -eq 0) { $Sync.CleanSig = $sig; Invoke-TickStep 'nettoyage' { Update-CleanSize } }
@@ -206,7 +213,10 @@ function Update-OemFooter {
 function Update-RunProgress {
     if (-not $Sync.Running) { Update-OemFooter; return }
     $pct = [double]$Sync.TaskPct
-    $nT = [math]::Max(1, [int]$Sync.TaskCount); $it = [math]::Max(1, [int]$Sync.TaskIdx)
+    # nettoyage : avancement calculé par élément (les outils lancés dedans, pnputil ou cleanmgr, remettent TaskPct à -1)
+    $cr = $Sync.CleanRun
+    if ($cr -and -not $cr.Done -and $Sync.TaskRes -and $Sync.TaskRes.Id -eq 'Clean') { $pct = [double]$cr.Pct }
+    $nT =[math]::Max(1, [int]$Sync.TaskCount); $it = [math]::Max(1, [int]$Sync.TaskIdx)
     $known = $pct -ge 0
     $Ui.ProgressBar.IsIndeterminate = -not $known
     $Ui.ProgressBar.Value = $(if ($known) { 100 * (($it - 1) + $pct / 100) / $nT } else { 100 * ($it - 1) / $nT })
@@ -248,10 +258,11 @@ function Invoke-MainTick {
     Invoke-TickStep 'journal' { Receive-LogQueue }
     Invoke-TickStep 'informations du poste' { Watch-InfoRequest }
     Update-BgResult
-    Invoke-TickStep 'Windows Update' { Watch-WuSearch }
+    Invoke-TickStep 'Windows Update (recherche)' { Watch-WuSearch }
     Invoke-TickStep 'constructeur' { Watch-Oem }
     Invoke-TickStep 'pied de page' { Update-Footer }
     Update-Periodic
+    if ($Sync.CleanRun) { Invoke-TickStep 'nettoyage en cours' { Update-CleanRun } }
     Invoke-TickStep 'tâches' { Update-RunProgress }
 }
 $Timer.Start()

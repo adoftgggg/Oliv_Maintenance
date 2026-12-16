@@ -146,7 +146,7 @@ function New-NetPage {
         Invoke-ShellCommand "Test-NetConnection -ComputerName '$t' -Port $p -InformationLevel Detailed" 'PS'
     }
     # ---- configuration du poste
-    $body = New-NetCard 'Configuration du poste' 'Cartes, adresses, DNS, routes et connexions' 0xE839
+    $body = New-NetCard 'Configuration réseau' 'Cartes, adresses, DNS, routes et connexions' 0xE839
     $w = [Windows.Controls.WrapPanel]::new(); $w.Margin = New-Thickness 38 0 10 8; [void]$body.Children.Add($w)
     New-NetButton $w 'IPConfig' 'ipconfig /all' { Invoke-ShellCommand 'ipconfig /all' 'CMD' }
     New-NetButton $w 'IP publique' 'Adresse IP publique du poste (api.ipify.org)' { Invoke-ShellCommand "'IP publique : ' + (Invoke-RestMethod -Uri 'https://api.ipify.org' -TimeoutSec 10)" 'PS' 'IP publique' }

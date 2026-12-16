@@ -9,16 +9,20 @@ namespace _OlivM {
 public static class Stress {
     static volatile bool Stop0;
     static DateTime End0;
+    // numéro de génération : les fils d'un test annulé s'arrêtent même si un nouveau test est lancé avant qu'ils n'aient
+    // relu le drapeau (Cancel puis Start dans la foulée : plus de 2 x N fils de charge)
+    static int Gen;
     public static bool Running { get { return !Stop0 && DateTime.Now < End0; } }
     public static int Remaining { get { return Running ? (int)Math.Ceiling((End0 - DateTime.Now).TotalSeconds) : 0; } }
     public static void Start(int seconds) {
+        int g = Interlocked.Increment(ref Gen);
         Stop0 = false; End0 = DateTime.Now.AddSeconds(seconds);
         for (int i = 0; i < Environment.ProcessorCount; i++) {
-            Thread t = new Thread(() => { double x = 1.0001; while (!Stop0 && DateTime.Now < End0) { for (int k = 0; k < 200000; k++) { x = Math.Sqrt(x * 1.0000001 + k) * 0.999999 + Math.Sin(x); } } });
+            Thread t = new Thread(() => { double x = 1.0001; while (!Stop0 && Thread.VolatileRead(ref Gen) == g && DateTime.Now < End0) { for (int k = 0; k < 200000; k++) { x = Math.Sqrt(x * 1.0000001 + k) * 0.999999 + Math.Sin(x); } } });
             t.IsBackground = true; t.Priority = ThreadPriority.BelowNormal; t.Start();
         }
     }
-    public static void Cancel() { Stop0 = true; }
+    public static void Cancel() { Stop0 = true; Interlocked.Increment(ref Gen); }
 }
 // ---------- manettes : « source|n°|nom|boutons (bits)|axes 0-100 séparés par des virgules »
 public static class Pads {
@@ -66,6 +70,8 @@ public static class Bat {
                 DevIf di = new DevIf(); di.cb = Marshal.SizeOf(typeof(DevIf));
                 if (!SetupDiEnumDeviceInterfaces(s, IntPtr.Zero, ref g, i, ref di)) break;
                 int req; SetupDiGetDeviceInterfaceDetail(s, ref di, IntPtr.Zero, 0, out req, IntPtr.Zero);
+                // requête de taille en échec (req = 0) : pas d'écriture hors d'un bloc trop petit
+                if (req < 8) continue;
                 IntPtr det = Marshal.AllocHGlobal(req); string path;
                 try { Marshal.WriteInt32(det, IntPtr.Size == 8 ? 8 : 6); if (!SetupDiGetDeviceInterfaceDetail(s, ref di, det, req, out req, IntPtr.Zero)) continue; path = Marshal.PtrToStringUni(det + 4); } finally { Marshal.FreeHGlobal(det); }
                 using (var h = CreateFileW(path, 0xC0000000u, 3u, IntPtr.Zero, 3u, 0x80u, IntPtr.Zero)) {

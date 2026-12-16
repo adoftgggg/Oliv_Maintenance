@@ -37,17 +37,22 @@ public static class Shell {
     [StructLayout(LayoutKind.Sequential, Pack = 4)] struct PKey { public Guid F; public uint P; public PKey(uint p) { F = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"); P = p; } }
     [StructLayout(LayoutKind.Sequential)] struct PVar { public ushort Vt; public ushort R1, R2, R3; public IntPtr P; public IntPtr P2; }
     [ComImport, Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    interface IPropStore { int GetCount(out uint c); int GetAt(uint i, out PKey k); int GetValue(ref PKey k, out PVar v); int SetValue(ref PKey k, ref PVar v); int Commit(); }
+    // [PreserveSig] : le HRESULT est rendu tel quel (sans lui, .NET ajoute un retour caché et lève une exception)
+    interface IPropStore { [PreserveSig] int GetCount(out uint c); [PreserveSig] int GetAt(uint i, out PKey k); [PreserveSig] int GetValue(ref PKey k, out PVar v); [PreserveSig] int SetValue(ref PKey k, ref PVar v); [PreserveSig] int Commit(); }
     [DllImport("shell32.dll")] static extern int SHGetPropertyStoreForWindow(IntPtr hwnd, ref Guid riid, out IPropStore store);
     [DllImport("ole32.dll")] static extern int PropVariantClear(ref PVar v);
-    static void SetStr(IPropStore s, uint pid, string val) {
+    static int SetStr(IPropStore s, uint pid, string val) {
         PKey k = new PKey(pid); PVar v = new PVar(); v.Vt = 31; v.P = Marshal.StringToCoTaskMemUni(val);
-        try { s.SetValue(ref k, ref v); } finally { PropVariantClear(ref v); }
+        try { return s.SetValue(ref k, ref v); } finally { PropVariantClear(ref v); }
     }
     public static bool SetRelaunch(IntPtr hwnd, string appId, string command, string name, string icon) {
         Guid g = typeof(IPropStore).GUID; IPropStore s;
         if (SHGetPropertyStoreForWindow(hwnd, ref g, out s) != 0 || s == null) return false;
-        try { SetStr(s, 5, appId); SetStr(s, 2, command); SetStr(s, 4, name); SetStr(s, 3, icon); s.Commit(); return true; }
+        try {
+            int hr = SetStr(s, 5, appId); if (hr == 0) hr = SetStr(s, 2, command); if (hr == 0) hr = SetStr(s, 4, name); if (hr == 0) hr = SetStr(s, 3, icon);
+            if (hr == 0) hr = s.Commit();
+            return hr == 0;
+        }
         finally { Marshal.ReleaseComObject(s); }
     }
 }

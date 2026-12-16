@@ -643,7 +643,7 @@ function Set-AppPref($P) {
     # mémorisation désactivée : positions oubliées, comme le choix fait à la main (avant : gardées et reprises à la réactivation)
     try { if ($null -ne $P.Positions) { $WinPos.Enabled = [bool]$P.Positions; if (-not $WinPos.Enabled) { $WinPos.W = @{} }; Save-WindowPositionStore } } catch { Write-Ignored 'Importation : positions' $_ }
     try { if ($null -ne $P.ReduireZone) { $Tray.Min = [bool]$P.ReduireZone }; if ($null -ne $P.FermerReduit) { $Tray.Close = [bool]$P.FermerReduit; $Tray.CloseSet = $true }; if ($null -ne $P.DemarrageReduit) { $Tray.StartMin = [bool]$P.DemarrageReduit }; Save-TraySetting } catch { Write-Ignored 'Importation : zone de notification' $_ }
-    try { if ($null -ne $P.Alertes) { $k = Open-RegKey $CardRegKey $true $true; try { $k.SetValue('AlertesPoste', [int][bool]$P.Alertes, [Microsoft.Win32.RegistryValueKind]::DWord) } finally { $k.Close() } } } catch { Write-Ignored 'Importation : alertes' $_ }
+    try { if ($null -ne $P.Alertes) { [void](Set-AffichageValue 'AlertesPoste' ([int][bool]$P.Alertes)) } } catch { Write-Ignored 'Importation : alertes' $_ }
     try { if ($null -ne $P.MajAuLancement) { [void](Set-UpdAuto ([bool]$P.MajAuLancement)) }; if ($null -ne $P.MajLogiciels) { [void](Set-SoftAuto ([bool]$P.MajLogiciels)) } } catch { Write-Ignored 'Importation : recherches au lancement' $_ }
     try { if ($null -ne $P.OuvertureSession -and [bool]$P.OuvertureSession -ne [bool](Get-AutoStartTask)) { Set-AutoStart ([bool]$P.OuvertureSession) } } catch { Write-UiLog "Importation : ouverture de session - $($_.Exception.Message)" 'WARN' }
     try {

@@ -129,6 +129,8 @@ foreach ($x in @($Sync.SoftMetaIn)) {
     } catch { $null = $_ }
     $out["$($x.K)"] = $m
 }
+# détails sérialisés ici (ConvertTo-Json de toutes les entrées : avant fait sur le fil d'interface), enregistrés à la fin
+try { $o = @{}; foreach ($k in @($out.Keys)) { $o[$k] = $out[$k] }; $Sync.SoftMetaJson = ConvertTo-Json -InputObject $o -Depth 3 } catch { $Sync.SoftMetaJson = $null }
 '@
 # détails manquants (logiciels nouveaux) lus en arrière-plan ; résultat enregistré, vue redessinée
 function Start-SoftMeta {
@@ -139,9 +141,15 @@ function Start-SoftMeta {
     $Sync.SoftMetaIn = $todo; $Sync.SoftIconDir = $SoftIconDir; $Sync.SoftMetaSid = $UserSid; $Sync.SoftMetaProf = $UserProfilePath
     Start-BgJob 'SoftMeta' $SoftMetaScript
 }
+# lignes gardées : la signature de chaque ligne contient ses détails, seules celles dont les détails viennent d'arriver
+# sont reconstruites (avant : toutes les lignes refaites de zéro)
 $BgJobDone['SoftMeta'] = {
-    try { $o = @{}; foreach ($k in @($Sync.SoftMeta.Keys)) { $o[$k] = $Sync.SoftMeta[$k] }; Write-FileAtomic $SoftMetaFile (ConvertTo-Json -InputObject $o -Depth 3) } catch { Write-Ignored 'Enregistrement des détails des logiciels' $_ }
-    $SoftUI.RowCache = @{}; if ($SoftUI.Win) { Update-SoftView }
+    $js = $Sync.SoftMetaJson; $Sync.SoftMetaJson = $null
+    try {
+        if (-not $js) { $o = @{}; foreach ($k in @($Sync.SoftMeta.Keys)) { $o[$k] = $Sync.SoftMeta[$k] }; $js = ConvertTo-Json -InputObject $o -Depth 3 }
+        Write-FileAtomic $SoftMetaFile $js
+    } catch { Write-Ignored 'Enregistrement des détails des logiciels' $_ }
+    if ($SoftUI.Win) { Update-SoftView }
 }
 function Get-SoftMeta($App) { $Sync.SoftMeta[(Get-SoftKey $App)] }
 # logo (image figée, cache par fichier) ; sans logo : icône générique
@@ -252,25 +260,45 @@ function Update-SoftViewBar {
 # Options avancées d'une application du Store (comme Paramètres) : spécifications (éditeur, version, taille de l'application
 # et de ses données), Terminer (processus de l'application), Réparer (réinscription du paquet, données gardées),
 # Réinitialiser (Reset-AppxPackage : données de l'application supprimées). Paquet du compte qui exécute l'application.
-function Get-SoftDirSize([string]$Dir) {
-    $s = [double]0; if (-not $Dir -or -not [IO.Directory]::Exists($Dir)) { return $s }
-    try { foreach ($f in [IO.DirectoryInfo]::new($Dir).EnumerateFiles('*', [IO.SearchOption]::AllDirectories)) { $s += $f.Length } } catch { $null = $_ }
-    $s
+# tailles de l'application et de ses données calculées en arrière-plan (dossiers parcourus en entier : souvent des Go et des
+# dizaines de milliers de fichiers), affichées à leur arrivée dans la fenêtre encore ouverte
+$SoftAdvScript = @'
+$x = $Sync.SoftAdvIn; $res = @{ Gen = $x.Gen }
+foreach ($k in 'App', 'Dat') {
+    $s = [double]0; $d = "$($x[$k])"
+    if ($d -and [IO.Directory]::Exists($d)) { try { foreach ($f in [IO.DirectoryInfo]::new($d).EnumerateFiles('*', [IO.SearchOption]::AllDirectories)) { $s += $f.Length } } catch { $null = $_ } }
+    $res[$k] = $s
+}
+$Sync.SoftAdv = $res
+'@
+$BgJobDone['SoftAdv'] = {
+    $r = $Sync.SoftAdv; $c = $SoftUI.AdvCells
+    if (-not $r -or -not $c -or [int]$r.Gen -ne [int]$c.Gen) { return }
+    $c.App.Text = Format-SoftSize ([long]$r.App); $c.Dat.Text = Format-SoftSize ([long]$r.Dat); $c.Tot.Text = Format-SoftSize ([long]($r.App + $r.Dat))
+    foreach ($t in $c.App, $c.Dat, $c.Tot) { if (-not $t.Text) { $t.Text = '-' } }
 }
 function Show-SoftAdvanced($App) {
     $nm = Get-SoftShortName "$($App.Name)"
-    $pk = @(Get-AppxPackage -ErrorAction SilentlyContinue | Where-Object { "$($_.PackageFamilyName)" -eq "$($App.Pfn)" } | Sort-Object Version -Descending)[0]
-    if (-not $pk) { $pk = @(Get-AppxPackage -AllUsers -ErrorAction SilentlyContinue | Where-Object { "$($_.PackageFamilyName)" -eq "$($App.Pfn)" } | Sort-Object Version -Descending)[0] }
+    # paquet cherché par son nom (filtre natif) plutôt que parmi tous les paquets du compte
+    $pn = ("$($App.Pfn)" -split '_')[0]; if (-not $pn) { $pn = '*' }
+    $pk = @(Get-AppxPackage -Name $pn -ErrorAction SilentlyContinue | Where-Object { "$($_.PackageFamilyName)" -eq "$($App.Pfn)" } | Sort-Object Version -Descending)[0]
+    if (-not $pk) { $pk = @(Get-AppxPackage -AllUsers -Name $pn -ErrorAction SilentlyContinue | Where-Object { "$($_.PackageFamilyName)" -eq "$($App.Pfn)" } | Sort-Object Version -Descending)[0] }
     if (-not $pk) { Show-Info "$nm : paquet introuvable sur ce poste." 'Warn'; return }
     $m = Get-SoftMeta $App
-    $appSz = Get-SoftDirSize "$($pk.InstallLocation)"; $dat = Join-Path $UserProfilePath "AppData\Local\Packages\$($pk.PackageFamilyName)"; $datSz = Get-SoftDirSize $dat
+    $dat = Join-Path $UserProfilePath "AppData\Local\Packages\$($pk.PackageFamilyName)"
     $sp = [Windows.Controls.StackPanel]::new()
     $sec = { param($T, $D) $h = New-Text $T; $h.FontSize = 15; $h.FontWeight = [Windows.FontWeights]::SemiBold; $h.Margin = New-Thickness 0 12 0 4; [void]$sp.Children.Add($h); if ($D) { $d = New-Text $D 'Muted'; $d.TextWrapping = 'Wrap'; $d.Margin = New-Thickness 0 0 0 6; [void]$sp.Children.Add($d) } }
     & $sec 'Spécifications' $null
-    foreach ($kv in @(@('Éditeur', $(if ($m -and $m.Pub) { "$($m.Pub)" } else { "$($pk.Publisher)" -replace '^CN=([^,]+).*$', '$1' })), @('Version', "$($pk.Version)"), @('Application', (Format-SoftSize ([long]$appSz))), @('Données', (Format-SoftSize ([long]$datSz))), @('Utilisation totale', (Format-SoftSize ([long]($appSz + $datSz)))))) {
+    $cells = @{}
+    foreach ($kv in @(@('Éditeur', $(if ($m -and $m.Pub) { "$($m.Pub)" } else { "$($pk.Publisher)" -replace '^CN=([^,]+).*$', '$1' })), @('Version', "$($pk.Version)"), @('Application', 'calcul...'), @('Données', 'calcul...'), @('Utilisation totale', 'calcul...'))) {
         $g = [Windows.Controls.Grid]::new(); foreach ($w in 140, 0) { $cd = [Windows.Controls.ColumnDefinition]::new(); if ($w) { $cd.Width = [Windows.GridLength]::new($w) }; [void]$g.ColumnDefinitions.Add($cd) }
         $a = New-Text $kv[0]; $b = New-Text $(if ($kv[1]) { $kv[1] } else { '-' }) 'Muted'; [Windows.Controls.Grid]::SetColumn($b, 1); [void]$g.Children.Add($a); [void]$g.Children.Add($b); $g.Margin = New-Thickness 0 2 0 2; [void]$sp.Children.Add($g)
+        $cells[$kv[0]] = $b
     }
+    $SoftUI.AdvGen = 1 + [int]$SoftUI.AdvGen
+    $SoftUI.AdvCells = @{ Gen = $SoftUI.AdvGen; App = $cells['Application']; Dat = $cells['Données']; Tot = $cells['Utilisation totale'] }
+    $Sync.SoftAdvIn = @{ Gen = $SoftUI.AdvGen; App = "$($pk.InstallLocation)"; Dat = $dat }
+    try { Start-BgJob 'SoftAdv' $SoftAdvScript } catch { Write-Ignored 'Options avancées (tailles)' $_; foreach ($x in $cells['Application'], $cells['Données'], $cells['Utilisation totale']) { $x.Text = '-' } }
     $mk = { param($T, $Tag) $bt = New-Button $T; $bt.HorizontalAlignment = 'Left'; $bt.Height = 30; $bt.Padding = New-Thickness 14 0 14 0; $bt.Margin = New-Thickness 0 2 0 8; $bt.Tag = @{ K = $Tag; P = $pk; N = $nm }; $bt.Add_Click({ param($s, $e) Invoke-SoftAdvancedAction $s.Tag $s }); [void]$sp.Children.Add($bt) }
     & $sec 'Terminer' 'Fermer immédiatement cette application et ses processus associés.'; & $mk 'Terminer' 'kill'
     & $sec 'Réinitialiser' 'Réparer : l''application est réinscrite si elle ne fonctionne pas correctement. Ses données ne sont pas touchées.'; & $mk 'Réparer' 'repair'
@@ -278,6 +306,7 @@ function Show-SoftAdvanced($App) {
     & $sec 'Autres réglages' 'Autorisations, utilisation de la batterie, applications par défaut : dans Paramètres.'; & $mk 'Ouvrir Paramètres > Applications installées' 'settings'
     [void](Show-Dialog "Options avancées : $nm`n`n$($pk.PackageFamilyName)" 'Info' @(@{ T = 'Fermer'; V = 'x'; C = $true }) $null $null 560 $sp)
     if ($sp.Parent) { $sp.Parent.Content = $null }
+    $SoftUI.AdvCells = $null
 }
 function Invoke-SoftAdvancedAction($T, $Btn) {
     $pk = $T.P; $nm = $T.N
@@ -287,7 +316,7 @@ function Invoke-SoftAdvancedAction($T, $Btn) {
                 $loc = "$($pk.InstallLocation)".TrimEnd('\') + '\'
                 $ps = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { try { $_.Path -and $_.Path.StartsWith($loc, [StringComparison]::OrdinalIgnoreCase) } catch { $false } })
                 foreach ($p in $ps) { try { Stop-Process -Id $p.Id -Force -ErrorAction Stop } catch { $null = $_ } }
-                Write-UiLog ('{0} : {1} processus arrêté(s).' -f $nm, $ps.Count) 'OK'; Show-Toast $(if ($ps.Count) { "$nm fermé" } else { "$nm n'était pas ouvert" })
+                Write-UiLog ('{0} : {1} processus {2}.' -f $nm, $ps.Count, (Get-Plural $ps.Count 'arrêté' 'arrêtés')) 'OK'; Show-Toast $(if ($ps.Count) { "$nm fermé" } else { "$nm n'était pas ouvert" })
             }
             'repair' {
                 if (-not (Confirm-Action "Réparer $nm ?`n`nL'application est fermée puis réinscrite ; ses données sont gardées.")) { return }

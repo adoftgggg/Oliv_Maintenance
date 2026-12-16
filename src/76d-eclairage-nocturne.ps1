@@ -102,7 +102,7 @@ function Save-NightLight($N, [bool]$Settings, [bool]$State) {
 function ConvertTo-NlPct([int]$K) { [int][math]::Round(100 * (6500 - $K) / 5300) }
 function ConvertTo-NlKelvin([int]$P) { [int][math]::Round(6500 - 5300 * $P / 100) }
 function Show-NightLightWindow {
-    if (-not (Test-LangSameUser)) { return }
+    if (-not (Test-SameUser 'Éclairage nocturne' 'Paramètres > Système > Écran > Éclairage nocturne')) { return }
     $n = $null; try { $n = Get-NightLight } catch {
         Write-UiLog "Éclairage nocturne illisible : $($_.Exception.Message)" 'WARN'
         Show-Info "Réglage de l'éclairage nocturne illisible ($($_.Exception.Message)) : réglage dans Paramètres de Windows." 'Warn'
@@ -130,14 +130,14 @@ function Update-NightLightWindow {
         [Windows.Controls.Grid]::SetColumn($Ctl, 1); [void]$g.Children.Add($Ctl); $b.Child = $g; [void]$sp.Children.Add($b) }
     $h = New-Text 'Éclairage nocturne'; $h.FontSize = 18; $h.FontWeight = [Windows.FontWeights]::SemiBold; $h.Margin = New-Thickness 0 0 0 4; [void]$sp.Children.Add($h)
     $d = New-Text 'Couleurs plus chaudes à l''écran le soir, pour mieux dormir.' 'Muted'; $d.Margin = New-Thickness 0 0 0 12; [void]$sp.Children.Add($d)
-    $tg = [Windows.Controls.CheckBox]::new(); $tg.Style = $Window.FindResource('Toggle'); $tg.IsChecked = $n.On
+    $tg = New-Toggle ([bool]($n.On))
     $tg.Add_Click({ param($s, $e) $NlUI.N.On = [bool]$s.IsChecked; Save-NightLightSafe $false $true })
     & $row $(if ($n.On) { 'Activé maintenant' } else { 'Désactivé maintenant' }) $tg ''
     $sl = [Windows.Controls.Slider]::new(); $sl.Minimum = 0; $sl.Maximum = 100; $sl.Width = 200; $sl.Value = ConvertTo-NlPct $n.Temp; $sl.IsMoveToPointEnabled = $true; $sl.VerticalAlignment = 'Center'
     $sl.Add_PreviewMouseLeftButtonUp({ param($s, $e) $NlUI.N.Temp = ConvertTo-NlKelvin ([int]$s.Value); Save-NightLightSafe $true $false })
     $sl.Add_KeyUp({ param($s, $e) $NlUI.N.Temp = ConvertTo-NlKelvin ([int]$s.Value); Save-NightLightSafe $true $false })
     & $row ('Intensité  ({0} %)' -f (ConvertTo-NlPct $n.Temp)) $sl 'Plus à droite = plus chaud (orangé).'
-    $ps = [Windows.Controls.CheckBox]::new(); $ps.Style = $Window.FindResource('Toggle'); $ps.IsChecked = $n.Sched
+    $ps = New-Toggle ([bool]($n.Sched))
     $ps.Add_Click({ param($s, $e) $NlUI.N.Sched = [bool]$s.IsChecked; if ($NlUI.N.Sched -and -not $NlUI.N.Explicit -and $NlUI.N.Sunset[0] -eq 0 -and $NlUI.N.Sunrise[0] -eq 0) { $NlUI.N.Explicit = $true }; Save-NightLightSafe $true $false; Update-NightLightWindow })
     & $row 'Planifier l''éclairage nocturne' $ps ''
     if ($n.Sched) {
@@ -166,8 +166,10 @@ function Update-NightLightWindow {
 function Save-NightLightSafe([bool]$Settings, [bool]$State) {
     try {
         Save-NightLight $NlUI.N $Settings $State
-        # relu : horodatages à jour pour l'écriture suivante, et contrôle que Windows a gardé le réglage
-        Start-Sleep -Milliseconds 300
+        # relu : horodatages à jour pour l'écriture suivante, et contrôle que Windows a gardé le réglage ; attente de
+        # 300 ms sans figer l'interface, fenêtre désactivée pendant ce temps (pas de 2e écriture en même temps)
+        $w = $NlUI.Win; if ($w) { $w.IsEnabled = $false }
+        try { Wait-UiDelay 300 } finally { if ($w) { $w.IsEnabled = $true } }
         $chk = Get-NightLight; $NlUI.N.StateSec = $chk.StateSec; $NlUI.N.SetSec = $chk.SetSec
         Write-UiLog ('Éclairage nocturne : {0}, intensité {1} %, planification {2}.' -f $(if ($NlUI.N.On) { 'activé' } else { 'désactivé' }), (ConvertTo-NlPct $NlUI.N.Temp), $(if ($NlUI.N.Sched) { 'active' } else { 'inactive' })) 'OK'
     } catch { Write-UiLog "Éclairage nocturne : $($_.Exception.Message)" 'ERROR'; Show-Info "Modification impossible : $($_.Exception.Message)" 'Error' }

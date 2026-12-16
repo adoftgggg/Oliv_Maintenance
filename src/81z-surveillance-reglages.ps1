@@ -29,7 +29,10 @@ function Read-TweakReference {
 }
 function Save-TweakReference {
     if (-not $TweakWatch.Checked) { return }   # rien d'écrit avant la comparaison de l'ouverture (sinon les écarts seraient effacés)
-    $vals = [ordered]@{}; foreach ($r in @($TweakRows)) { if ($r.Tweak -and $r.Enabled -and $null -ne $r.Current) { $vals["$($r.Tweak.Id)"] = $r.Current } }
+    # écart signalé et non tranché (ni « Voir et rétablir », ni « Garder ») : valeur de la référence gardée (avant : la
+    # fermeture acceptait l'écart en silence, comme un clic sur « Garder », sans ligne au Journal)
+    $old = @{}; foreach ($d in @($TweakWatch.Diff)) { if ($d -and $d.R) { $old["$($d.R.Tweak.Id)"] = $d.V } }
+    $vals = [ordered]@{}; foreach ($r in @($TweakRows)) { if ($r.Tweak -and $r.Enabled -and $null -ne $r.Current) { $id = "$($r.Tweak.Id)"; $vals[$id] = $(if ($old.ContainsKey($id)) { $old[$id] } else { $r.Current }) } }
     if (-not $vals.Count) { return }
     try { Write-FileAtomic $TweakRefFile (ConvertTo-Json -InputObject ([ordered]@{ Sid = $TweakRefSid; Win = (Get-WinVersionTag); Game = [bool](Get-GameModeOn); Display = "$WinDisplayVer"; Build = $Build; Date = [DateTime]::Now.ToString('o'); Values = $vals }) -Depth 3) }
     catch { Write-Ignored 'Réglages de référence' $_ }
@@ -70,6 +73,17 @@ function Test-TweakReference {
     $winChanged = "$($ref.Win)" -and "$($ref.Win)" -ne (Get-WinVersionTag)
     if ($winChanged) { Write-UiLog ('Windows a été mis à jour depuis la dernière ouverture : {0} (build {1}) > {2} (build {3}).' -f $ref.Display, $ref.Build, $WinDisplayVer, $Build) 'APP' }
     if (-not $diff.Count) { Save-TweakReference; return }
+    # détail pour le diagnostic (fichier seulement) : valeur brute du registre et entrée de la stratégie de groupe locale ;
+    # réglage imposé par une stratégie : signalé dans la ligne du bandeau
+    foreach ($d in $diff) {
+        foreach ($g in @($d.R.Tweak.Reg | Where-Object { $_ -and $_.P })) {
+            try {
+                $raw = Get-RegValue $g.P $g.N; $pe = $(if ($g.P -like 'HKLM\*') { Get-LocalPolicyEntry $g.P.Substring(5) $g.N } else { $null })
+                Write-FileLog ('Réglage modifié hors de l''application : {0}\{1} = {2}{3}' -f $g.P, $g.N, $(if ($null -eq $raw) { '(absente)' } else { "$raw" }), $(if ($pe) { ' ; stratégie de groupe locale : ' + (Format-PolEntryValue $pe) } else { ' ; aucune entrée de stratégie locale' })) 'WARN'
+                if ($pe -and $d.Line -notmatch 'stratégie de groupe') { $d.Line += ' (stratégie de groupe)' }
+            } catch { Write-Ignored 'Réglages modifiés (détail)' $_ }
+        }
+    }
     Write-UiLog ('{0} {1} hors de l''application depuis la dernière ouverture : {2}' -f $diff.Count, (Get-Plural $diff.Count 'réglage modifié' 'réglages modifiés'), (@($diff | ForEach-Object { $_.Line }) -join ' ; ')) 'WARN'
     Show-TweakDriftBanner $diff $(if ($winChanged) { $ref } else { $null })
 }
@@ -86,7 +100,7 @@ function Show-TweakDriftBanner($Diff, $Ref) {
     $sp = [Windows.Controls.StackPanel]::new(); $sp.Orientation = 'Horizontal'; [Windows.Controls.Grid]::SetColumn($sp, 1)
     $b1 = New-Button $(if ($Ref) { 'Réappliquer ma configuration' } else { 'Voir et rétablir' }) 'PrimaryBtn'; $b1.Height = 30; $b1.Margin = New-Thickness 12 0 0 0; $b1.Add_Click({ Restore-TweakReference })
     $b2 = New-Button 'Garder les valeurs actuelles'; $b2.Height = 30; $b2.Margin = New-Thickness 6 0 0 0
-    $b2.Add_Click({ Close-TweakDriftBanner; Save-TweakReference; Write-UiLog 'Réglages modifiés hors de l''application : valeurs actuelles gardées (nouvelle référence).' 'APP'; Show-Toast 'Valeurs actuelles gardées' })
+    $b2.Add_Click({ Close-TweakDriftBanner; $TweakWatch.Diff = @(); Save-TweakReference; Write-UiLog 'Réglages modifiés hors de l''application : valeurs actuelles gardées (nouvelle référence).' 'APP'; Show-Toast 'Valeurs actuelles gardées' })
     [void]$sp.Children.Add($b1); [void]$sp.Children.Add($b2); [void]$g.Children.Add($sp)
     $Ui.BgList.Children.Insert(0, $g); $TweakWatch.Row = $g; $Ui.BgBar.Visibility = 'Visible'
 }

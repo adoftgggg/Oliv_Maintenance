@@ -73,20 +73,6 @@ public static class Ecrans {
         }
         return r.ToArray();
     }
-    // fréquence maximale à la résolution en cours ; renvoie le code de ChangeDisplaySettingsEx (0 = appliqué), 99 = rien à faire
-    public static int SetMaxHz(string dev) {
-        DEVMODE cur = NewMode();
-        if (!EnumDisplaySettings(dev, -1, ref cur)) return -100;
-        DEVMODE best = cur; bool found = false;
-        for (int m = 0; ; m++) {
-            DEVMODE d = NewMode();
-            if (!EnumDisplaySettings(dev, m, ref d)) break;
-            if (d.dmPelsWidth == cur.dmPelsWidth && d.dmPelsHeight == cur.dmPelsHeight && d.dmBitsPerPel == cur.dmBitsPerPel && d.dmDisplayFrequency > best.dmDisplayFrequency) { best = d; found = true; }
-        }
-        if (!found) return 99;
-        DEVMODE n = cur; n.dmDisplayFrequency = best.dmDisplayFrequency; n.dmFields = 0x400000; // DM_DISPLAYFREQUENCY
-        return ChangeDisplaySettingsEx(dev, ref n, IntPtr.Zero, 1, IntPtr.Zero); // CDS_UPDATEREGISTRY
-    }
 
     // modes acceptés par l'écran (couleurs de la résolution en cours) : « largeur|hauteur|Hz », sans doublon
     public static string[] Modes(string dev) {
@@ -132,7 +118,27 @@ public static class Ecrans {
     [DllImport("user32.dll")] static extern int QueryDisplayConfig(uint flags, ref uint np, IntPtr paths, ref uint nm, IntPtr modes, IntPtr topo);
     [DllImport("user32.dll")] static extern int DisplayConfigGetDeviceInfo(IntPtr p);
     [DllImport("user32.dll")] static extern int DisplayConfigSetDeviceInfo(IntPtr p);
-    public static readonly int[] Scales = { 100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500 };
+    // ---------- instantané de la configuration active (chemins et modes, QDC_ONLY_ACTIVE_PATHS) pris avant un changement, et
+    // retour exact à cet état si le changement n'est pas confirmé (avant : mode opposé, pas forcément l'état d'avant)
+    public static byte[][] Save() {
+        uint np, nm; if (GetDisplayConfigBufferSizes(2, out np, out nm) != 0) return null;
+        byte[] p = new byte[np * 72], m = new byte[nm * 64];
+        GCHandle a = GCHandle.Alloc(p, GCHandleType.Pinned), b = GCHandle.Alloc(m, GCHandleType.Pinned);
+        try { if (QueryDisplayConfig(2, ref np, a.AddrOfPinnedObject(), ref nm, b.AddrOfPinnedObject(), IntPtr.Zero) != 0) return null; }
+        finally { a.Free(); b.Free(); }
+        Array.Resize(ref p, (int)np * 72); Array.Resize(ref m, (int)nm * 64);
+        return new byte[][] { p, m };
+    }
+    // 0 = remis ; -100 instantané vide
+    public static int Restore(byte[][] s) {
+        if (s == null || s.Length != 2 || s[0] == null || s[1] == null || s[0].Length == 0) return -100;
+        GCHandle a = GCHandle.Alloc(s[0], GCHandleType.Pinned), b = GCHandle.Alloc(s[1], GCHandleType.Pinned);
+        try {
+            // SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_SAVE_TO_DATABASE | SDC_ALLOW_CHANGES
+            return SetDisplayConfig((uint)(s[0].Length / 72), a.AddrOfPinnedObject(), (uint)(s[1].Length / 64), b.AddrOfPinnedObject(), 0x80 | 0x20 | 0x200 | 0x400);
+        } finally { a.Free(); b.Free(); }
+    }
+    static readonly int[] Scales ={ 100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500 };
     // source (carte + numéro) de l'écran GDI \\.\DISPLAYn ; false si introuvable
     static bool FindSource(string gdi, out uint lo, out int hi, out uint id) {
         lo = 0; hi = 0; id = 0;
@@ -313,7 +319,17 @@ public static class Ecrans {
         IntPtr hm = HMon(gdi); if (hm == IntPtr.Zero) return false;
         uint n; if (!GetNumberOfPhysicalMonitorsFromHMONITOR(hm, out n) || n == 0) return false;
         PHYS[] a = new PHYS[n];
-        try { if (!GetPhysicalMonitorsFromHMONITOR(hm, n, a)) return false; bool ok = true; for (int i = 0; i < n; i++) ok &= SetMonitorBrightness(a[i].h, (uint)v); return ok; }
+        // v en % de la plage de l'écran (comme la lecture de Brightness) : min + (max - min) x v / 100 (avant : v écrit
+        // tel quel, faux sur un écran de plage 0..50 ou 0..255)
+        try {
+            if (!GetPhysicalMonitorsFromHMONITOR(hm, n, a)) return false; bool ok = true; int p = Math.Max(0, Math.Min(100, v));
+            for (int i = 0; i < n; i++) {
+                uint mn, cu, mx; uint w = (uint)p;
+                if (GetMonitorBrightness(a[i].h, out mn, out cu, out mx) && mx > mn) w = (uint)(mn + Math.Round((mx - mn) * p / 100.0));
+                ok &= SetMonitorBrightness(a[i].h, w);
+            }
+            return ok;
+        }
         finally { try { DestroyPhysicalMonitors(n, a); } catch { } }
     }
 }

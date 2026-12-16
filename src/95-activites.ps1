@@ -77,28 +77,55 @@ function Show-ErrorBanner([string]$Msg) {
     $ErrBanner.Row.ToolTip = $Msg
     $Ui.BgBar.Visibility = 'Visible'
 }
-# Surveillance de l'interface : un fil de fond vérifie chaque seconde que la fenêtre répond (horodatage posé par le
-# minuteur de l'interface) ; blocage de plus de 2 s consigné avec l'étape en cours (avertissement, ou erreur au-delà de
-# 10 s), pour repérer et corriger chaque traitement trop long fait dans l'interface
+# Surveillance de l'interface : un fil de fond vérifie toutes les 500 ms que la fenêtre répond (battement posé par le
+# minuteur de l'interface) ; blocage de plus de 2 s consigné avec l'étape en cours (avertissement, erreur au-delà de
+# 10 s), pour repérer et corriger chaque traitement trop long fait dans l'interface.
+# Horloge monotone partagée (Stopwatch, $Sync.UiWatch) : un changement d'heure (synchronisation, heure d'hiver) n'est plus
+# un blocage. Le fil de surveillance contrôle aussi son propre retard : en retard lui-même (veille, veille moderne,
+# processus suspendu ou privé de processeur), ce n'est pas un blocage de l'interface ; les battements d'avant sont
+# ignorés jusqu'au suivant (numéro d'époque).
+$Sync.UiWatch = [Diagnostics.Stopwatch]::StartNew()
 $WatchdogScript = @'
+$sw = $Sync.UiWatch; $prev = $sw.Elapsed.TotalSeconds
 while (-not $Sync.InfoStop) {
     Start-Sleep -Milliseconds 500
-    $p = $Sync.UiPing; if (-not $p) { continue }
-    $late = ([DateTime]::Now - $p).TotalSeconds
-    if ($late -gt 2 -and -not $Sync.UiFreeze) { $Sync.UiFreeze = @{ Start = $p; Step = "$($Sync.UiStep)" } }
+    $now = $sw.Elapsed.TotalSeconds; $gap = $now - $prev; $prev = $now
+    if ($gap -gt 1.5) { $Sync.UiPingEpoch = 1 + [int]$Sync.UiPingEpoch; continue }
+    $p = $Sync.UiPingT; if ($null -eq $p -or [int]$Sync.UiPingEpochSeen -ne [int]$Sync.UiPingEpoch) { continue }
+    if ($now - $p -gt 2 -and -not $Sync.UiFreeze) { $Sync.UiFreeze = @{ Start = $p; Step = "$($Sync.UiStep)"; Page = "$($Sync.ShownPage)"; Last = "$($Sync.UiLast)" } }
 }
 '@
 function Watch-UiFreeze {
-    $now = [DateTime]::Now; $f = $Sync.UiFreeze
+    $now = $Sync.UiWatch.Elapsed.TotalSeconds; $f = $Sync.UiFreeze
     if ($f) {
-        $Sync.UiFreeze = $null; $d = ($now - $f.Start).TotalSeconds
+        $Sync.UiFreeze = $null; $d = $now - [double]$f.Start
         # blocages de l'interface : plus signalés à l'écran (ni Journal ni bandeau), demande de l'utilisateur ; consignés dans
-        # le fichier journal seulement, avec l'étape en cours, pour repérer les traitements trop longs (avant : mesure gardée
-        # dans $Sync.UiFreezeLast, lue nulle part)
-        try { Write-FileLog ('Interface bloquée {0:N1} s{1}' -f $d, $(if ($f.Step) { " ($($f.Step))" } else { '' })) 'WARN' } catch { $null = $_ }
+        # le fichier journal seulement, avec l'étape en cours, l'onglet, l'état de la fenêtre et la dernière étape terminée
+        try {
+            Write-FileLog ('Interface bloquée {0:N1} s ({1} ; onglet {2} ; fenêtre {3} ; dernière étape terminée : {4})' -f $d,
+                $(if ($f.Step) { $f.Step } else { 'hors minuteur, opération non repérée' }), $(if ($f.Page) { $f.Page } else { '-' }),
+                $(if (-not $Window.IsVisible) { 'masquée' } elseif ($Window.WindowState -eq 'Minimized') { 'réduite' } else { 'affichée' }),
+                $(if ($f.Last) { $f.Last } else { '-' })) $(if ($d -gt 10) { 'ERROR' } else { 'WARN' })
+        } catch { $null = $_ }
     }
-    $Sync.UiPing = $now
+    # passage du minuteur : plus aucune opération en cours (clic ou touche repérés avant, terminés)
+    $Sync.UiPingT = $now; $Sync.UiPingEpochSeen = [int]$Sync.UiPingEpoch; $Sync.UiStep = ''
 }
+# opération du fil d'interface hors minuteur (clic, touche) : repérée pour le message de blocage (fichier seulement) ;
+# gestionnaires « tunnel » de la fenêtre, exécutés avant ceux des boutons, remis à vide par le passage suivant du minuteur
+$Window.AddHandler([Windows.UIElement]::PreviewMouseLeftButtonDownEvent, [Windows.Input.MouseButtonEventHandler]{
+    param($s, $e)
+    try {
+        $o = $e.OriginalSource; $n = 0
+        while ($o -and -not ($o -is [Windows.Controls.Primitives.ButtonBase]) -and $n -lt 40) {
+            $o = $(if ($o -is [Windows.Media.Visual] -or $o -is [Windows.Media.Media3D.Visual3D]) { [Windows.Media.VisualTreeHelper]::GetParent($o) } elseif ($o -is [Windows.DependencyObject]) { [Windows.LogicalTreeHelper]::GetParent($o) } else { $null }); $n++
+        }
+        if ($o -is [Windows.Controls.Primitives.ButtonBase]) {
+            $Sync.UiStep = 'clic sur « {0} » (onglet {1})' -f $(if ($o.Content -is [string]) { $o.Content } elseif ($o.ToolTip -is [string]) { $o.ToolTip } elseif ($o.Name) { $o.Name } else { $o.GetType().Name }), $Sync.ShownPage
+        }
+    } catch { $null = $_ }
+}, $true)
+$Window.Add_PreviewKeyDown({ param($s, $e) $Sync.UiStep = 'touche {0} (onglet {1})' -f $e.Key, $Sync.ShownPage })
 function Remove-BgActivity([string]$Key) {
     $a = $Activities[$Key]; if (-not $a) { return }
     [void]$Ui.BgList.Children.Remove($a.Row); $Activities.Remove($Key)

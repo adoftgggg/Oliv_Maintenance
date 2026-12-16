@@ -519,10 +519,7 @@ function Add-TweakCardCore([string]$Page, $LeftPanel, $RightPanel, [string[]]$Ri
                 $dd.Add_Click({ param($s, $e) Show-ChoiceMenu $s })
                 [void]$r.Host.Children.Add($dd); $r.Dropdown = $dd
             } else {
-                $tg = [Windows.Controls.CheckBox]::new()
-                $tg.Style = $Window.FindResource('Toggle')
-                $tg.DataContext = $r
-                $tg.Add_Click($ToggleClick)
+                $tg = New-Toggle $false $ToggleClick; $tg.DataContext = $r
                 [void]$r.Host.Children.Add($tg)
                 $r.Toggle = $tg
             }
@@ -792,7 +789,7 @@ function Update-StartupList {
     $bk = $(if ($ia) { switch ($ia.Level) { 'Élevé' { 'ErrFgBrush' } 'Moyen' { 'WarnFgBrush' } default { 'OkFgBrush' } } } else { 'MutedBrush' })
     $ra.Badge.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, $bk); $ra.BadgeText.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $bk)
     $ra.Badge.ToolTip = $(if ($ia) { 'Mesuré par Windows aux dernières ouvertures de session : {0} ms de processeur, {1} lus ou écrits sur le disque.' -f $ia.CpuMs, (Format-SizeUi $ia.Disk) } else { 'Windows n''a pas de mesure pour l''application aux dernières ouvertures de session.' })
-    $ta = [Windows.Controls.CheckBox]::new(); $ta.Style = $Window.FindResource('Toggle'); $ta.IsChecked = [bool](Get-AutoStartTask)
+    $ta = New-Toggle ([bool](Get-AutoStartTask))
     $ta.Add_Click({ param($s, $e) if (-not (Switch-AutoStart ([bool]$s.IsChecked))) { $s.IsChecked = -not $s.IsChecked } })
     [void]$ra.Host.Children.Add($ta); $AutoRowUI.Toggle = $ta
     [void]$StartupList.Children.Add($ra.Row)
@@ -815,16 +812,14 @@ function Update-StartupList {
         # dernière mesure si Windows l'a encore), sinon « non mesuré » comme le Gestionnaire des tâches
         $r.Impact = $(if ($im) {
                 @{ Text = "Impact $($im.Level.ToLower())"; Brush = $(switch ($im.Level) { 'Élevé' { 'ErrFgBrush' } 'Moyen' { 'WarnFgBrush' } default { 'OkFgBrush' } })
-                   Tip = ('Mesuré par Windows aux dernières ouvertures de session ({0} relevé(s)) : {1} ms de processeur, {2} lus ou écrits sur le disque. Élevé : plus de 1 s ou 3 Mo ; moyen : 300 ms à 1 s ou 300 Ko à 3 Mo.' -f $im.N, $im.CpuMs, (Format-SizeUi $im.Disk)) }
+                   Tip = ('Mesuré par Windows aux dernières ouvertures de session ({0} {3}) : {1} ms de processeur, {2} lus ou écrits sur le disque. Élevé : plus de 1 s ou 3 Mo ; moyen : 300 ms à 1 s ou 300 Ko à 3 Mo.' -f $im.N, $im.CpuMs, (Format-SizeUi $im.Disk), (Get-Plural ([int]$im.N) 'relevé' 'relevés')) }
             } else {
                 @{ Text = 'Impact non mesuré'; Brush = 'MutedBrush'
                    Tip = $(if ($e.Enabled) { 'Windows n''a pas encore mesuré ce programme : mesure à la prochaine ouverture de session (ou programme lancé par un autre).' } else { 'Programme désactivé : il ne se lance plus à l''ouverture de session, Windows ne peut donc pas le mesurer. Pas d''impact tant qu''il reste désactivé.' }) }
             })
         Set-Badge $r 'idle'
         $r.Key = "S|$($e.Approved)|$($e.ValueName)|$UserSid"
-        $tg = [Windows.Controls.CheckBox]::new()
-        $tg.Style = $Window.FindResource('Toggle'); $tg.IsChecked = $e.Enabled; $tg.DataContext = $r
-        $tg.Add_Click($ToggleClick)
+        $tg = New-Toggle ([bool]$e.Enabled) $ToggleClick; $tg.DataContext = $r
         $r.Toggle = $tg
         [void]$r.Host.Children.Add($tg)
         $del = [Windows.Controls.Button]::new()

@@ -297,6 +297,40 @@
         </Setter.Value>
       </Setter>
     </Style>
+    <!-- bouton radio : même gabarit que TaskCheck, rond (avant : aspect Windows d'origine, blanc en thème sombre) -->
+    <Style x:Key="TaskRadio" TargetType="RadioButton">
+      <Setter Property="Foreground" Value="{DynamicResource FgBrush}"/>
+      <Setter Property="Margin" Value="0,3"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="RadioButton">
+            <StackPanel Orientation="Horizontal" Background="Transparent">
+              <Border x:Name="Box" Width="18" Height="18" CornerRadius="9" BorderThickness="1.5"
+                      BorderBrush="{DynamicResource CheckBorderBrush}" Background="{DynamicResource PanelBrush}"
+                      VerticalAlignment="{TemplateBinding VerticalContentAlignment}">
+                <Ellipse x:Name="Dot" Width="8" Height="8" Fill="{DynamicResource OnAccentBrush}" Visibility="Collapsed"/>
+              </Border>
+              <ContentPresenter Margin="8,0,0,0" VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
+            </StackPanel>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+              </Trigger>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="Box" Property="Background" Value="{DynamicResource AccentBrush}"/>
+                <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                <Setter TargetName="Dot" Property="Visibility" Value="Visible"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter Property="Opacity" Value="0.6"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
 
     <Style x:Key="Toggle" TargetType="CheckBox">
       <Setter Property="Foreground" Value="{DynamicResource FgBrush}"/>
@@ -739,10 +773,28 @@
                 <StackPanel x:Name="CleanTree" Margin="12,0,14,8"/>
               </ScrollViewer>
               <Border Grid.Row="2" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Padding="18,8">
-                <Grid>
-                  <TextBlock TextWrapping="Wrap" x:Name="CleanFree" Style="{StaticResource Muted}" FontSize="13"/>
-                  <TextBlock TextWrapping="Wrap" x:Name="CleanSel" Style="{StaticResource Muted}" FontSize="13" HorizontalAlignment="Right"/>
-                </Grid>
+                <StackPanel>
+                  <!-- nettoyage en cours puis bilan : avancement réel et état de chaque élément (71-nettoyage.ps1, Update-CleanRun) -->
+                  <StackPanel x:Name="CleanRunBox" Visibility="Collapsed" Margin="0,2,0,10">
+                    <Grid>
+                      <TextBlock x:Name="CleanRunTitle" FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,90,0" VerticalAlignment="Center"/>
+                      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                        <TextBlock x:Name="CleanRunPct" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource HeadBrush}" VerticalAlignment="Center"/>
+                        <Button x:Name="CleanRunClose" Content="&#xE711;" Style="{StaticResource IconBtn}" Width="26" Height="26" FontSize="10" Margin="6,0,-6,0" ToolTip="Masquer le bilan du nettoyage" Visibility="Collapsed"/>
+                      </StackPanel>
+                    </Grid>
+                    <ProgressBar x:Name="CleanRunBar" Height="8" Margin="0,6,0,4" Minimum="0" Maximum="100"
+                                 Foreground="{DynamicResource AccentBrush}" Background="{DynamicResource BgBrush}" BorderThickness="0"/>
+                    <TextBlock TextWrapping="Wrap" x:Name="CleanRunInfo" Style="{StaticResource Muted}" FontSize="13"/>
+                    <ScrollViewer MaxHeight="260" VerticalScrollBarVisibility="Auto" Margin="0,6,0,0">
+                      <StackPanel x:Name="CleanRunList"/>
+                    </ScrollViewer>
+                  </StackPanel>
+                  <Grid>
+                    <TextBlock TextWrapping="Wrap" x:Name="CleanFree" Style="{StaticResource Muted}" FontSize="13"/>
+                    <TextBlock TextWrapping="Wrap" x:Name="CleanSel" Style="{StaticResource Muted}" FontSize="13" HorizontalAlignment="Right"/>
+                  </Grid>
+                </StackPanel>
               </Border>
             </Grid>
           </Border>
@@ -1233,7 +1285,7 @@
                 </StackPanel>
                 <StackPanel VerticalAlignment="Center">
                   <DockPanel><TextBlock Text="&#xE756;" Style="{StaticResource CardIcon}" DockPanel.Dock="Left"/><TextBlock Text="Terminal" Style="{StaticResource Section}"/></DockPanel>
-                  <TextBlock x:Name="ShellInfo" Style="{StaticResource Muted}" Margin="30,4,0,0" TextWrapping="Wrap" Text="Commandes exécutées en administrateur sur ce poste"/>
+                  <TextBlock Style="{StaticResource Muted}" Margin="30,4,0,0" TextWrapping="Wrap" Text="Commandes exécutées en administrateur sur ce poste"/>
                 </StackPanel>
               </DockPanel>
               <TextBox x:Name="ShellOut" Grid.Row="1" IsReadOnly="True" FontFamily="Consolas" FontSize="13" Padding="10,8" TextWrapping="NoWrap"

@@ -153,7 +153,7 @@ function Remove-DirLink([string]$Path, [switch]$Deep) {
 # écart de l'arborescence (chemin et motif) ou chaîne vide ; contrôle natif commun avec le lanceur (AppDir.Check)
 $AppDirIssue = ''
 function Test-AppDirTree([string]$Path) {
-    try { "$([_OlivM.AppDir]::Check($Path, 20000))" } catch { "$Path : contrôle impossible ($($_.Exception.Message))" }
+    try { "$([_OlivM.AppDir]::Check($Path, 200000))" } catch { "$Path : contrôle impossible ($($_.Exception.Message))" }
 }
 function Protect-AppDir([string]$Path) {
     if (Test-PathLink $Path) { Remove-PathLink $Path }

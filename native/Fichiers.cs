@@ -46,7 +46,7 @@ public static class SafeFs {
     [DllImport("ntdll.dll")] static extern int RtlNtStatusToDosError(int status);
 
     // chemin pour les API Win32 : préfixe \\?\ (chemins longs, aucune réinterprétation du nom)
-    public static string Long(string p) {
+    static string Long(string p) {
         if (p.StartsWith(@"\\?\")) return p;
         if (p.StartsWith(@"\\")) return @"\\?\UNC\" + p.Substring(2);
         return @"\\?\" + p;

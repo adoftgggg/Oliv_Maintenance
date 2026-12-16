@@ -88,7 +88,16 @@ function Set-ChildWindow($W, [string]$Name) {
     try {
         if ($Window.WindowState -eq 'Normal') {
             $W.Left = $Window.Left + [math]::Max([double]0, ($Window.ActualWidth - $W.Width) / 2)
-            $W.Top  = $Window.Top + [math]::Max([double]0, ($Window.ActualHeight - $W.Height) / 2)
+            # hauteur calculée d'après le contenu (SizeToContent, Height = NaN) : position provisoire sur la fenêtre
+            # principale, puis centrage une fois la taille connue (avant : Top = NaN, fenêtre placée par Windows, parfois
+            # sur un autre écran)
+            if ([double]::IsNaN($W.Height)) {
+                $W.Top = $Window.Top + 80
+                $W.Add_ContentRendered({ param($s, $e)
+                    if ($s.Resources.Contains('_olivmCentered') -or $Window.WindowState -ne 'Normal') { return }
+                    $s.Resources['_olivmCentered'] = $true
+                    $s.Top = $Window.Top + [math]::Max([double]0, ($Window.ActualHeight - $s.ActualHeight) / 2) })
+            } else { $W.Top = $Window.Top + [math]::Max([double]0, ($Window.ActualHeight - $W.Height) / 2) }
         } else { $W.WindowStartupLocation = 'CenterScreen' }
     } catch { $W.WindowStartupLocation = 'CenterScreen' }
 }

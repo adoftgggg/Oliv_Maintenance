@@ -54,7 +54,7 @@ public static class ProcMon {
         }, IntPtr.Zero);
         return set;
     }
-    public static string Describe(string path) {
+    static string Describe(string path) {
         if (string.IsNullOrEmpty(path)) return "";
         string d;
         if (descs.TryGetValue(path, out d)) return d;

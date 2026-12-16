@@ -71,7 +71,7 @@ function Update-PadTest {
             }
             $TestUI.PadW["$($p.Src)$($p.I)"] = @{ Btn = $bl; Ax = $al }
         }
-        $n = New-TT 'Bouton encadré en vert : déjà testé. Sticks au repos : barres vers 50 %.' 'Muted'; $n.FontSize = 12; $n.Margin = New-Thickness 0 10 0 0; [void]$b.Children.Add($n)
+        $n = New-TT 'Bouton encadré en vert : déjà testé. Sticks au repos : barres vers 50 %.' 'Muted'; $n.Margin = New-Thickness 0 10 0 0; [void]$b.Children.Add($n)
     }
     foreach ($p in $pads) {
         $w = $TestUI.PadW["$($p.Src)$($p.I)"]; if (-not $w) { continue }
@@ -112,7 +112,8 @@ function Show-MicTest {
 }
 function Start-MicMeter([string]$Id) {
     $TestUI.MicMaxSeen = 0
-    $rc = [_OlivM.Son]::MicStart($Id)
+    # échec natif (exception COM) : même message que le refus, plus d'erreur remontée au gestionnaire global
+    $rc = -1; try { $rc = [_OlivM.Son]::MicStart($Id) } catch { Write-Ignored 'Test du micro' $_ }
     if ($rc -ne 0) { Write-UiLog ('Test du micro : ouverture refusée (0x{0:X8}).' -f $rc) 'WARN'; if ($TestUI.MicTxt) { $TestUI.MicTxt.Text = ('Micro inaccessible (code 0x{0:X8}) : autorisation Micro coupée dans Confidentialité, ou utilisé en mode exclusif par une autre application.' -f $rc) } }
 }
 
@@ -120,8 +121,9 @@ function Start-MicMeter([string]$Id) {
 # qui l'ont utilisée (dernière utilisation), aperçu dans l'application Caméra de Windows
 function Show-CamTest {
     if ($TestUI.Cam -and $TestUI.Cam.W.IsVisible) { $TestUI.Cam.W.Activate(); return }
-    $t = New-TestWindow 'Test de la webcam' 680 { [_OlivM.Cam]::Stop() }; $TestUI.Cam = $t; $b = $t.Body
-    # aperçu : caméra au choix (Media Foundation), image affichée dans la zone noire ; IR (Windows Hello) proposée aussi
+    $t = New-TestWindow 'Test de la webcam' 680 { [_OlivM.CamProxy]::Stop(0) }; $TestUI.Cam = $t; $b = $t.Body
+    # aperçu : caméra au choix (Media Foundation, dans un processus séparé : native\CameraApercu.cs), image affichée dans la
+    # zone noire ; IR (Windows Hello) proposée aussi
     $names = @(); try { $names = @([_OlivM.Cam]::List()) } catch { $names = @() }
     if ($names.Count) {
         $items = @(for ($i = 0; $i -lt $names.Count; $i++) { @{ L = $names[$i]; V = $i } })
@@ -136,7 +138,8 @@ function Show-CamTest {
         $t.Timer.Interval = [TimeSpan]::FromMilliseconds(33); $t.Timer.Add_Tick({ Update-CamFrame }); $t.Timer.Start()
         Start-CamPreview ([int]$def.V)
     }
-    $cams = @(); try { $cams = @(Get-PnpDevice -PresentOnly -ErrorAction Stop | Where-Object { $_.Class -in 'Camera', 'Image' }) } catch { $cams = @() }
+    # classes filtrées à la source (avant : tous les périphériques lus puis filtrés, ~1,9 s)
+    $cams = @(); try { $cams = @(Get-PnpDevice -PresentOnly -Class Camera, Image -ErrorAction Stop) } catch { $cams = @() }
     $h = New-TT 'Caméras'; $h.FontWeight = [Windows.FontWeights]::SemiBold; $h.Margin = New-Thickness 0 0 0 4; [void]$b.Children.Add($h)
     if (-not $cams.Count) { [void]$b.Children.Add((New-TT 'Aucune caméra détectée (débranchée, désactivée dans le BIOS ou interrupteur physique).' 'Warn')) }
     foreach ($c in $cams) { $x = New-TT ('{0}  ·  {1}' -f $c.FriendlyName, $(if ($c.Status -eq 'OK') { 'fonctionne' } elseif ($c.Status -eq 'Error') { 'désactivée ou en erreur' } else { "$($c.Status)" })) $(if ($c.Status -eq 'OK') { '' } else { 'Warn' }); [void]$b.Children.Add($x) }
@@ -212,9 +215,17 @@ function Show-KeyTest {
 function Set-KeyTestState($E, [bool]$Down) {
     $k = $(if ($E.Key -eq 'System') { $E.SystemKey } elseif ($E.Key -eq 'ImeProcessed') { $E.ImeProcessedKey } else { $E.Key })
     $vk = [Windows.Input.KeyInterop]::VirtualKeyFromKey($k)
-    # Alt Gr = Ctrl gauche + Alt droite envoyés par Windows : Ctrl gauche non compté comme testé dans ce cas
     if ($k -eq 'RightAlt') { $vk = 0xA5 }
     $E.Handled = $true
+    # Alt Gr = Ctrl gauche + Alt droite envoyés par Windows au même instant : Ctrl gauche n'est pas compté comme testé
+    # (état d'avant remis, et son relâchement simulé ignoré)
+    if ($k -eq 'LeftCtrl' -and $Down) { $TestUI.CtrlAt = $E.Timestamp; $TestUI.CtrlSeenBefore = $TestUI.KeySeen.ContainsKey(0xA2) }
+    if ($k -eq 'RightAlt' -and $Down -and $null -ne $TestUI.CtrlAt -and $TestUI.CtrlAt -eq $E.Timestamp) {
+        $TestUI.FakeCtrl = $true; $TestUI.CtrlAt = $null
+        if (-not $TestUI.CtrlSeenBefore) { [void]$TestUI.KeySeen.Remove(0xA2) }
+        Set-KeyLook 0xA2 $false ([bool]$TestUI.CtrlSeenBefore)
+    }
+    if ($k -eq 'LeftCtrl' -and -not $Down -and $TestUI.FakeCtrl) { $TestUI.FakeCtrl = $false; Set-KeyLook 0xA2 $false ([bool]$TestUI.CtrlSeenBefore); return }
     $l = $TestUI.Keys[[int]$vk]
     if ($Down -and -not $TestUI.KeySeen.ContainsKey([int]$vk)) { $TestUI.KeySeen[[int]$vk] = 1 }
     if ($l) {
@@ -228,20 +239,32 @@ function Set-KeyTestState($E, [bool]$Down) {
     $ok = @($TestUI.KeySeen.Keys | Where-Object { $TestUI.Keys.ContainsKey($_) }).Count
     $TestUI.KeyInfo.Text = 'Touches testées : {0} sur {1}{2}' -f $ok, $tot, $(if ($Down -and -not $l) { "   ·   dernière touche hors schéma : $k" } else { '' })
 }
+# aspect d'une touche du schéma : enfoncée (accent) ou non ; contour vert si déjà testée
+function Set-KeyLook([int]$Vk, [bool]$Down, [bool]$Seen) {
+    foreach ($x in @($TestUI.Keys[$Vk])) {
+        if (-not $x) { continue }
+        $x.B.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, $(if ($Down) { 'AccentBrush' } else { 'PanelBrush' }))
+        $x.T.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $(if ($Down) { 'OnAccentBrush' } else { 'FgBrush' }))
+        $x.B.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, $(if ($Seen) { 'OkFgBrush' } else { 'LineBrush' }))
+    }
+}
 # texte : style Muted, ou Warn (couleur d'avertissement)
 function New-TT([string]$Text, [string]$Kind) {
     if ($Kind -eq 'Warn') { $t = New-Text $Text; $t.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'WarnFgBrush'); return $t }
     New-Text $Text $Kind
 }
 
-# image : copie de la dernière image lue (fil Media Foundation) dans un WriteableBitmap, ~30 fois par seconde
+# image : la caméra est lue dans un processus d'aperçu séparé (C-05 : une violation d'accès dans le pilote n'arrête plus que
+# ce processus) ; dernière image recopiée de la mémoire partagée dans un WriteableBitmap, ~30 fois par seconde
 function Start-CamPreview([int]$Idx) {
-    $TestUI.CamSeq = 0; $TestUI.CamBmp = $null; $TestUI.CamImg.Source = $null; $TestUI.CamMsg.Text = 'Démarrage de la caméra...'; $TestUI.CamAt = [DateTime]::Now
-    [_OlivM.Cam]::Start($Idx)
+    $TestUI.CamSeq = 0; $TestUI.CamBmp = $null; $TestUI.CamImg.Source = $null; $TestUI.CamMsg.Text = 'Démarrage de la caméra...'; $TestUI.CamAt = [DateTime]::Now; $TestUI.CamEnd = $false
+    $err = [_OlivM.CamProxy]::Start($Idx, $NativeDll)
+    if ($err) { $TestUI.CamEnd = $true; $TestUI.CamMsg.Text = "Aperçu impossible : $err"; Write-UiLog "Webcam : aperçu impossible ($err)." 'WARN' }
 }
 function Update-CamFrame {
+    if ($TestUI.CamEnd) { return }
     $sq = [int]$TestUI.CamSeq; $w = 0; $h = 0
-    $px = [_OlivM.Cam]::Frame([ref]$sq, [ref]$w, [ref]$h)
+    $px = [_OlivM.CamProxy]::Frame([ref]$sq, [ref]$w, [ref]$h)
     if ($px) {
         $TestUI.CamSeq = $sq
         if (-not $TestUI.CamBmp -or $TestUI.CamBmp.PixelWidth -ne $w -or $TestUI.CamBmp.PixelHeight -ne $h) { $TestUI.CamBmp = [Windows.Media.Imaging.WriteableBitmap]::new($w, $h, 96, 96, [Windows.Media.PixelFormats]::Bgr32, $null); $TestUI.CamImg.Source = $TestUI.CamBmp }
@@ -249,6 +272,14 @@ function Update-CamFrame {
         if ($TestUI.CamMsg.Text) { $TestUI.CamMsg.Text = '' }
         return
     }
-    $d = [_OlivM.Cam]::Diag
+    $d = [_OlivM.CamProxy]::Diag()
+    $st = [_OlivM.CamProxy]::State()
+    # processus d'aperçu arrêté seul : plantage (pilote de la caméra) ou lancement impossible ; l'application continue
+    if ($st -ge 3) {
+        $TestUI.CamEnd = $true; $TestUI.CamImg.Source = $null; $code = [_OlivM.CamProxy]::ExitCode()
+        if ($st -eq 3) { $TestUI.CamMsg.Text = 'L''aperçu de la caméra s''est arrêté (pilote de la caméra).'; Write-UiLog ('Webcam : l''aperçu s''est arrêté (pilote de la caméra, code 0x{0:X8}) ; application non touchée.' -f $code) 'WARN' }
+        else { $TestUI.CamMsg.Text = 'Aperçu impossible : le processus d''aperçu n''a pas pu démarrer.'; Write-UiLog ('Webcam : processus d''aperçu non démarré (code 0x{0:X8}).' -f $code) 'WARN' }
+        return
+    }
     if ($d -and $d -ne 'démarrage' -and -not $TestUI.CamImg.Source -and $TestUI.CamMsg.Text -notlike 'Aperçu impossible*') { $TestUI.CamMsg.Text = "Aperçu impossible : $d"; Write-UiLog "Webcam : aperçu impossible ($d)." 'WARN' }
 }

@@ -1,7 +1,8 @@
 # Logiciels : vue « Mes applications / Mettre à jour » (liste, sélection, lignes, états, historique)
+$SoftOrphanTip = 'Logiciel absent du poste : entrée de désinstallation restée dans le registre (clic droit > Retirer l''entrée)'
 function Initialize-SoftView {
     $w = [Windows.Markup.XamlReader]::Load([System.Xml.XmlNodeReader]::new([xml]$SoftXaml))
-    foreach ($n in 'FBloat', 'Stop', 'Go', 'Head', 'FUpd', 'FAll', 'FExcl', 'FHist', 'H0', 'H1', 'H2', 'H3', 'FindBox', 'SumBox', 'SumTot', 'SumWg', 'SumMs', 'SumNo', 'PWg', 'PMs', 'PNo', 'Find', 'FindHint', 'Scroll', 'List', 'Hint', 'Empty', 'HintIcon', 'HintLink', 'Prog', 'HistClear', 'RunStop', 'Run', 'Status') {
+    foreach ($n in 'FBloat', 'Stop', 'Go', 'Head', 'FUpd', 'FAll', 'FExcl', 'FHist', 'H0', 'H1', 'H2', 'H3', 'FindBox', 'SumBox', 'SumTot', 'SumWg', 'SumMs', 'SumNo', 'PWg', 'PMs', 'PNo', 'Find', 'FindHint', 'Scroll', 'List', 'Hint', 'Empty', 'HintIcon', 'HintLink', 'Prog', 'HistClear', 'Run', 'Status') {
         $SoftUI[$n] = $w.FindName($n)
     }
     Register-IdleBar $SoftUI.Prog
@@ -53,7 +54,6 @@ function Initialize-SoftView {
         } 'search' { if ($SoftUI.Filter -eq 'All') { Start-SoftSearch -ListOnly } else { Start-SoftSearch } } default { Set-AppsMode 'Mine' } }
     })
     $SoftUI.Stop.Add_Click({ Stop-SoftSearch })
-    $SoftUI.RunStop.Add_Click({ Stop-SoftUpgrade })
     $SoftUI.HistClear.Add_Click({ Clear-SoftHistory })
     # un seul bouton de mise à jour : sélection si des lignes sont en surbrillance, sinon toutes les mises à jour non exclues
     # (Mes applications : actions sur chaque ligne et clic droit, pas de bouton en bas)
@@ -85,7 +85,7 @@ function Initialize-SoftView {
         }
         elseif ($e.Key -eq 'Escape') { $SoftUI.SelSet.Clear(); Update-SoftSelection; $e.Handled = $true }
     })
-    Update-SoftView
+    # vue dessinée par Set-SoftScope, appelé juste après par Set-AppsMode (avant : une vue complète de plus ici)
 }
 # sélection multiple (lignes en surbrillance) : ensemble de clés, ordre d'affichage pour Maj+clic
 # nom court pour les boutons et titres : sans numéro de version ni architecture (« Microsoft Visual C++ v14 Redistributable (x86) »
@@ -113,9 +113,10 @@ function Set-SoftScope([string]$Mode) {
         if ($Mode -eq 'Upd' -and -not $SoftUI.Searched -and -not $Sync.WgRunning) {
             $r = $Sync.WgResult; $fresh = $false
             if ($r -and -not $r.Error) { try { $fresh = ([DateTime]::Now - [DateTime](Get-SoftSearchStamp $r)).TotalHours -lt 12 } catch { $fresh = $false } }
-            if ($fresh) { $SoftUI.Searched = $true } else { Start-SoftSearch }
+            if ($fresh) { $SoftUI.Searched = $true } else { Start-SoftSearch -NoView }
         }
-        elseif ($Mode -eq 'Mine' -and (-not $Sync.WgResult -or -not $SoftUI.ListRead -or ([DateTime]::Now - $SoftUI.ListRead).TotalMinutes -ge 2)) { Start-SoftSearch -ListOnly }
+        # liste relue au plus toutes les 10 min (les tâches qui installent ou désinstallent la relisent déjà à leur fin)
+        elseif ($Mode -eq 'Mine' -and (-not $Sync.WgResult -or -not $SoftUI.ListRead -or ([DateTime]::Now - $SoftUI.ListRead).TotalMinutes -ge 10)) { Start-SoftSearch -ListOnly -NoView }
     }
     if ($SoftUI.SelSet -and $SoftUI.SelSet.Count) { $SoftUI.SelSet.Clear(); Update-SoftSelection }
     Update-SoftView
@@ -136,18 +137,29 @@ function Select-SoftRange($Key) {
     foreach ($i in ([math]::Min($a, $b))..([math]::Max($a, $b))) { [void]$SoftUI.SelSet.Add($SoftUI.Order[$i]) }
     Update-SoftSelection
 }
+# surbrillance d'une ligne (ou carte) selon la sélection
+function Set-SoftRowLook($R, [bool]$On) {
+    if ($On) {
+        $R.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'BtnBrush')
+        $R.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'AccentBrush')
+    }
+    # carte (vignettes, grille) : fond et contour de carte remis ; ligne : transparents
+    elseif ($R.Uid -eq 'tile') { $R.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'BgBrush'); $R.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'LineBrush') }
+    else { $R.Background = [Windows.Media.Brushes]::Transparent; $R.BorderBrush = [Windows.Media.Brushes]::Transparent }
+}
+# sélection : seules les lignes entrées ou sorties de la sélection sont repeintes (ensemble précédent gardé) ; toutes les
+# lignes après une nouvelle vue (autre table $SoftUI.Rows) ou à la fin de sa construction ($SoftUI.SelAll)
 function Update-SoftSelection {
     if ($SoftUI.Rows) {
-        foreach ($k in @($SoftUI.Rows.Keys)) {
-            $r = $SoftUI.Rows[$k]
-            if ($SoftUI.SelSet.Contains($k)) {
-                $r.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'BtnBrush')
-                $r.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'AccentBrush')
-            }
-            # carte (vignettes, grille) : fond et contour de carte remis ; ligne : transparents
-            elseif ($r.Uid -eq 'tile') { $r.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'BgBrush'); $r.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'LineBrush') }
-            else { $r.Background = [Windows.Media.Brushes]::Transparent; $r.BorderBrush = [Windows.Media.Brushes]::Transparent }
+        $all = $SoftUI.SelAll -or -not $SoftUI.SelShown -or -not [object]::ReferenceEquals($SoftUI.SelRows, $SoftUI.Rows)
+        if ($all) {
+            foreach ($k in @($SoftUI.Rows.Keys)) { Set-SoftRowLook $SoftUI.Rows[$k] $SoftUI.SelSet.Contains($k) }
+        } else {
+            foreach ($k in @($SoftUI.SelShown)) { if (-not $SoftUI.SelSet.Contains($k) -and $SoftUI.Rows.ContainsKey($k)) { Set-SoftRowLook $SoftUI.Rows[$k] $false } }
+            foreach ($k in @($SoftUI.SelSet)) { if (-not $SoftUI.SelShown.Contains($k) -and $SoftUI.Rows.ContainsKey($k)) { Set-SoftRowLook $SoftUI.Rows[$k] $true } }
         }
+        $SoftUI.SelAll = $false; $SoftUI.SelRows = $SoftUI.Rows
+        $SoftUI.SelShown = [Collections.Generic.HashSet[string]]::new([string[]]@($SoftUI.SelSet))
     }
     Update-SoftStatus
 }
@@ -422,26 +434,6 @@ function Update-SoftRunRow {
         }
     }
 }
-# arrêt : après le logiciel en cours (sûr) ou tout de suite (winget et l'installeur arrêtés : installation possiblement incomplète)
-function Stop-SoftUpgrade {
-    if (-not (Test-SoftUpgrading) -or $Sync.Cancel) { return }
-    $cur = $Sync.SoftRun.Items["$($Sync.SoftRun.Cur)"]; $nm = $(if ($cur) { Get-SoftShortName $cur.Name } else { 'le logiciel en cours' })
-    $rest = @($Sync.SoftRun.Items.Values | Where-Object { $_.State -eq 'wait' }).Count
-    $msg = "Interrompre les mises à jour ?`n`n{0} : mise à jour en cours. {1}" -f $nm, $(if ($rest) { "$rest $(Get-Plural $rest 'autre logiciel reste' 'autres logiciels restent') à mettre à jour." } else { 'C''est le dernier logiciel de la liste.' })
-    # file d'attente vidée par l'interruption (Complete-Run), dans les deux cas
-    if ($RunQueue.Count) { $msg += "`n`n" + (Get-QueueNote) }
-    $r = Show-Dialog $msg 'Warn' @(
-        @{ T = "Interrompre après $nm"; V = 'after' },
-        @{ T = 'Interrompre maintenant'; V = 'now'; S = 'WarnBtn' },
-        @{ T = 'Continuer'; V = $null; S = 'PrimaryBtn'; D = $true; C = $true }) $null 'Interrompre maintenant arrête winget et l''installeur en cours : le logiciel peut rester partiellement installé et devra être réinstallé.'
-    if ($r -eq 'after') { $Sync.Cancel = $true; Write-UiLog "Mises à jour des logiciels : arrêt demandé après $nm." 'WARN' }
-    elseif ($r -eq 'now') {
-        $Sync.Cancel = $true; $Sync.Aborted = $true
-        if ($Sync.ChildPid) { & "$env:windir\System32\taskkill.exe" /PID $Sync.ChildPid /T /F 2>&1 | Out-Null }
-        Write-UiLog "Mises à jour des logiciels interrompues pendant $nm." 'WARN'
-    }
-    Update-SoftStatus
-}
 function Update-SoftStatus {
     if (-not $SoftUI.Win) { return }
     $run = [bool]$Sync.WgRunning -and -not $Sync.WgCancel
@@ -454,7 +446,6 @@ function Update-SoftStatus {
     $SoftUI.Prog.Visibility = $(if ($Sync.WgRunning) { 'Visible' } else { 'Collapsed' })
     # mise à jour : avancement réel (logiciels terminés + étape du logiciel en cours), bouton d'arrêt à la place du bouton principal
     $SoftUI.Prog.IsIndeterminate = -not $upg; if ($upg) { $SoftUI.Prog.Value = [math]::Max([double]0, [double]$Sync.TaskPct) }
-    $SoftUI.RunStop.Visibility = 'Collapsed'
     $SoftUI.Run.Visibility = $(if ($upg -or $SoftUI.Filter -eq 'Hist') { 'Collapsed' } else { 'Visible' })
     # onglet Historique : bouton de purge à la place du bouton de mise à jour (grisé si l'historique est vide)
     $SoftUI.HistClear.Visibility = $(if ($SoftUI.Filter -eq 'Hist' -and -not $upg) { 'Visible' } else { 'Collapsed' })
@@ -477,10 +468,13 @@ function Update-SoftStatus {
     if (-not $SoftUI.Run.IsEnabled) {
         $SoftUI.Run.ToolTip = $(if ($Sync.WgRunning) { 'Recherche des mises à jour en cours' } else { 'Aucune mise à jour à installer' })
     }
-    # Mes applications : actions sur chaque ligne (et clic droit pour la sélection multiple), pas de bouton en bas
-    foreach ($e in @($SoftUI.RowCache.Values)) { if ($e -and $e.Acts) { Set-SoftActEnabled $e } }
+    # Mes applications : actions sur chaque ligne (et clic droit pour la sélection multiple), pas de bouton en bas ; boutons
+    # des lignes repris seulement quand l'état d'occupation change (avant : toutes les lignes à chaque clic et chaque seconde
+    # de recherche). Ligne créée ou réutilisée : état posé par Set-SoftRowMode
+    $bs = '{0}|{1}' -f (Test-SoftActBusy $true), (Test-SoftActBusy $false)
+    if ($SoftUI.ActSig -ne $bs) { $SoftUI.ActSig = $bs; foreach ($e in @($SoftUI.RowCache.Values)) { if ($e -and $e.Acts) { Set-SoftActEnabled $e } } }
     if ($SoftUI.Filter -eq 'All') { $SoftUI.Run.Visibility = 'Collapsed' }
-    $st = $(if ($Sync.WgRunning) { $(if ($Sync.WgCancel) { 'Arrêt de la recherche...' } else { 'Recherche en cours  ·  {0:mm\:ss}  ·  {1}' -f ([DateTime]::Now - $Sync.WgStart), $Sync.WgStatus }) }
+    $st = $(if ($Sync.WgRunning) { $(if ($Sync.WgCancel) { 'Arrêt de la recherche...' } else { 'Recherche en cours  ·  {0}  ·  {1}' -f (Format-Elapsed ([DateTime]::Now - $Sync.WgStart)), $Sync.WgStatus }) }
         elseif ($upg) { Get-SoftRunSummary $true }
         elseif (-not $r) { 'Aucun inventaire.' }
         elseif ($r.Error) { 'Recherche impossible : ' + $r.Error }
@@ -619,7 +613,9 @@ function Get-SoftRowEntry($App, [bool]$Avail) {
     $k = Get-SoftKey $App; $ex = [bool]$SoftExcl[$k]
     # liste détaillée (Mes applications, affichage Liste) : logo, version · éditeur · date, taille
     $rich = $SoftUI.Filter -eq 'All' -and $SoftUI.View -eq 'List'; $meta = Get-SoftMeta $App
-    $sig = '{0}|{1}|{2}|{3}|{4}|{5}|{6}|{7}|{8}|{9}' -f $App.Name, $ex, $App.From, $App.To, $App.SrcLabel, $App.Unknown, $App.Orphan, $App.Id, $rich, [bool]$meta
+    # détails compris (logo, taille, date, éditeur) : seules les lignes dont les détails ont changé sont reconstruites à
+    # l'arrivée de la tâche SoftMeta
+    $sig = '{0}|{1}|{2}|{3}|{4}|{5}|{6}|{7}|{8}|{9}' -f $App.Name, $ex, $App.From, $App.To, $App.SrcLabel, $App.Unknown, $App.Orphan, $App.Id, $rich, $(if ($meta) { '{0}|{1}|{2}|{3}' -f $meta.Icon, $meta.Size, $meta.Date, $meta.Pub } else { '' })
     $e = $SoftUI.RowCache[$k]
     if ($e -and $e.Sig -eq $sig) {
         # réutilisation : colonne DISPONIBLE selon l'onglet, cellule SOURCE / ÉTAT remise à l'état de l'inventaire
@@ -628,7 +624,8 @@ function Get-SoftRowEntry($App, [bool]$Avail) {
         $c4.Text = Get-SoftSrcText $App
         $c4.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $(if ($App.Orphan) { 'WarnFgBrush' } else { 'MutedBrush' }))
         $c4.FontWeight = [Windows.FontWeights]::Normal
-        $c4.ToolTip = $(if ($App.Match) { "Rattaché par le nom au paquet winget $($App.Id)" } else { $null })
+        # infobulle d'une entrée orpheline gardée (avant : effacée dès le 2e affichage de la ligne)
+        $c4.ToolTip = $(if ($App.Match) { "Rattaché par le nom au paquet winget $($App.Id)" } elseif ($App.Orphan) { $SoftOrphanTip } else { $null })
         # données de la ligne remplacées par celles de l'inventaire actualisé (actions, double clic, menu)
         $e.Row.DataContext = $App; foreach ($b in $e.Acts.Children) { $b.DataContext = $App }
         Set-SoftRowMode $e
@@ -687,7 +684,7 @@ function Get-SoftRowEntry($App, [bool]$Avail) {
         $c3.ToolTip = 'Version installée non détectable : mise à jour possible à la demande (réinstallation de la dernière version)'
     }
     $c4 = New-Text (Get-SoftSrcText $App) 'Muted'; [Windows.Controls.Grid]::SetColumn($c4, 3); $SoftUI.SrcCells["$($App.Id)"] = $c4
-    if ($App.Orphan) { $c4.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'WarnFgBrush'); $c4.ToolTip = 'Logiciel absent du poste : entrée de désinstallation restée dans le registre (clic droit > Retirer l''entrée)' }
+    if ($App.Orphan) { $c4.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'WarnFgBrush'); $c4.ToolTip = $SoftOrphanTip }
     if ($App.Match) { $c4.ToolTip = "Rattaché par le nom au paquet winget $($App.Id)" }
     $c5 = New-Text $(if ($ex) { 'exclu' } else { '' }) 'Muted'; [Windows.Controls.Grid]::SetColumn($c5, 4)
     foreach ($x in $c2, $c3, $c4, $c5) { $x.VerticalAlignment = 'Center'; $x.TextWrapping = 'NoWrap'; $x.TextTrimming = 'CharacterEllipsis' }
@@ -727,11 +724,12 @@ function Get-SoftRowEntry($App, [bool]$Avail) {
     $SoftUI.RowCache[$k] = $e
     $e
 }
-# ajout de lignes à la liste (au plus $Max), depuis la file de la vue courante
-function Add-SoftRow($Todo, [bool]$Avail, [int]$Max) {
-    $n = 0
+# ajout de lignes à la liste (au plus $Max, et au plus $Ms millisecondes si $Ms > 0 : au moins une ligne), depuis la file
+# de la vue courante
+function Add-SoftRow($Todo, [bool]$Avail, [int]$Max, [int]$Ms = 0) {
+    $n = 0; $sw = [Diagnostics.Stopwatch]::StartNew()
     $tiles = $SoftUI.Filter -eq 'All' -and $SoftUI.View -in 'Tiles', 'Table' -and $SoftUI.TileHost; $big = $SoftUI.View -eq 'Tiles'
-    while ($Todo.Count -and $n -lt $Max) {
+    while ($Todo.Count -and $n -lt $Max -and ($Ms -le 0 -or $n -eq 0 -or $sw.ElapsedMilliseconds -lt $Ms)) {
         $a = $Todo.Dequeue(); $e = $(if ($tiles) { New-SoftTile $a $big } else { Get-SoftRowEntry $a $Avail })
         if ($tiles) { [void]$SoftUI.TileHost.Children.Add($e.Row) } else { [void]$SoftUI.List.Children.Add($e.Row) } $SoftUI.Rows[$e.Key] = $e.Row; $SoftUI.SrcCells["$($a.Id)"] = $e.C4; $n++
         Update-WinTextZoom $SoftUI.Win $e.Row
@@ -758,7 +756,10 @@ function Update-SoftView {
     # sécurité (inventaire enregistré par une version précédente) : correspondance en double d'un paquet déjà géré par winget écartée
     $own = @{}; foreach ($x in $apps) { if (-not $x.Match -and $x.Src) { $own["$($x.Id)"] = 1 } }
     $apps = @($apps | Where-Object { -not ($_.Match -and $own.ContainsKey("$($_.Id)")) })
-    $upd = @($apps | Where-Object { $_.To -and $_.Src -and -not $SoftExcl[(Get-SoftKey $_)] })
+    # mises à jour comptées comme Get-SoftUpdate (bouton « Installer tout », onglet Applications) : version installée inconnue
+    # à part ($updUnk), affichées dans l'onglet Mises à jour mais pas comptées (avant : « Mises à jour (7) », « Installer tout (4) »)
+    $upd = @($apps | Where-Object { $_.To -and $_.Src -and -not $_.Unknown -and -not $SoftExcl[(Get-SoftKey $_)] })
+    $updUnk = @($apps | Where-Object { $_.To -and $_.Src -and $_.Unknown -and -not $SoftExcl[(Get-SoftKey $_)] })
     $exc = @($apps | Where-Object { $SoftExcl[(Get-SoftKey $_)] })
     $hist = @(Get-SoftHistory)
     $SoftUI.FUpd.Content = 'Mises à jour ({0})' -f $upd.Count
@@ -821,7 +822,7 @@ function Update-SoftView {
     } else { $SoftUI.SumTot.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'FgBrush') }
     if ($isUpd -and -not $done) {
         $uMs = @($upd | Where-Object { $kind[(Get-SoftKey $_)] -eq 'ms' }).Count; $uWg = $upd.Count - $uMs
-        $SoftUI.SumTot.Text = '{0} {1}' -f $upd.Count, (Get-Plural $upd.Count 'mise à jour disponible' 'mises à jour disponibles')
+        $SoftUI.SumTot.Text = ('{0} {1}' -f $upd.Count, (Get-Plural $upd.Count 'mise à jour disponible' 'mises à jour disponibles')) + $(if ($updUnk.Count) { '  ·  + {0} à version inconnue (réinstallation à la demande)' -f $updUnk.Count } else { '' })
         $SoftUI.SumWg.Text = '{0} par winget' -f $uWg; $SoftUI.SumMs.Text = '{0} par le Microsoft Store' -f $uMs
     } elseif (-not $done) {
         $SoftUI.SumTot.Text = '{0} sur {1} {2}' -f ($nWg + $nMs), $apps.Count, (Get-Plural ($nWg + $nMs) 'logiciel géré' 'logiciels gérés')
@@ -836,14 +837,14 @@ function Update-SoftView {
         $pb.ToolTip = $(if ($isAll) { "$($pb.Uid)" } else { $null })
     }
     # Mes applications : pas d'encart de répartition (winget / Store / non géré)
-    $SoftUI.SumBox.Visibility = $(if ($done -or ($apps.Count -and $isUpd -and $upd.Count)) { 'Visible' } else { 'Collapsed' })
+    $SoftUI.SumBox.Visibility = $(if ($done -or ($apps.Count -and $isUpd -and ($upd.Count + $updUnk.Count))) { 'Visible' } else { 'Collapsed' })
     if ($isAll -and $SoftUI.SrcFilter) { $SoftUI.SrcFilter = $null }
     $SoftUI.H3.Parent.ColumnDefinitions[3].Width = [Windows.GridLength]::new($(if ($isAll) { 250 } else { 170 }))
     $SoftUI.H1.Text = $(if ($isHist) { 'VERSION AVANT' } else { 'VERSION INSTALLÉE' })
     $SoftUI.H2.Text = $(if ($isHist) { 'VERSION APRÈS' } else { 'DISPONIBLE' })
     $SoftUI.H3.Text = Get-SoftColTitle $isHist $false
     if ($isHist) { $SoftUI.H2.Parent.ColumnDefinitions[2].Width = [Windows.GridLength]::new(150); Show-SoftHistory $hist; return }
-    $show = $(switch ($SoftUI.Filter) { 'Upd' { $upd } 'Excl' { $exc } default { $apps } })
+    $show = $(switch ($SoftUI.Filter) { 'Upd' { @($upd) + @($updUnk) } 'Excl' { $exc } default { $apps } })
     # colonne DISPONIBLE seulement dans l'onglet Mises à jour (Tous / Exclus : simple inventaire)
     $avail = $SoftUI.Filter -eq 'Upd'
     $SoftUI.H2.Parent.ColumnDefinitions[2].Width = [Windows.GridLength]::new($(if ($avail) { 150 } else { 0 }))
@@ -873,17 +874,18 @@ function Update-SoftView {
         foreach ($k in @($SoftUI.RowCache.Keys)) { if (-not $live.ContainsKey($k)) { $SoftUI.RowCache.Remove($k) } }
     }
     foreach ($a in $show) { [void]$SoftUI.Order.Add((Get-SoftKey $a)) }
-    # affichage progressif : 40 premières lignes tout de suite, la suite par lots de 60 quand l'interface est libre
-    # (une vue plus récente, filtre ou recherche, annule les lots restants)
+    # affichage progressif : un écran tout de suite (40 lignes, 80 ms au plus), la suite par tranches de 35 ms quand
+    # l'interface est libre (avant : lots de 60 lignes, plusieurs centaines de ms sans rendu ni saisie) ; une vue plus
+    # récente, filtre ou recherche, annule les tranches restantes
     $SoftUI.Gen = 1 + [int]$SoftUI.Gen; $gen = $SoftUI.Gen
     $todo = [Collections.Generic.Queue[object]]::new(); foreach ($a in $show) { $todo.Enqueue($a) }
-    Add-SoftRow $todo $avail 40
+    Add-SoftRow $todo $avail 40 80
     if ($todo.Count) {
         $SoftUI.Next = {
             if ($SoftUI.Gen -ne $gen -or -not $SoftUI.Win) { return }
-            Add-SoftRow $todo $avail 60
+            Add-SoftRow $todo $avail 1000 35
             if ($todo.Count) { [void]$SoftUI.Win.Dispatcher.BeginInvoke([Action]$SoftUI.Next, [Windows.Threading.DispatcherPriority]::Background) }
-            else { Update-SoftRunRow; Update-SoftSelection }
+            else { Update-SoftRunRow; $SoftUI.SelAll = $true; Update-SoftSelection }
         }.GetNewClosure()
         [void]$SoftUI.Win.Dispatcher.BeginInvoke([Action]$SoftUI.Next, [Windows.Threading.DispatcherPriority]::Background)
     }

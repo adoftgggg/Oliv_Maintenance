@@ -35,18 +35,23 @@ public static class DirScan {
     // WinSxS à System32, Program Files... : comptés à chaque nom, l'analyse annonçait plus d'octets lus que d'occupés
     // (321 Go lus pour 285 Go occupés) et la progression restait bloquée à 99 %
     static HashSet<long> Seen = new HashSet<long>();
-    public static long HardLinks;
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     struct FileOp { public IntPtr Hwnd; public uint Func; public string From; public string To; public ushort Flags; [MarshalAs(UnmanagedType.Bool)] public bool Aborted; public IntPtr Mappings; public string Title; }
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
     static extern int SHFileOperation(ref FileOp op);
     // FO_DELETE, FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT | FOF_NO_CONNECTED_ELEMENTS (+ FOF_ALLOWUNDO pour la corbeille) ;
     // 0 = succès. FOF_NO_CONNECTED_ELEMENTS : sans lui, supprimer « page.html » emportait aussi le dossier « page_files » voisin
-    // (éléments liés de l'Explorateur), jamais montré dans la confirmation
+    // (éléments liés de l'Explorateur), jamais montré dans la confirmation. Corbeille : FOF_WANTNUKEWARNING en plus, l'Explorateur
+    // demande avant de supprimer définitivement un élément qui ne peut pas aller dans la corbeille (trop volumineux, volume
+    // sans corbeille) ; refus = 1223 (opération annulée)
+    // Emplacement protégé (limite commune SafeFs.Protected : profils, dossiers connus, Windows...) : refusé ici aussi, quel
+    // que soit l'appelant (5 = accès refusé). Le contrôle du chemin réel reste fait par l'appelant juste avant.
     public static int Delete(string path, bool recycle) {
+        if (SafeFs.Protected(path) != null) return 5;
         FileOp op = new FileOp(); op.Func = 3; op.From = path + "\0\0";
-        op.Flags = (ushort)(0x0010 | 0x0400 | 0x0004 | 0x2000 | (recycle ? 0x0040 : 0));
-        return SHFileOperation(ref op);
+        op.Flags = (ushort)(0x0010 | 0x0400 | 0x0004 | 0x2000 | (recycle ? 0x0040 | 0x4000 : 0));
+        int rc = SHFileOperation(ref op);
+        return rc == 0 && op.Aborted ? 1223 : rc;
     }
     public static long Scanned; public static long Bytes; public static long Denied; public static long Cloud;
     // avancement : dossiers de 1er niveau terminés / total (analyse d'un dossier) ; octets lus (analyse d'un lecteur)
@@ -58,7 +63,7 @@ public static class DirScan {
     // Cancel remis à zéro par l'appelant avant le lancement (Start-TreeScan) et non plus ici : une annulation demandée pendant
     // la préparation (lecture du type de disque, 1 à 3 s) était effacée et l'analyse complète tournait quand même
     public static DirNode Scan(string root, int degree) {
-        lock (Seen) Seen.Clear(); HardLinks = 0;
+        lock (Seen) Seen.Clear();
         Scanned = 0; Bytes = 0; Denied = 0; Cloud = 0; Degree = Math.Max(1, degree); TopTotal = 0; TopDone = 0;
         DirNode n = new DirNode(); n.Root = root; n.Name = root; n.IsDir = true;
         Walk(n, 0);
@@ -111,7 +116,7 @@ public static class DirScan {
                             else {
                                 long id = Marshal.ReadInt64(e, 96);
                                 bool dup; lock (Seen) dup = !Seen.Add(id);
-                                if (dup) { sz = 0; Interlocked.Increment(ref HardLinks); }
+                                if (dup) sz = 0;
                             }
                             DirNode f = new DirNode(); f.Name = name; f.Parent = node; f.Size = sz; f.Files = 1;
                             files.Add(f); fc++; fb += sz;

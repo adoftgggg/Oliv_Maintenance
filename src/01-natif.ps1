@@ -1,4 +1,7 @@
 $AppClock = [Diagnostics.Stopwatch]::StartNew()
+# lancement par une tâche planifiée en priorité basse (tâche d'ouverture de session enregistrée avant la 1.21.36) : processus
+# remis en priorité normale (le processeur seulement ; la tâche est réenregistrée par Update-AutoStart)
+& { try { $p = [Diagnostics.Process]::GetCurrentProcess(); if ($p.PriorityClass -in 'Idle', 'BelowNormal') { $p.PriorityClass = 'Normal' } } catch { $null = $_ } }
 # Mesure des performances (tools\Measure-Performance.ps1) : repères horodatés (heure UTC, nom, détail) écrits seulement si
 # la variable d'environnement _OLIVM_PERF vaut 1, dans le dossier d'état réservé aux administrateurs (jamais un chemin
 # fourni de l'extérieur : l'application tourne en administrateur). Sans la variable : aucune écriture, coût nul.

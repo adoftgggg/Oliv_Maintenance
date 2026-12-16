@@ -30,6 +30,8 @@ function V($x) { if ($null -eq $x -or "$x" -eq '') { 'n/d' } else { $x } }
 function Get-SmartLow($Raw) { if ($null -eq $Raw) { return $null }; [uint64]$Raw -band 0xFFFFFFFFL }
 # espace libre en octets (pas d'arrondi en Go : un gain de quelques Mo doit rester visible)
 function Get-FreeSpace { try { [double]([IO.DriveInfo]::new($SysLetter).AvailableFreeSpace) } catch { [double]0 } }
+# temps écoulé « mm:ss », « h:mm:ss » au-delà d'une heure (même fonction que dans l'interface)
+function Format-Elapsed($T) { $s = [TimeSpan]$T; if ($s.TotalHours -ge 1) { '{0}:{1:mm\:ss}' -f [int][math]::Floor($s.TotalHours), $s } else { '{0:mm\:ss}' -f $s } }
 # jamais « 0 Ko » : $Zero pour une taille nulle, octets sous 1 Ko
 function Format-Size {
     param([double]$Bytes, [string]$Zero = 'néant')
@@ -56,8 +58,9 @@ function Clear-Folder {
     catch { $x = $_.Exception; if ($x.InnerException) { $x = $x.InnerException }; Write-TaskLog "Dossier ignoré : $Path ($($x.Message))." 'WARN'; return [double]0 }
     # éléments dont le chemin réel sortait du dossier (jonction posée pendant le nettoyage) : jamais supprimés
     if ($r[2]) { Write-TaskLog ('{0} : {1} {2} (jonction ou lien posé pendant le nettoyage).' -f $Path, $r[2], (Get-Plural $r[2] 'élément ignoré' 'éléments ignorés')) 'WARN' }
-    # éléments restants (fichiers ouverts par une application, droits) : comptés pour le journal de la tâche
-    $script:ClearLeft += @(Get-ChildItem -LiteralPath $Path -Force -ErrorAction SilentlyContinue).Count
+    # éléments restants (fichiers ouverts par une application, droits) : nombre exact rendu par SafeFs.Remove (avant : 1er
+    # niveau recompté, un dossier gardé avec 300 fichiers verrouillés comptait pour 1)
+    $script:ClearLeft += [int]$r[1]
     $after = Get-DirSize $Path
     # fichiers écrits pendant le nettoyage par d'autres processus (Temp) : pas de « Libéré » négatif
     [double][math]::Max([double]0, $before - $after)

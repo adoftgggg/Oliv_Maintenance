@@ -53,7 +53,7 @@ function Request-Run([hashtable]$Item) {
         return (Start-RunItem $Item)
     }
     $RunQueue.Add($Item)
-    Write-UiLog ("Mis en file d'attente : {0} (position {1}, lancé à la fin de ce qui est en cours)." -f $Item.Label, $RunQueue.Count) 'APP'
+    Write-UiLog ("En file d'attente : {0} (position {1}, lancement à la fin de ce qui est en cours)." -f $Item.Label, $RunQueue.Count) 'APP'
     Show-Toast ("En file d'attente : {0}" -f $Item.Label)
     Update-QueueInfo
     $true
@@ -205,7 +205,7 @@ function Update-QueueWindow {
 function Move-RunQueueItem([int]$From, [int]$To) {
     if ($From -eq $To -or $From -lt 0 -or $To -lt 0 -or $From -ge $RunQueue.Count -or $To -ge $RunQueue.Count) { return }
     $it = $RunQueue[$From]; $RunQueue.RemoveAt($From); $RunQueue.Insert($To, $it)
-    Write-UiLog ("File d'attente : {0} déplacé en position {1}." -f $it.Label, ($To + 1)) 'APP'
+    Write-UiLog ("File d'attente : « {0} » passe en position {1}." -f $it.Label, ($To + 1)) 'APP'
     Update-QueueInfo; Update-QueueWindow
 }
 # file modifiée à la volée : $Dir -1 monte, 1 descend, 0 retire
@@ -214,11 +214,11 @@ function Edit-RunQueue([int]$Index, [int]$Dir) {
     $it = $RunQueue[$Index]
     if ($Dir -eq 0) {
         $RunQueue.RemoveAt($Index)
-        Write-UiLog ("File d'attente : {0} retiré." -f $it.Label) 'APP'; Show-Toast ('Retiré de la file : {0}' -f $it.Label)
+        Write-UiLog ("Retrait de la file d'attente : {0}." -f $it.Label) 'APP'; Show-Toast ('Retrait de la file : {0}' -f $it.Label)
     } else {
         $j = $Index + $Dir; if ($j -lt 0 -or $j -ge $RunQueue.Count) { return }
         $RunQueue.RemoveAt($Index); $RunQueue.Insert($j, $it)
-        Write-UiLog ("File d'attente : {0} déplacé en position {1}." -f $it.Label, ($j + 1)) 'APP'
+        Write-UiLog ("File d'attente : « {0} » passe en position {1}." -f $it.Label, ($j + 1)) 'APP'
     }
     Update-QueueInfo; Update-QueueWindow
 }

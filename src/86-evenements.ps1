@@ -181,7 +181,7 @@ $Ui.TimeSyncBtn.Add_Click({
     })
 $Ui.CleanRescan.Add_Click({ Start-CleanScan })
 # ---------- Raccourcis clavier : Ctrl+1 à Ctrl+9 = onglets, F5 = actualiser la page affichée, Ctrl+Entrée = appliquer la sélection
-# (Ctrl+F : recherche globale, Ctrl+molette / Ctrl+ / Ctrl- / Ctrl+0 : taille de l'interface, définis ailleurs)
+# (Ctrl+F : recherche globale, Ctrl+molette / Ctrl+ / Ctrl- (pavé numérique) / Ctrl+0 : taille de l'interface, définis ailleurs)
 # retour visuel dans tous les cas (avant : rien d'affiché, trace dans le fichier journal seulement, et aucune réaction sur
 # les pages sans actualisation)
 function Invoke-PageRefresh {
@@ -197,7 +197,9 @@ function Invoke-PageRefresh {
         }
         'Maint' { Start-CleanScan; Write-FileLog 'Tailles du nettoyage recalculées (F5).' 'APP' }
         'Perf'  { if ($Lazy.Done) { Update-StartupList; Update-PendingBar; Write-FileLog 'Applications au démarrage relues (F5).' 'APP' } else { $done = $false } }
-        'Perso' { if ($AppxList) { Update-AppxList; Write-FileLog 'Applications préinstallées relues (F5).' 'APP' } else { $done = $false } }
+        # applications préinstallées : carte de l'onglet Applications (avant : relues par F5 dans Personnalisation, où rien
+        # de visible ne changeait, et « Rien à actualiser » dans Applications)
+        'Apps'  { if ($AppsUI.Mode -eq 'Pre' -and $AppxList) { Update-AppxList; Write-FileLog 'Applications préinstallées relues (F5).' 'APP' } else { $done = $false } }
         'Svc'   { if ($SvcUI.Mode -eq 'Tsk') { Start-TskRead } else { Start-SvcRead } }
         'Tools' { Update-ToolsPage }
         'Log'   { [void](Update-LogStatistic) }
@@ -209,8 +211,9 @@ $Window.Add_PreviewKeyDown({
     param($s, $e)
     $ctrl = [bool]([Windows.Input.Keyboard]::Modifiers -band [Windows.Input.ModifierKeys]::Control)
     $k = "$($e.Key)"
-    # Ctrl+1 à Ctrl+9, puis Ctrl+0 pour le 10e onglet (Journal)
-    if ($ctrl -and $k -match '^(D|NumPad)([0-9])$') { $ix = $(if ($Matches[2] -eq '0') { 9 } else { [int]$Matches[2] - 1 }); if ($ix -lt $PageNames.Count) { Show-Page $PageNames[$ix] }; $e.Handled = $true; return }
+    # Ctrl+1 à Ctrl+9 : 9 premiers onglets, pavé numérique compris pour rester uniforme. Ctrl+0 reste au zoom de
+    # l'interface ($ZoomKeys, appelé avant ce gestionnaire, sans Ctrl+6 depuis la 1.21.40)
+    if ($ctrl -and $k -match '^(D|NumPad)([1-9])$') { $ix = [int]$Matches[2] - 1; if ($ix -lt $PageNames.Count) { Show-Page $PageNames[$ix] }; $e.Handled = $true; return }
     if ($k -eq 'F5' -and -not $ctrl) { Invoke-PageRefresh; $e.Handled = $true; return }
     if ($ctrl -and $k -eq 'Return' -and $Ui.RunBtn.IsVisible -and $Ui.RunBtn.IsEnabled) {
         $Ui.RunBtn.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent)); $e.Handled = $true

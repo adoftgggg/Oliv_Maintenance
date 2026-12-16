@@ -27,7 +27,9 @@
         catch { $dst = Join-Path $dir ('Oliv_Maintenance_{0}.exe' -f $v); Move-Item -LiteralPath $tmp -Destination $dst -Force }
         Write-Host "Version $v vérifiée (SHA-256) : $dst" -ForegroundColor Green
         Write-Host 'Lancement (Windows demande l''autorisation administrateur)...' -ForegroundColor Cyan
-        Start-Process -FilePath $dst
+        # invite UAC refusée : l'exe vérifié reste dans Téléchargements (avant : présenté comme un échec de téléchargement)
+        try { Start-Process -FilePath $dst -ErrorAction Stop }
+        catch { Write-Host "Lancement annulé : l'application vérifiée reste disponible ici : $dst" -ForegroundColor Yellow }
     } catch {
         # téléchargement interrompu (coupure, délai dépassé) : fichier partiel retiré de Téléchargements
         if ($tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }

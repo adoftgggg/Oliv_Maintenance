@@ -145,7 +145,7 @@ function Show-SearchResult {
     $sorted = @(); foreach ($pk in $order) { $sorted += @($SearchUI.Shown | Where-Object { $(if ($_.Kind -eq 'app') { 'Soft' } else { $_.Page }) -eq $pk }) }
     $SearchUI.Shown = $sorted
     # icônes des onglets (mêmes que la barre d'onglets) ; Sécurité, Applications, Services et Outils manquaient (résultats sans icône)
-    $glyph = @{ Info = 0xE80F; Maint = 0xE90F; Perf = 0xE770; Secu = 0xE72E; Perso = 0xE771; Apps = 0xE71D; Svc = 0xE912; Tools = 0xEC7A; Net = 0xE968; Log = 0xE81C; Settings = 0xE713; Soft = 0xE7B8 }
+    $glyph = @{ Info = 0xE80F; Maint = 0xE90F; Perf = 0xE770; Secu = 0xE72E; Perso = 0xE771; Hw = 0xE772; Apps = 0xE71D; Svc = 0xE912; Tools = 0xEC7A; Net = 0xE968; Log = 0xE81C; Settings = 0xE713; Soft = 0xE7B8 }
     $i = 0; $last = $null
     foreach ($u in $SearchUI.Shown) {
         $pk = $(if ($u.Kind -eq 'app') { 'Soft' } else { $u.Page })
@@ -174,7 +174,8 @@ function Show-SearchResult {
         $t1 = [Windows.Controls.TextBlock]::new(); $t1.TextTrimming = 'CharacterEllipsis'; Add-SearchRun $t1 "$($u.Title)" $q
         $sep = '  {0}  ' -f [char]0x203A
         if ($u.Kind -eq 'app') {
-            $path = "Applications${sep}Mettre à jour"
+            # chemin de ce qui s'ouvre au clic (Mes applications ; avant : « Mettre à jour » annoncé)
+            $path = "Applications${sep}Mes applications"
             if ($u.App.To -and $u.App.Src) { $path += "  ·  mise à jour disponible ($($u.App.To))" }
         } else {
             $path = @(@($SearchPageNames[$u.Page], $(if ($u.Kind -ne 'card' -and $u.Card) { $u.Card })) | Where-Object { $_ }) -join $sep
@@ -233,6 +234,7 @@ function Open-SearchResult([int]$I) {
     if ($I -lt 0 -or $I -ge $SearchUI.Shown.Count) { return }
     $u = $SearchUI.Shown[$I]
     $Ui.SearchPop.IsOpen = $false; $Ui.GlobalSearch.Text = ''
+    if ($u.Kind -ne 'app' -and $HiddenTabs.Contains("$($u.Page)")) { Show-Info 'Cet onglet est masqué (Paramètres > Onglets et cartes).'; return }
     if ($u.Kind -eq 'app') { Set-AppsMode 'Mine'; Show-Page 'Apps'; if ($SoftUI.Win) { $SoftUI.Find.Text = "$($u.App.Name)" }; return }
     Show-Page $u.Page
     $el = $u.El
@@ -328,7 +330,7 @@ function Set-SearchWidth([double]$To) {
     $b = $Ui.SearchBox; $from = $b.ActualWidth
     if ([math]::Abs($from - $To) -lt 1) { return }
     # rétrécissement immédiat (le champ ne déborde jamais sur les onglets), élargissement animé
-    if (-not (Test-Anim) -or $from -le 0 -or $To -lt $from) {
+    if ($from -le 0 -or $To -lt $from) {
         $b.BeginAnimation([Windows.FrameworkElement]::WidthProperty, $null)
         $b.Width = $To
         return

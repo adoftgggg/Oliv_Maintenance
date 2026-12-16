@@ -140,7 +140,7 @@ function Update-CtxCard($R) {
         if ($ext.Count) { $oth += $(if ($ext.Count -le 3) { $ext -join ', ' } else { '{0} types de fichiers' -f $ext.Count }) }
         $it | Add-Member -NotePropertyName WhereTxt -NotePropertyValue ($oth -join ', ') -Force
         $it | Add-Member -NotePropertyName ExtTxt -NotePropertyValue ($ext -join ' ') -Force
-        $tg = [Windows.Controls.CheckBox]::new(); $tg.Style = $Window.FindResource('Toggle'); $tg.IsChecked = -not $it.Off; $tg.VerticalAlignment = 'Center'; $tg.Tag = $it; $tg.Margin = New-Thickness 4 0 6 0
+        $tg = New-Toggle ([bool](-not $it.Off)); $tg.VerticalAlignment = 'Center'; $tg.Tag = $it; $tg.Margin = New-Thickness 4 0 6 0
         $tg.ToolTip = $(if ($it.Off) { 'Masquée : cliquer pour l''afficher dans le menu clic droit' } else { 'Affichée : cliquer pour la masquer du menu clic droit' })
         $tg.Add_Click({ param($s, $e) Switch-CtxEntry $s.Tag })
         $sub = '{0}  ·  {1}' -f $(if ($it.Co) { $it.Co } else { 'éditeur inconnu' }), $it.WhereTxt
@@ -177,11 +177,23 @@ function Switch-CtxEntry($It) {
                 }
             }
             if ($denied -and -not $It.Off -and -not @($It.UserKeys).Count) { throw 'clé du système protégée et compte ciblé inconnu : masquage impossible' }
+            # réaffichage refusé sur une clé du système protégée qui garde son LegacyDisable (posé par un installeur ou un
+            # outil avec les droits TrustedInstaller) : échec annoncé, état inchangé (avant : « réaffichée » en OK, entrée
+            # toujours masquée)
+            if ($denied -and $It.Off -and @($It.Keys | Where-Object { "$_" -match '(?i)HKEY_LOCAL_MACHINE|^HKLM:' -and $null -ne (Get-ItemProperty -LiteralPath $_ -Name 'LegacyDisable' -ErrorAction SilentlyContinue).LegacyDisable }).Count) {
+                throw 'entrée masquée par une clé du système protégée par Windows : réaffichage impossible ici'
+            }
             if ($denied -and -not $It.Off) { Write-UiLog ('Menu clic droit : « {0} » protégée par Windows, masquée pour le compte {1}.' -f $It.Name, $UserName) 'APP' }
         }
         $It.Off = -not $It.Off
         Write-UiLog ('Menu clic droit : « {0} » {1} (effectif après redémarrage de l''Explorateur).' -f $It.Name, $(if ($It.Off) { 'masquée' } else { 'réaffichée' })) 'OK'
-    } catch { Write-UiLog "Menu clic droit : $($_.Exception.Message)" 'ERROR'; Show-Info "Modification impossible.`n`n$($_.Exception.Message)" 'Error' }
+    } catch {
+        # clé en cause dans le message (avant : « Accès au registre demandé non autorisé » sans rien d'autre)
+        $m = $_.Exception.Message
+        $key = $(if ($It.Kind -eq 'ext') { 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Shell Extensions\Blocked' } else { "$(@($It.Keys)[0])" -replace '^Microsoft\.PowerShell\.Core\\Registry::', '' -replace '^HKEY_LOCAL_MACHINE', 'HKLM' -replace '^HKEY_USERS', 'HKU' })
+        if ($key -and $m -notmatch 'réaffichage impossible|masquage impossible') { $m += " ($key)" }
+        Write-UiLog "Menu clic droit : « $($It.Name) » : $m" 'ERROR'; Show-Info "Modification impossible.`n`n$m" 'Error'
+    }
     Update-CtxCard $Sync.Ctx
 }
 # relance automatique de l'Explorateur par Windows (AutoRestartShell, absente = active). Désactivée : l'utilisateur

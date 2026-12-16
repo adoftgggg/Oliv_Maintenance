@@ -24,17 +24,31 @@ $slow = @{}
 try {
     $bios = Get-CimInstance Win32_BIOS -Property SerialNumber
     $cpu  = Get-CimInstance Win32_Processor -Property NumberOfCores | Select-Object -First 1
-    $cs   = Get-CimInstance Win32_ComputerSystem -Property Domain, PartOfDomain, Workgroup
+    # Win32_ComputerSystem, Win32_SystemEnclosure et Win32_PhysicalMemory lus une seule fois (avant : 2 fois chacun, dont
+    # les barrettes dans une tâche à part, RamMods)
+    $cs   = Get-CimInstance Win32_ComputerSystem -Property Domain, PartOfDomain, Workgroup, PCSystemType
     $os   = Get-CimInstance Win32_OperatingSystem -Property Caption
-    $ram  = [double]0; foreach ($m in @(Get-CimInstance Win32_PhysicalMemory -Property Capacity)) { $ram += [double]$m.Capacity }
+    $pm   = @(Get-CimInstance Win32_PhysicalMemory)
+    $ram  = [double]0; foreach ($m in $pm) { $ram += [double]$m.Capacity }
+    # barrettes (détail sous la ligne Mémoire de l'Accueil, Show-RamModule)
+    $rm = @{ Mods = @(); Slots = 0 }
+    try {
+        $rm.Slots = [int](@(Get-CimInstance Win32_PhysicalMemoryArray -ErrorAction Stop | Where-Object { $_.Use -eq 3 } | Measure-Object -Property MemoryDevices -Sum).Sum)
+        $rm.Mods = @($pm | ForEach-Object {
+            $mf = "$($_.Manufacturer)".Trim(); if ($mf -match '^(0x)?[0-9A-F]{4}$|Unknown|^$') { $mf = '' }
+            @{ Slot = "$($_.DeviceLocator)".Trim(); Bank = "$($_.BankLabel)".Trim(); Mf = $mf; Pn = "$($_.PartNumber)".Trim(); Gb = [math]::Round([double]$_.Capacity / 1GB); Cfg = [int]$_.ConfiguredClockSpeed; Max = [int]$_.Speed; Type = [int]$_.SMBIOSMemoryType; Ff = [int]$_.FormFactor } })
+    } catch { $rm.Err = $_.Exception.Message }
+    $Sync.RamMods = $rm
     # n° de série : le BIOS d'un PC assemblé renvoie souvent une valeur par défaut (« To be filled by O.E.M. »...) ;
     # on prend alors la 1re valeur réelle parmi produit, châssis puis carte mère (SMBIOS types 1, 3, 2)
     $junk = '^(?i)(to be filled.*|default string|system serial number|chassis serial number|base ?board serial number|serial ?number|not (specified|applicable|available)|none|n/?a|oem|o\.e\.m\.?|unknown|invalid|empty|x+|0+|1234567890?|123456789|[\s.\-_0]*)$'
     $sn = ''; $snSrc = ''
     $csp = $null; try { $csp = Get-CimInstance Win32_ComputerSystemProduct -Property IdentifyingNumber, UUID } catch {}
     $cand = @(@("$($bios.SerialNumber)", 'BIOS', ''), @("$($csp.IdentifyingNumber)", 'produit', ''))
+    $encl = @()
     try {
-        foreach ($e in @(Get-CimInstance Win32_SystemEnclosure -Property SerialNumber)) { $cand += , @("$($e.SerialNumber)", 'châssis', 'châssis') }
+        $encl = @(Get-CimInstance Win32_SystemEnclosure -Property SerialNumber, ChassisTypes)
+        foreach ($e in $encl) { $cand += , @("$($e.SerialNumber)", 'châssis', 'châssis') }
     } catch {}
     try {
         $bb = Get-CimInstance Win32_BaseBoard -Property SerialNumber | Select-Object -First 1
@@ -85,8 +99,8 @@ try {
     $slow.Battery = @{ None = $true }
     try {
         # portable : PCSystemType = 2 (Mobile) ou châssis portable (Win32_SystemEnclosure.ChassisTypes)
-        $mob = [int](Get-CimInstance Win32_ComputerSystem -Property PCSystemType -ErrorAction SilentlyContinue).PCSystemType -eq 2
-        $ch = @((Get-CimInstance Win32_SystemEnclosure -Property ChassisTypes -ErrorAction SilentlyContinue).ChassisTypes)
+        $mob = [int]$cs.PCSystemType -eq 2
+        $ch = @($encl | ForEach-Object { $_.ChassisTypes })
         $isLaptop = $mob -or @($ch | Where-Object { [int]$_ -in 8, 9, 10, 11, 12, 14, 18, 21, 30, 31, 32 }).Count -gt 0
         $hasBat = $isLaptop
         if ($isLaptop) {
@@ -203,7 +217,8 @@ foreach ($d in @($slow.Disks)) {
         $at = $ata[$d.Id]
         if ($at) {
             if ($null -eq $temp) { foreach ($k in 194, 190) { if ($at.ContainsKey($k) -and $at[$k].Raw -gt 0 -and $at[$k].Raw -lt 120) { $temp = $at[$k].Raw; break } } }
-            if ($null -eq $wear) { foreach ($k in 177, 231, 233, 202, 169) { if ($at.ContainsKey($k) -and $at[$k].Value -ge 1 -and $at[$k].Value -le 100) { $wear = 100 - $at[$k].Value; break } } }
+            # usure SMART : jamais sur un disque dur (231 y est souvent une température, 233 des heures de fonctionnement)
+            if ($null -eq $wear -and $d.Media -ne 'HDD') { foreach ($k in 177, 231, 233, 202, 169) { if ($at.ContainsKey($k) -and $at[$k].Value -ge 1 -and $at[$k].Value -le 100) { $wear = 100 - $at[$k].Value; break } } }
         }
         if ($null -ne $wear -or $null -ne $temp) { $d.Wear = $wear; $d.Temp = $temp; $upd = $true }
     } catch { $upd = $upd }
@@ -377,7 +392,8 @@ function Watch-InfoRequest {
         Start-BgJob 'InfoDisk' ($InfoLib + "`n" + $InfoDiskScript)
         if ($CardRefresh['InfoDisk']) { $CardRefresh['InfoDisk'].Started = $true }
     }
-    [_OlivM.VolWatch]::IntervalMs = $(if ($Sync.InfoVisible) { 5000 } else { 30000 })
+    # 5 s Accueil affiché, 30 s sinon (fenêtre réduite ou masquée dans la zone de notification comprise)
+    [_OlivM.VolWatch]::IntervalMs = $(if ($Sync.InfoVisible -and $Window.IsVisible -and $Window.WindowState -ne 'Minimized') { 5000 } else { 30000 })
     if ($Sync.VolRequest) { $Sync.VolRequest = $false; [_OlivM.VolWatch]::Refresh() }
     $st = [_OlivM.VolWatch]::Stamp
     if ($st -ne $script:VolStamp) {

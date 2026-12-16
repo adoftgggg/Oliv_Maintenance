@@ -12,15 +12,6 @@ $UpdRepo = 'adoftgggg/Oliv_Maintenance'
 # protégé). Changement de certificat : publier d'abord une version signée par l'ancien qui liste les deux empreintes.
 $UpdSigners = @()
 $UpdUI = @{ Info = $null; Dismissed = $false; Checked = $null }
-function Get-UpdAuto { $v = Get-RegValue $CardRegKey 'MajAuLancement'; $null -eq $v -or [int]$v -eq 1 }
-# recherche des mises à jour des logiciels installés (winget, Microsoft Store) en arrière-plan 30 s après le lancement ;
-# choix dans HKCU\Software\Oliv_Maintenance\Affichage\MajLogicielsAuLancement (activé par défaut)
-function Get-SoftAuto { $v = Get-RegValue $CardRegKey 'MajLogicielsAuLancement'; $null -eq $v -or [int]$v -eq 1 }
-# choix enregistré dans le registre : $true si l'écriture a réussi (l'interface n'affiche le choix qu'à cette condition)
-function Set-AffichageValue([string]$Name, [int]$Value) {
-    try { $k = Open-RegKey $CardRegKey $true $true; try { $k.SetValue($Name, $Value, [Microsoft.Win32.RegistryValueKind]::DWord) } finally { $k.Close() }; $true }
-    catch { Write-UiLog "Enregistrement du choix impossible ($Name) : $($_.Exception.Message)" 'ERROR'; Show-Info "Choix non enregistré.`n`n$($_.Exception.Message)" 'Error'; $false }
-}
 function Set-SoftAuto([bool]$On) { $ok = Set-AffichageValue 'MajLogicielsAuLancement' ([int]$On); if ($ok -and $On) { Start-SoftAutoTimer }; $ok }
 function Set-UpdAuto([bool]$On) { Set-AffichageValue 'MajAuLancement' ([int]$On) }
 function Get-UpdVersion([string]$Tag) { $t = $Tag -replace '^[vV]', ''; try { [version]$t } catch { $null } }
@@ -131,9 +122,11 @@ try {
 } catch { $st.Msg = $_.Exception.Message; try { Remove-Item -LiteralPath ($p.Dest + '.part') -Force -ErrorAction SilentlyContinue } catch { $null = $_ } }
 '@
 function Start-UpdCheck([bool]$Manual = $false) {
-    if ($BgJobs.ContainsKey('Upd')) { return }
+    # retour visuel dans l'en-tête des Paramètres dès le clic, recherche déjà en cours comprise (son résultat sera alors
+    # signalé comme celui d'une recherche demandée)
+    if ($SetUI.HeroStatus) { $SetUI.HeroStatus.Text = 'Recherche de mise à jour...'; $SetUI.HeroStatus.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush') }
+    if ($BgJobs.ContainsKey('Upd')) { if ($Manual) { $UpdUI.Manual = $true }; return }
     $UpdUI.Manual = $Manual; $Sync.UpdRepo = $UpdRepo; $Sync.Upd = $null
-    if ($SetUI.UpdStatus) { $SetUI.UpdStatus.Text = 'Recherche de mise à jour...' }
     Start-BgJob 'Upd' ($UpdNoteLib + "`n" + $UpdScript)
 }
 $BgJobDone['Upd'] = {
@@ -147,7 +140,9 @@ $BgJobDone['Upd'] = {
     # dernière version publiée mémorisée : affichée dès l'ouverture des Paramètres, sans nouvelle vérification
     $UpdUI.Latest = $new
     if ($new -and $cur -and $new -gt $cur -and $r.Url) {
-        $chg = -not $UpdUI.Info -or "$($UpdUI.Info.Tag)" -ne "$($r.Tag)"; if ($chg) { $UpdUI.Dismissed = $false }
+        $chg = -not $UpdUI.Info -or "$($UpdUI.Info.Tag)" -ne "$($r.Tag)"
+        # recherche demandée : bandeau réaffiché même après « Plus tard » (sinon aucun moyen d'installer la version annoncée)
+        if ($chg -or $UpdUI.Manual) { $UpdUI.Dismissed = $false }
         $UpdUI.Info = $r
         if ($chg -or $UpdUI.Manual) { Write-UiLog ('Nouvelle version disponible : {0} (installée : {1}).' -f $new, $AppVersion) 'APP' }
         Show-UpdBar; Update-UpdStatus ('Version {0} disponible.' -f $new)
@@ -160,7 +155,6 @@ $BgJobDone['Upd'] = {
 function Get-UpdUpToDate { 'À jour' + $(if ($UpdUI.Latest) { '  ·  dernière version publiée : {0}' -f $UpdUI.Latest } else { '' }) }
 function Update-UpdStatus([string]$Text) {
     $t = $Text + $(if ($UpdUI.Checked) { '  ·  vérifié {0:HH:mm}' -f $UpdUI.Checked } else { '' })
-    if ($SetUI.UpdStatus) { $SetUI.UpdStatus.Text = $t }
     if ($SetUI.HeroStatus) { $SetUI.HeroStatus.Text = $t; $SetUI.HeroStatus.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $(if ($UpdUI.Info) { 'WarnFgBrush' } elseif ($UpdUI.Checked) { 'OkFgBrush' } else { 'MutedBrush' })) }
 }
 function Show-UpdBar {
@@ -199,6 +193,9 @@ function Test-UpdResult {
 }
 # téléchargement coupé par une fermeture de l'application (le runspace est arrêté sans son finally) : .part retiré au démarrage
 try { Get-ChildItem -LiteralPath $UpdDlDir -Filter '*.part' -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction Stop } catch { Write-Ignored 'Mise à jour : fichier partiel' $_ }
+# mise à jour téléchargée puis refusée (« Non » à « Mise à jour prête ») : .new retiré au démarrage (retéléchargé et
+# revérifié à la prochaine demande)
+try { Get-ChildItem -LiteralPath $UpdDlDir -Filter '*.new' -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction Stop } catch { Write-Ignored 'Mise à jour : fichier refusé' $_ }
 # éditeurs attendus (N2) : certificats Oliv connus ($UpdSigners) et éditeur de l'exe stable (dossier protégé, copie de
 # l'exe lancé contrôlée par empreinte, jamais rétrogradée). Exe lancé par l'utilisateur ignoré : son dossier est modifiable
 # sans élévation.
@@ -256,8 +253,15 @@ $BgJobDone['UpdDl'] = {
     if (-not $p.Old) {
         # dossier de l'utilisateur (modifiable sans élévation) : copie par handle, chemin réel contrôlé (Copy-UpdUserExe)
         try { Copy-UpdUserExe $p.Dest $p.Target $null $Sync.UpdDlState.Sha; Remove-Item -LiteralPath $p.Dest -Force -ErrorAction SilentlyContinue }
-        catch { Write-UiLog "Mise à jour : copie dans $(Split-Path $p.Target) impossible ($($_.Exception.Message))." 'WARN'; $p.Target = $p.Dest }
-        Start-Process explorer.exe -ArgumentList ('/select,"{0}"' -f $p.Target); $Ui.UpdBar.Visibility = 'Collapsed'; return
+        catch {
+            # copie impossible : message d'erreur (avant : Explorateur ouvert sur le .exe.new du dossier protégé, non lançable)
+            Write-UiLog "Mise à jour : copie dans $(Split-Path $p.Target) impossible ($($_.Exception.Message))." 'ERROR'
+            Show-Info "Nouvelle version téléchargée mais non enregistrée dans $(Split-Path $p.Target).`n`n$($_.Exception.Message)`n`nTélécharger l'exe depuis la page du projet." 'Error'
+            Show-UpdBar; return
+        }
+        Start-Process explorer.exe -ArgumentList ('/select,"{0}"' -f $p.Target); $Ui.UpdBar.Visibility = 'Collapsed'
+        Show-Info ("Nouvelle version enregistrée : {0}`n`nLa lancer (fichier sélectionné dans l'Explorateur) pour terminer la mise à jour." -f $p.Target)
+        return
     }
     if (-not (Confirm-Action "Mise à jour prête.`n`nL'application se ferme puis s'ouvre dans sa nouvelle version (quelques secondes).")) { $Ui.UpdBar.Visibility = 'Collapsed'; return }
     # script de remplacement (administrateur) : empreinte du fichier du dossier protégé recontrôlée, exe stable
@@ -278,7 +282,15 @@ $res = 'empreinte'
 if ($ok) {
     $res = 'verrou'
     for ($i = 0; $i -lt 60; $i++) {
-        try { Copy-Item -LiteralPath $n -Destination $s -Force -ErrorAction Stop; $res = 'ok'; break } catch { Start-Sleep -Milliseconds 500 }
+        # copie à côté, empreinte recontrôlée, puis substitution (avant : copie par-dessus l'exe stable, coupure pendant
+        # l'écriture = exe tronqué, raccourcis et ouverture de session sur un exe inutilisable)
+        $mj = $s + '.maj'
+        try {
+            Copy-Item -LiteralPath $n -Destination $mj -Force -ErrorAction Stop
+            if ((Get-FileHash -LiteralPath $mj -Algorithm SHA256).Hash -ne $h) { throw 'copie altérée' }
+            if (Test-Path -LiteralPath $s) { [IO.File]::Replace($mj, $s, [NullString]::Value) } else { [IO.File]::Move($mj, $s) }
+            $res = 'ok'; break
+        } catch { Remove-Item -LiteralPath $mj -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 500 }
     }
 }
 try { [IO.File]::WriteAllText($rf, "$v|$res") } catch { $null = $_ }

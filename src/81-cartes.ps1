@@ -2,14 +2,27 @@
 # Clé Page|Titre enregistrée dans HKCU\Software\Oliv_Maintenance\Affichage\CartesMasquees (hors réglages vidés à la
 # 1re installation : le choix survit même à une réinitialisation). Carte masquée : repliée (hauteur maximale 0, sans marge) en plus de
 # Collapsed, pour qu'un affichage décidé ailleurs (carte qui se montre quand elle a du contenu) ne la fasse pas revenir.
-$CardPages = [ordered]@{ Info = 'Accueil'; Maint = 'Maintenance'; Perf = 'Système'; Secu = 'Sécurité'; Perso = 'Personnalisation'; Hw = 'Périphériques'; Tools = 'Outils' }
+$CardPages = [ordered]@{ Info = 'Accueil'; Maint = 'Maintenance'; Perf = 'Système'; Secu = 'Sécurité'; Perso = 'Personnalisation'; Hw = 'Périphériques'; Tools = 'Outils'; Net = 'Réseau' }
 $CardRegKey = 'HKCU\Software\Oliv_Maintenance\Affichage'
 $HiddenCards = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 try { foreach ($x in @((Get-RegValue $CardRegKey 'CartesMasquees'))) { if ($x) { [void]$HiddenCards.Add("$x") } } } catch { Write-Ignored 'Cartes masquées' $_ }
+# carte Réseau « Configuration du poste » renommée « Configuration réseau » (1.21.38 : même nom que la carte des Paramètres,
+# deux résultats homonymes dans la recherche) : choix enregistrés (carte masquée, disposition) repris sous le nouveau nom
+try {
+    $ren = @{ Old = 'Net|Configuration du poste'; New = 'Net|Configuration réseau' }
+    if ($HiddenCards.Remove($ren.Old)) { [void]$HiddenCards.Add($ren.New); $k = Open-RegKey $CardRegKey $true $true; try { $k.SetValue('CartesMasquees', [string[]]@($HiddenCards), [Microsoft.Win32.RegistryValueKind]::MultiString) } finally { $k.Close() } }
+    $ol = @((Get-RegValue $CardRegKey 'CartesOrdre_Net') | Where-Object { $_ })
+    if (@($ol | Where-Object { "$_".StartsWith($ren.Old + '|', [StringComparison]::OrdinalIgnoreCase) }).Count) {
+        $nl = [string[]]@($ol | ForEach-Object { if ("$_".StartsWith($ren.Old + '|', [StringComparison]::OrdinalIgnoreCase)) { $ren.New + "$_".Substring($ren.Old.Length) } else { "$_" } })
+        $k = Open-RegKey $CardRegKey $true $true; try { $k.SetValue('CartesOrdre_Net', $nl, [Microsoft.Win32.RegistryValueKind]::MultiString) } finally { $k.Close() }
+    }
+} catch { Write-Ignored 'Cartes : reprise du nom « Configuration réseau »' $_ }
 $CardState = @{}
 function Save-HiddenCard {
     try { $k = Open-RegKey $CardRegKey $true $true; try { $k.SetValue('CartesMasquees', [string[]]@($HiddenCards), [Microsoft.Win32.RegistryValueKind]::MultiString) } finally { $k.Close() } }
     catch { Write-FileLog "Cartes masquées : $($_.Exception.Message)" 'WARN' }
+    # index de recherche à refaire (avant : carte masquée encore proposée par la recherche pendant 30 s)
+    if ($SearchUI) { $SearchUI.Dirty = $true }
 }
 # cartes d'une page : bordures « card:Titre » (New-Card) ou de style Panel (titre = premier texte), sans descendre dedans
 function Get-PageCard($Root, [string]$Page, $List) {
@@ -311,6 +324,7 @@ function Show-CardPicker {
     if ($ToolsUI.UndoPop) { $ToolsUI.UndoPop.IsOpen = $false }
     if (-not $Lazy.Done) { New-DeferredPage }
     if (-not $ToolsUI.Built) { New-ToolsPage }
+    if (-not $ShellUI.Built) { New-NetPage }
     foreach ($p in $CardPages.Keys) { try { Restore-CardOrder $p } catch { Write-Ignored 'Disposition des cartes' $_ } }
     $wrap = [Windows.Controls.WrapPanel]::new(); $CardMove.PickWrap = $wrap
     Update-CardPickerList
@@ -375,7 +389,7 @@ function Update-CardPickerList {
         $tc.Add_Checked({ param($s, $e) $k = $s.Tag.Page; [void]$HiddenTabs.Remove($k); Save-HiddenTab; Update-TabVisibility; $s.Tag.List.Opacity = 1; Update-CardCount; Write-UiLog "Onglet « $($TabLabels[$k]) » affiché." 'APP' })
         $tc.Add_Unchecked({ param($s, $e) $k = $s.Tag.Page; [void]$HiddenTabs.Add($k); Save-HiddenTab; Update-TabVisibility; $s.Tag.List.Opacity = 0.45; Update-CardCount; Write-UiLog "Onglet « $($TabLabels[$k]) » masqué." 'APP' })
         $all = @($(if ($CardPages.Contains($p)) { Get-AllPageCard $p }))
-        if (-not $all.Count) { $t = New-Text 'Pas de cartes dans cet onglet' 'Muted'; $t.Margin = New-Thickness 12 2 0 0; [void]$list.Children.Add($t) }
+        if (-not $all.Count) { $t = New-Text 'Onglet sans cartes personnalisables' 'Muted'; $t.Margin = New-Thickness 12 2 0 0; [void]$list.Children.Add($t) }
         $cards = @(@($all | Where-Object { Test-CardFixed $_ }) + @($all | Where-Object { -not (Test-CardFixed $_) }))
         foreach ($c in $cards) {
             $fixed = Test-CardFixed $c
@@ -453,15 +467,22 @@ function Update-CardCount {
 
 # Onglets masqués (Paramètres > Onglets et cartes affichés) : HKCU\Software\Oliv_Maintenance\Affichage\OngletsMasques,
 # conservés d'une version à l'autre. Accueil et Paramètres toujours accessibles ; onglet affiché masqué = retour à l'Accueil.
-$TabLabels = [ordered]@{ Maint = 'Maintenance'; Perf = 'Performances'; Secu = 'Sécurité'; Perso = 'Personnalisation'; Hw = 'Périphériques'; Apps = 'Applications'; Svc = 'Services et tâches'; Tools = 'Outils'; Net = 'Réseau'; Log = 'Journal' }
+$TabLabels = [ordered]@{ Maint = 'Maintenance'; Perf = 'Système'; Secu = 'Sécurité'; Perso = 'Personnalisation'; Hw = 'Périphériques'; Apps = 'Applications'; Svc = 'Services et tâches'; Tools = 'Outils'; Net = 'Réseau'; Log = 'Journal' }
 $HiddenTabs = [Collections.Generic.HashSet[string]]::new()
 try { foreach ($x in @((Get-RegValue $CardRegKey 'OngletsMasques'))) { if ($x) { [void]$HiddenTabs.Add("$x") } } } catch { Write-Ignored 'Onglets masqués' $_ }
 function Save-HiddenTab {
     try { $k = Open-RegKey $CardRegKey $true $true; try { $k.SetValue('OngletsMasques', [string[]]@($HiddenTabs), [Microsoft.Win32.RegistryValueKind]::MultiString) } finally { $k.Close() } }
     catch { Write-Ignored 'Enregistrement des onglets masqués' $_ }
+    if ($SearchUI) { $SearchUI.Dirty = $true }
 }
 function Update-TabVisibility {
     foreach ($pg in $TabLabels.Keys) { $n = $Ui["Nav$pg"]; if ($n) { $n.Visibility = $(if ($HiddenTabs.Contains($pg)) { 'Collapsed' } else { 'Visible' }) } }
+    # largeur des onglets remesurée (onglets masqués non comptés) et format recalculé, pastilles remises (avant : largeur
+    # du lancement gardée toute la session, onglets réaffichés coupés ou recouverts par la recherche)
+    if ($Resp) {
+        $Resp.TabW = $null
+        if ($Resp.Mode) { try { $Resp.Mode = ''; Update-Responsive; Update-TabBadge } catch { Write-Ignored 'Format des onglets' $_ } }
+    }
     # onglet de retour masqué depuis Paramètres : Paramètres reste affiché (fenêtre de personnalisation encore ouverte), le
     # retour se fera sur l'Accueil ; sinon page masquée affichée = retour à l'Accueil
     if ($HiddenTabs.Contains("$($Sync.LastPage)")) {

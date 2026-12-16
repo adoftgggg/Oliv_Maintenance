@@ -37,6 +37,8 @@ function Start-Worker([string[]]$Ids, [switch]$Queued) {
     $Sync.TaskResults = [Collections.ArrayList]::Synchronized([Collections.ArrayList]::new())
     $Sync.WuInstalled = [Collections.ArrayList]::Synchronized([Collections.ArrayList]::new())
     $Sync.SpaceGain = $null
+    # nouveau nettoyage : bilan du précédent retiré (recréé par le worker au début du nettoyage)
+    if ($Ids -contains 'Clean') { $Sync.CleanRun = $null }
     $Ui.RunPanel.Visibility = 'Visible'; $Ui.AbortBtn.IsEnabled = $true; $Ui.AbortBtn.Content = 'Interrompre'
     $Sync.Done     = $false
     $Sync.Status   = 'Démarrage...'
@@ -55,7 +57,10 @@ function Start-Worker([string[]]$Ids, [switch]$Queued) {
     # journal de la session conservé d'une exécution à l'autre : ligne vide de séparation avant la nouvelle exécution
     if ($LogView.Lines.Count) { Add-LogLine "`n" }
     Set-Busy $true
-    $j = New-PsJob ($CleanLib + "`n" + $WuLib + "`n" + $WorkerScript)
+    # détection des navigateurs de tous les profils (jusqu'à près d'une seconde) faite seulement pour le nettoyage, seule
+    # tâche qui s'en sert (avant : refaite au début de chaque tâche du worker)
+    $pre = $(if ($Ids -contains 'Clean') { '' } else { '$CleanSkipBrowsers = $true' + "`n" })
+    $j = New-PsJob ($pre + $CleanLib + "`n" + $WuLib + "`n" + $WorkerScript)
     $Sync.PS = $j.PS; $Sync.Handle = $j.Handle
     $true
 }
@@ -69,7 +74,7 @@ function Set-RunInfoLog([string]$Prefix, [string]$Path, $Target = $Ui.RunInfo) {
     $h.Add_Click({
         param($s, $e)
         if (Test-Path -LiteralPath $s.Tag) { Start-Process explorer.exe -ArgumentList ('"{0}"' -f $s.Tag) }
-        else { Write-FileLog "Journal introuvable : $($s.Tag)" 'WARN' }
+        else { Write-FileLog "Journal introuvable : $($s.Tag)" 'WARN'; Show-Toast ('Journal introuvable (supprimé ou déplacé) : {0}' -f $s.Tag) $false }
     })
     $Target.Inlines.Add($h)
 }
@@ -118,7 +123,6 @@ function Complete-Run {
     if ($Sync.Selected -contains 'AppInstall') { try { Complete-AppsInstall } catch { Write-Ignored 'Onglet Applications' $_ } }
     if ($Sync.Selected -contains 'SoftUpgrade') {
         try { Update-SoftRunRow } catch { Write-Ignored 'Fenêtre Logiciels' $_ }
-        $SoftUI.Sel = @{}
         # pas de nouvelle recherche automatique : bilan affiché dans la fenêtre Logiciels, nouvelle recherche au choix
         # (bouton Rechercher, libellé « Nouvelle recherche » tant que le bilan est affiché)
         $its = @($Sync.SoftRun.Items.Values)
@@ -146,7 +150,7 @@ function Complete-Run {
             }
             if ($chg) { Save-SoftInventory 'Inventaire des logiciels'; $SoftUI.CacheStamp = $null }
         }
-        $SoftUI.Stale = $true; Update-SoftCard
+        Update-SoftCard
         if ($SoftUI.Win) { Update-SoftView }
     }
     [void](Update-LogStatistic)
@@ -156,6 +160,13 @@ function Complete-Run {
         if ($new -and (Test-Path -LiteralPath $new) -and -not $Sync.Aborted) { Start-Process explorer.exe -ArgumentList ('"{0}"' -f $new) }
     }
     if ($Sync.Selected -contains 'Clean') {
+        # tâche arrêtée avant la fin du nettoyage (Interrompre, erreur du runspace) : éléments restants marqués, bilan figé
+        $cr = $Sync.CleanRun
+        if ($cr -and -not $cr.Done) {
+            foreach ($id in @($cr.Order)) { $e = $cr.Items[$id]; if ($e.State -eq 'run') { $e.State = 'stop' } elseif ($e.State -eq 'wait') { $e.State = 'skip' } }
+            $cr.Cur = ''; $cr.End = [DateTime]::Now; $cr.Done = $true
+        }
+        try { Update-CleanRun } catch { Write-Ignored 'Bilan du nettoyage' $_ }
         foreach ($c in $CleanUI.Values) { $c.Check.IsChecked = $false }
         foreach ($g in @($GroupUI.Keys)) { Update-GroupState $g }
         # décochage par code : pas d'événement Click, résumé, compteur et bouton recalculés ici

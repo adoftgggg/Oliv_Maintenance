@@ -59,7 +59,7 @@ function Update-WifiCard($R) {
         $sec.Box = $row.Sub
         [void]$b.Children.Add($row.Row)
     }
-    $n = New-Text ('{0} {1}. Mot de passe en clair visible uniquement ici (droits administrateur).' -f $items.Count, (Get-Plural $items.Count 'réseau enregistré' 'réseaux enregistrés')) 'Muted'; $n.FontSize = 12; $n.TextWrapping = 'Wrap'; $n.Margin = New-Thickness 40 6 10 12
+    $n = New-Text ('{0} {1}. Mot de passe en clair visible uniquement ici (droits administrateur).' -f $items.Count, (Get-Plural $items.Count 'réseau enregistré' 'réseaux enregistrés')) 'Muted'; $n.TextWrapping = 'Wrap'; $n.Margin = New-Thickness 40 6 10 12
     [void]$b.Children.Add($n)
 }
 # nom transmissible à netsh : « * » y désigne tous les profils (« Oublier » les effaçait tous) et un guillemet coupe

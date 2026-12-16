@@ -206,7 +206,7 @@ function Add-AvScanMenu($V, [string]$Main) {
             $mi = [Windows.Controls.MenuItem]::new(); $mi.Header = "$($o[1]) ($name)"; $mi.Tag = @{ Eng = $eng; Type = $o[0]; Name = $name }; $mi.IsEnabled = -not $busy
             $mi.Add_Click({ param($s, $e) Start-AvScan $s.Tag.Eng $s.Tag.Type $s.Tag.Name }); [void]$cm.Items.Add($mi)
         }
-        $g.ToolTip = "Clic : lancer une analyse $name"
+        $g.ToolTip = "Antivirus principal : $name"
     } else {
         $mi = [Windows.Controls.MenuItem]::new(); $mi.Header = $(if ($Main -match '(?i)sophos') { "Analyse impossible : $SophosCli introuvable" } else { "Analyse à lancer depuis la console de $name" }); $mi.IsEnabled = $false; [void]$cm.Items.Add($mi)
         $g.ToolTip = "Antivirus principal : $name"
@@ -216,7 +216,7 @@ function Add-AvScanMenu($V, [string]$Main) {
     $sp = [Windows.Controls.StackPanel]::new(); $sp.VerticalAlignment = 'Top'
     $t = New-Text "$($k.Text)"; $t.FontSize = $k.FontSize; $t.Foreground = $k.Foreground; $t.Margin = $k.Margin; [void]$sp.Children.Add($t)
     $b = New-Button ('Analyser  ' + [char]0x25BE); $b.Height = 30; $b.MinWidth = 96; $b.Margin = New-Thickness 0 6 0 0; $b.HorizontalAlignment = 'Left'
-    $b.ContextMenu = $cm; $b.ToolTip = $g.ToolTip
+    $b.ContextMenu = $cm; $b.ToolTip = $(if ($eng) { "Lancer une analyse $name" } else { $g.ToolTip })
     $b.Add_Click({ param($s, $e) $s.ContextMenu.PlacementTarget = $s; $s.ContextMenu.Placement = 'Bottom'; $s.ContextMenu.IsOpen = $true })
     [void]$sp.Children.Add($b)
     [Windows.Controls.Grid]::SetColumn($sp, 0); [void]$g.Children.Add($sp)

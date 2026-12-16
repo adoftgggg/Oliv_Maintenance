@@ -23,13 +23,28 @@ $Window.Add_ContentRendered({
     $Sync.Started = $true
     Write-PerfMark 'rendered'; Write-PerfIdle 'idle'
     Write-FileLog ('Fenêtre affichée en {0:N1} s (préparation {1:N1} s).' -f $AppClock.Elapsed.TotalSeconds, $Sync.TimeUi) 'APP'
-    Start-CleanScan
+    # ouverture de session en cours (moins de 3 min) : services Windows saturés, calcul du nettoyage et recherche
+    # constructeur automatique reportés de 60 s (lecture Windows Update et diagnostic gardés : cartes de l'Accueil)
+    $late = $false
+    try { $lg = (Get-RefTime).Logon; $late = $lg -gt [DateTime]::MinValue -and ([DateTime]::Now - $lg).TotalMinutes -lt 3 } catch { Write-Ignored 'Heure d''ouverture de session' $_ }
+    if (-not $late -or $Sync.ShownPage -eq 'Maint') { Start-CleanScan }
     Start-DiagCollector
     $Sync.WuOnline = $false; [void](Start-WuSearch)
     # recherche constructeur automatique dès l'affichage : premier lancement ou dernière recherche de plus de 7 jours
     $last = $null
     try { $last = [DateTime]::Parse("$($Sync.OemResult.Time)", [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind) } catch {}
-    if (-not $last -or ([DateTime]::Now - $last).TotalDays -ge 7) { Start-OemScan $true }
+    $oem = -not $last -or ([DateTime]::Now - $last).TotalDays -ge 7
+    if ($oem -and -not $late) { Start-OemScan $true }
+    if ($late) {
+        $dt = [Windows.Threading.DispatcherTimer]::new(); $dt.Interval = [TimeSpan]::FromSeconds(60); $dt.Tag = $oem
+        $dt.Add_Tick({ param($s, $e)
+            $s.Stop()
+            # calcul déjà lancé entre-temps (Actualiser, fin d'un nettoyage) : pas relancé
+            try { if (-not $Sync.CleanScanAt) { Start-CleanScan } } catch { Write-Ignored 'Calcul du nettoyage' $_ }
+            try { if ($s.Tag) { Start-OemScan $true } } catch { Write-Ignored 'Recherche constructeur automatique' $_ }
+        })
+        $dt.Start()
+    }
     try { Start-TweakPrefetch } catch { Write-Ignored 'Lecture anticipée des réglages' $_ }
     Initialize-LazyStep
     [void]$Window.Dispatcher.BeginInvoke([Action]{ Invoke-LazyNext }, [Windows.Threading.DispatcherPriority]::Background)
