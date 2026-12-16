@@ -261,4 +261,21 @@ function Initialize-AppMode {
     $Ui.ModeSimple.Add_MouseLeftButtonUp({ if ($OvUI.Mode -ne 'Simple') { Set-AppMode 'Simple' } })
     $Ui.ModeExpert.Add_MouseLeftButtonUp({ if ($OvUI.Mode -ne 'Expert') { Set-AppMode 'Expert' } })
     Set-AppMode (Get-AppMode) -Quiet
+    # aucun mode encore choisi (1er démarrage, ou 1er démarrage d'une version qui le propose) : question posée une fois la
+    # fenêtre affichée (minuteur, Watch-AppModeChoice)
+    $OvUI.AskMode = -not (Test-AppModeChosen "$(Get-RegValue $OvRegKey 'Mode')")
+}
+function Test-AppModeChosen([string]$Value) { $Value -in 'Simple', 'Expert' }
+# question du 1er démarrage : mode Simple ou Expert, et comment en changer ; fenêtre fermée sans choix : mode Expert gardé
+# pour cette fois, question reposée au démarrage suivant
+function Request-AppModeChoice {
+    $msg = "Quel affichage préférez-vous ?`n`nSimple : une vue d'ensemble du poste et les actions essentielles en un clic (mises à jour de Windows, du constructeur et des logiciels, nettoyage des fichiers inutiles, optimisation des performances).`n`nExpert : tous les onglets et tous les réglages, pour aller dans le détail."
+    $foot = 'Pour changer plus tard : sélecteur « Simple | Expert » en haut à droite de la fenêtre, à côté de la roue des Paramètres. Le passage est immédiat, rien n''est perdu.'
+    $r = Show-Dialog $msg 'Question' @(@{ T = 'Mode Expert'; V = 'Expert' }, @{ T = 'Mode Simple'; V = 'Simple'; S = 'PrimaryBtn'; D = $true }) $null $foot 620
+    if ("$r" -in 'Simple', 'Expert') { Set-AppMode "$r" }
+}
+function Watch-AppModeChoice {
+    if (-not $OvUI.AskMode -or -not $Sync.Started -or -not $Window.IsVisible -or $Window.WindowState -eq 'Minimized') { return }
+    $OvUI.AskMode = $false
+    Request-AppModeChoice
 }

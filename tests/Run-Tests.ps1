@@ -2075,6 +2075,10 @@ Test-Eq 'Vue d''ensemble : réglages de l''optimisation'    ((Test-OvPerfTweak '
 Test-Eq 'Mode Simple : onglets permis'                     ((Test-PageAllowed 'Info' 'Simple'), (Test-PageAllowed 'Log' 'Simple'), (Test-PageAllowed 'Perf' 'Simple'), (Test-PageAllowed 'Perf' 'Expert') -join ',') 'True,True,False,True'
 Test-Eq 'Mode Simple : onglet masqué = mode Expert'        ($code -match '(?s)function Show-PageCore.*?if \(-not \(Test-PageAllowed \$Name \$OvUI\.Mode\)\) \{ Set-AppMode ''Expert'' \}') $true
 Test-Eq 'Mode Simple : choix enregistré'                   ($code -match '\$k\.SetValue\(''Mode'', \$OvUI\.Mode\)') $true
+Import-SrcFunction Test-AppModeChosen
+Test-Eq 'Mode : question au 1er démarrage'               ((Test-AppModeChosen ''), (Test-AppModeChosen 'Simple'), (Test-AppModeChosen 'Expert'), (Test-AppModeChosen 'autre') -join ',') 'False,True,True,False'
+Test-Eq 'Mode : question avec la façon d''en changer'     ($code -match '(?s)function Request-AppModeChoice.*?Pour changer plus tard : sélecteur « Simple \| Expert ».*?if \("\$r" -in ''Simple'', ''Expert''\) \{ Set-AppMode "\$r" \}') $true
+Test-Eq 'Mode : question posée fenêtre affichée'          ($code -match '(?s)if \(\$OvUI\.AskMode\) \{ Invoke-TickStep ''mode d''''affichage \(question\)'' \{ Watch-AppModeChoice \} \}') $true
 # worker exécuté sur des éléments factices : états, octets libérés, pourcentage final et poids selon la taille
 $wkClean = Get-WorkerFunctionText 'Invoke-Task_Clean'
 Test-Eq 'Nettoyage : fonction du worker trouvée'          ($wkClean.Length -gt 500) $true

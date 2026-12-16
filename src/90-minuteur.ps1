@@ -270,6 +270,7 @@ function Invoke-MainTick {
     Invoke-TickStep 'Windows Update (recherche)' { Watch-WuSearch }
     Invoke-TickStep 'constructeur' { Watch-Oem }
     Invoke-TickStep 'pied de page' { Update-Footer }
+    if ($OvUI.AskMode) { Invoke-TickStep 'mode d''affichage (question)' { Watch-AppModeChoice } }
     Update-Periodic
     Invoke-TickStep 'tâches' { Update-RunProgress }
 }
