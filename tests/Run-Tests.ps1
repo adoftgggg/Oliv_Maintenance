@@ -2105,6 +2105,26 @@ Import-SrcFunction 'Test-PageAllowed'; Import-SrcFunction 'Test-NavShown'
 $OvSimplePages = @('Info', 'Log', 'Settings'); $NoTabPages = @('Log'); $HiddenTabs = [Collections.Generic.HashSet[string]]::new(); [void]$HiddenTabs.Add('Apps')
 Test-Eq 'Onglets : mode, onglets masqués et Journal respectés'   ('{0}|{1}|{2}|{3}|{4}' -f (Test-NavShown 'Perf' 'Expert'), (Test-NavShown 'Apps' 'Expert'), (Test-NavShown 'Log' 'Expert'), (Test-NavShown 'Perf' 'Simple'), (Test-NavShown 'Info' 'Simple')) 'True|False|False|False|True'
 Test-Eq 'Onglets : choix enregistrés des cartes déplacées repris' ($code -match "@\{ Old = 'Tools\|Comptes locaux'; New = 'Secu\|Comptes locaux' \}") $true
+# 1.21.53 : processeur (puces nommées, charge et courbe de charge par cœur) ; Paramètres en 4 rubriques
+$mon2 = Get-Content -Raw -Encoding UTF8 (Join-Path $root 'src\79-moniteur.ps1')
+Test-Eq 'Processeur : plus de « Cœurs 1 à 1 »'              ($mon2 -match "'Cœurs \{0\} à \{1\}'" -or $mon2 -notmatch "'Puce de cœurs \{0\} \(CCD\)'") $false
+Test-Eq 'Processeur : charge des cœurs transmise et tracée'  ($mon2 -match 'T = \$x\.T; L = \$x\.L; Sub = \$true' -and $mon2 -match '\$x\.HL = \[bool\]\(\$x\.Sub -and \$null -ne \$x\.L\)') $true
+$par = Get-Content -Raw -Encoding UTF8 (Join-Path $root 'src\81-parametres.ps1')
+Test-Eq 'Paramètres : 4 rubriques, Général regroupé'       ('{0}|{1}' -f ([regex]::Matches(([regex]::Match($par, '(?s)\$SettingsSections = \[ordered\]@\{.*?\n\}').Value), '(?m)^\s+\w+\s+= @\{ T = ')).Count, ($par -match "General = @\{ T = 'Général'.*Merge = \`$true")) '4|True'
+Test-Eq 'Paramètres : carte À propos retirée'               ($par -match "New-Card 'À propos'") $false
+# 1.21.54 : nouveautés d'une mise à jour (manifeste winget) et retour à la version précédente
+Import-SrcFunction Get-WingetManifestUrl, Test-WingetRepoId, ConvertFrom-ManifestNote, Test-SoftRollback
+Test-Eq 'Nouveautés : adresse du manifeste'          (Get-WingetManifestUrl 'Microsoft.DotNet.SDK.8' '8.0.404' 'Microsoft.DotNet.SDK.8.yaml') 'https://raw.githubusercontent.com/microsoft/winget-pkgs/master/manifests/m/Microsoft/DotNet/SDK/8/8.0.404/Microsoft.DotNet.SDK.8.yaml'
+Test-Eq 'Nouveautés : identifiant douteux refusé'    ('{0}|{1}' -f (Get-WingetManifestUrl '../x' '1' 'a'), (Get-WingetManifestUrl 'A.B' '' 'a')) '|'
+Test-Eq 'Nouveautés : Store et MSIX exclus'          ('{0}|{1}|{2}' -f (Test-WingetRepoId '9NBLGGH4NNS1'), (Test-WingetRepoId 'MSIX\Microsoft.X_1.0'), (Test-WingetRepoId 'Mozilla.Firefox')) 'False|False|True'
+$mn = ConvertFrom-ManifestNote "PackageVersion: 2.0`nReleaseNotes: |-`n  - Correction A`n`n    détail`n  - Ajout B`nReleaseNotesUrl: https://exemple.org/notes`nManifestType: defaultLocale"
+Test-Eq 'Nouveautés : bloc de notes lu'              ('{0}|{1}' -f ($mn.Notes -replace "`n", '/'), $mn.Url) '- Correction A//  détail/- Ajout B|https://exemple.org/notes'
+$mn = ConvertFrom-ManifestNote "ReleaseNotes: 'Une ligne'`nReleaseNotesUrl: javascript:alert(1)"
+Test-Eq 'Nouveautés : ligne simple, lien non web écarté' ('{0}|{1}' -f $mn.Notes, $mn.Url) 'Une ligne|'
+Test-Eq 'Retour arrière : mise à jour réussie'       (Test-SoftRollback @{ Ok = $true; Id = 'Mozilla.Firefox'; From = '127.0'; To = '128.0' }) $true
+Test-Eq 'Retour arrière : échec, Store, version inconnue' ('{0}|{1}|{2}' -f (Test-SoftRollback @{ Ok = $false; Id = 'A.B'; From = '1'; To = '2' }), (Test-SoftRollback @{ Ok = $true; Id = '9NBLGGH4NNS1'; From = '1'; To = '2' }), (Test-SoftRollback @{ Ok = $true; Id = 'A.B'; From = 'Unknown'; To = '2' })) 'False|False|False'
+$wk = Get-Content -Raw -Encoding UTF8 (Join-Path $root 'src\20c-taches-worker.ps1')
+Test-Eq 'Retour arrière : winget install --version'  ($wk -match "if \(\`$x\.Ver\) \{ \`$args2 = @\('install', '-e', '--id', \`$x\.Id, '--version', \`$x\.Ver" -and $wk -match '-1978335189 -and -not \$x\.Ver') $true
 # manette Xbox lue une seule fois : son double winmm (« Pilote de joystick PC Microsoft ») écarté
 if (Test-Prereq ([bool]('_OlivM.Pads' -as [type])) 'Manettes : code natif non compilé') {
     $ids = [Collections.Generic.List[string]]::new(); $ids.Add('045E:02FF')

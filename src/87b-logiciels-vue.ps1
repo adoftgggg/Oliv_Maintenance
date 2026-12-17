@@ -206,6 +206,10 @@ function Show-SoftMenu($Row) {
         # mise à jour : mise en file pendant une autre tâche (Request-Run), comme le bouton Installer ; seule la recherche bloque
         & $add $h { param($s, $e) Invoke-SoftUpgrade $s.Tag } $up (-not $Sync.WgRunning)
     }
+    # nouveautés de la version proposée (manifeste du dépôt winget), avant de l'installer
+    if ($one -and $sel[0].To -and (Test-WingetRepoId "$($sel[0].Id)")) {
+        & $add ('Voir les nouveautés de la version {0}' -f $sel[0].To) { param($s, $e) Show-SoftNote $s.Tag } $sel[0] (-not $BgJobs.ContainsKey('SoftNotes'))
+    }
     if ($exIn.Count) {
         & $add $(if ($exIn.Count -eq 1) { 'Exclure des mises à jour' } else { "Exclure les $($exIn.Count) logiciels des mises à jour" }) { param($s, $e) Set-SoftExcluded $s.Tag $true } $exIn
     }
@@ -322,6 +326,12 @@ function Show-SoftHistMenu($Row) {
         $mi.Tag = $Text
         $mi.Add_Click({ param($s, $e) [void](Set-ClipText ("$($s.Tag)") (Get-CopyDone "$($s.Header)")) })
         [void]$m.Items.Add($mi)
+    }
+    # retour à la version d'avant une mise à jour réussie (winget install --version)
+    if (Test-SoftRollback $h) {
+        $mi = [Windows.Controls.MenuItem]::new(); $mi.Header = 'Revenir à la version {0}' -f $h.From; $mi.Tag = $h; $mi.IsEnabled = -not $Sync.WgRunning
+        $mi.Add_Click({ param($s, $e) try { Invoke-SoftRollback $s.Tag } catch { Write-UiLog "Retour à la version précédente : $($_.Exception.Message)" 'ERROR' } })
+        [void]$m.Items.Add($mi); [void]$m.Items.Add([Windows.Controls.Separator]::new())
     }
     if (-not $h.Ok) { & $add 'Copier l''erreur' (Format-SoftError $h) }
     # mise à jour réussie : nouvelle version installée ; échec : rien n'a changé, version installée sans objet ici
@@ -933,6 +943,7 @@ function Show-SoftHistory($Hist) {
             $em = $WingetErr[(Format-WingetCode $h.Code)]
             $c4.ToolTip = $(if ($em) { "$($em[1])`n" } else { '' }) + 'Clic droit > Copier l''erreur pour le détail'
         }
+        if (Test-SoftRollback $h) { $c4.ToolTip = 'Clic droit > Revenir à la version {0}' -f $h.From }
         $c4.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $(if ($h.Ok) { 'OkFgBrush' } else { 'ErrFgBrush' }))
         $c4.FontWeight = [Windows.FontWeights]::SemiBold
         foreach ($x in $c2, $c3, $c4) { $x.VerticalAlignment = 'Center'; $x.TextWrapping = 'NoWrap'; $x.TextTrimming = 'CharacterEllipsis' }

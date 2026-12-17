@@ -72,26 +72,26 @@ function New-SettingsPage {
 
     $c = New-Card 'Apparence' '' ([string][char]0xE790)
     $opts = [ordered]@{}; foreach ($k in $ThemeModes.Keys) { $opts[$k] = $ThemeModes[$k].Label }
-    $SetUI.Theme = Add-SettingsChoice $c.Body 'Thème' 'Système : suit le mode clair / sombre de Windows.' $opts $Sync.ThemeMode {
+    $SetUI.Theme = Add-SettingsChoice $c.Body 'Thème' 'Système : suit Windows.' $opts $Sync.ThemeMode {
         param($s, $e) Set-ThemeMode "$($s.DataContext)" $true; Write-UiLog "Thème : $($ThemeModes["$($s.DataContext)"].Label)." 'APP' }
     # mêmes valeurs que Ctrl + molette (80 à 150 %) : un choix toujours surligné (avant : 90 à 130 %, rien de surligné à 80, 140 ou 150 %)
     $zo = [ordered]@{ '0.8' = '80 %'; '0.9' = '90 %'; '1.0' = '100 %'; '1.1' = '110 %'; '1.2' = '120 %'; '1.3' = '130 %'; '1.4' = '140 %'; '1.5' = '150 %' }
     $cur = $UiZoom.ToString('0.0', [Globalization.CultureInfo]::InvariantCulture)
-    $SetUI.Zoom = Add-SettingsChoice $c.Body 'Taille de l''interface' 'Aussi au clavier et à la souris : Ctrl + molette, Ctrl + / Ctrl -, Ctrl 0 pour revenir à 100 %.' $zo $cur {
+    $SetUI.Zoom = Add-SettingsChoice $c.Body 'Taille de l''interface' 'Aussi par Ctrl + molette.' $zo $cur {
         param($s, $e) Set-UiZoom ([double]::Parse("$($s.DataContext)", [Globalization.CultureInfo]::InvariantCulture)) $false }
     # animations toujours actives (réglage retiré en 1.20.86)
     & $setCell $c 0 0
 
     # Démarrage : comportement à l'ouverture (fenêtre ou réduite, ouverture de session, onglet affiché)
     $c = New-Card 'Démarrage' '' ([string][char]0xE7E8)
-    $SetUI.StartMin = Add-SettingsChoice $c.Body 'Au lancement' 'Fenêtre affichée, ou application réduite dans la zone de notification (près de l''horloge) : clic sur l''icône pour l''afficher.' ([ordered]@{ Window = 'Fenêtre affichée'; Tray = 'Réduite' }) $(if ($Tray.StartMin) { 'Tray' } else { 'Window' }) {
+    $SetUI.StartMin = Add-SettingsChoice $c.Body 'Au lancement' '' ([ordered]@{ Window = 'Fenêtre affichée'; Tray = 'Réduite près de l''horloge' }) $(if ($Tray.StartMin) { 'Tray' } else { 'Window' }) {
         param($s, $e)
         $Tray.StartMin = "$($s.DataContext)" -eq 'Tray'
         try { Save-TraySetting } catch { Write-UiLog "Au lancement : $($_.Exception.Message)" 'ERROR'; return }
         foreach ($b in $SetUI.StartMin) { $b.Tag = $(if ($b.DataContext -eq $s.DataContext) { 'on' } else { '' }) }
         Write-UiLog $(if ($Tray.StartMin) { 'Au lancement : réduite dans la zone de notification.' } else { 'Au lancement : fenêtre affichée.' }) 'APP'
     }
-    $SetUI.AutoStart = Add-SettingsChoice $c.Body 'Ouverture de session' ('Ouvre Oliv_Maintenance à l''ouverture de session de ' + ("$UserName" -split '\\')[-1] + ', sans demande d''autorisation (tâche planifiée aux droits administrateur).') ([ordered]@{ Off = 'Désactivée'; On = 'Activée' }) $(if (Get-AutoStartTask) { 'On' } else { 'Off' }) {
+    $SetUI.AutoStart = Add-SettingsChoice $c.Body 'Lancer à l''ouverture de session' ('Pour ' + ("$UserName" -split '\\')[-1] + ', sans demande d''autorisation.') ([ordered]@{ Off = 'Désactivée'; On = 'Activée' }) $(if (Get-AutoStartTask) { 'On' } else { 'Off' }) {
         param($s, $e)
         [void](Switch-AutoStart ("$($s.DataContext)" -eq 'On'))
     }
@@ -101,7 +101,7 @@ function New-SettingsPage {
     } catch {
         Write-Ignored 'Lecture de l''onglet de démarrage' $_
     }
-    $SetUI.Start = Add-SettingsChoice $c.Body 'Onglet affiché à l''ouverture' '' $StartPages $cur {
+    $SetUI.Start = Add-SettingsChoice $c.Body 'Onglet d''ouverture' '' $StartPages $cur {
         param($s, $e)
         try { [IO.File]::WriteAllText($StartFile, "$($s.DataContext)") } catch {
             Write-UiLog "Onglet d'ouverture : $($_.Exception.Message)" 'ERROR'
@@ -126,21 +126,21 @@ function New-SettingsPage {
 
     # Fenêtre et zone de notification : réduction, bouton Fermer, position mémorisée, alertes quand l'application est réduite
     $c = New-Card 'Fenêtre et zone de notification' '' ([string][char]0xE737)
-    $SetUI.TrayMin = Add-SettingsChoice $c.Body 'Réduire' 'Zone de notification : la fenêtre disparaît de la barre des tâches, icône près de l''horloge.' ([ordered]@{ Bar = 'Barre des tâches'; Tray = 'Zone de notification' }) $(if ($Tray.Min) { 'Tray' } else { 'Bar' }) {
+    $SetUI.TrayMin = Add-SettingsChoice $c.Body 'Bouton Réduire' '' ([ordered]@{ Bar = 'Barre des tâches'; Tray = 'Près de l''horloge' }) $(if ($Tray.Min) { 'Tray' } else { 'Bar' }) {
         param($s, $e)
         $Tray.Min = "$($s.DataContext)" -eq 'Tray'
         try { Save-TraySetting } catch { Write-UiLog "Réduction : $($_.Exception.Message)" 'ERROR'; return }
         foreach ($b in $SetUI.TrayMin) { $b.Tag = $(if ($b.DataContext -eq $s.DataContext) { 'on' } else { '' }) }
         Write-UiLog $(if ($Tray.Min) { 'Réduire : dans la zone de notification.' } else { 'Réduire : dans la barre des tâches.' }) 'APP'
     }
-    $SetUI.TrayClose = Add-SettingsChoice $c.Body 'Bouton Fermer' 'Réduire : l''application reste ouverte dans la zone de notification ; clic droit sur l''icône > Quitter pour la fermer. Demandé au premier clic sur la croix tant qu''aucun choix n''est fait.' ([ordered]@{ Close = 'Fermer l''application'; Tray = 'Réduire' }) $(if ($Tray.Close) { 'Tray' } else { 'Close' }) {
+    $SetUI.TrayClose = Add-SettingsChoice $c.Body 'Bouton Fermer' 'Réduire : l''application reste près de l''horloge (clic droit sur l''icône > Quitter).' ([ordered]@{ Close = 'Fermer l''application'; Tray = 'Réduire' }) $(if ($Tray.Close) { 'Tray' } else { 'Close' }) {
         param($s, $e)
         $Tray.Close = "$($s.DataContext)" -eq 'Tray'; $Tray.CloseSet = $true
         try { Save-TraySetting } catch { Write-UiLog "Bouton Fermer : $($_.Exception.Message)" 'ERROR'; return }
         foreach ($b in $SetUI.TrayClose) { $b.Tag = $(if ($b.DataContext -eq $s.DataContext) { 'on' } else { '' }) }
         Write-UiLog $(if ($Tray.Close) { 'Bouton Fermer : réduit dans la zone de notification.' } else { 'Bouton Fermer : ferme l''application.' }) 'APP'
     }
-    $SetUI.WinPos = Add-SettingsChoice $c.Body 'Taille et position des fenêtres' 'Rouvre la fenêtre principale, Logiciels et Espace disque là où elles ont été fermées, à la même taille.' ([ordered]@{ On = 'Mémoriser'; Off = 'Par défaut' }) $(if ($WinPos.Enabled) { 'On' } else { 'Off' }) {
+    $SetUI.WinPos = Add-SettingsChoice $c.Body 'Rouvrir les fenêtres à la même place' '' ([ordered]@{ On = 'Mémoriser'; Off = 'Par défaut' }) $(if ($WinPos.Enabled) { 'On' } else { 'Off' }) {
         param($s, $e)
         $WinPos.Enabled = "$($s.DataContext)" -eq 'On'
         # désactivation : positions oubliées, fenêtres de nouveau centrées à la prochaine ouverture
@@ -149,7 +149,7 @@ function New-SettingsPage {
         foreach ($b in $SetUI.WinPos) { $b.Tag = $(if ($b.DataContext -eq $s.DataContext) { 'on' } else { '' }) }
         Write-UiLog $(if ($WinPos.Enabled) { 'Taille et position des fenêtres : mémorisées.' } else { 'Taille et position des fenêtres : par défaut.' }) 'APP'
     }
-    $SetUI.AlertOn = Add-SettingsChoice $c.Body 'Alertes du poste en notification' 'Quand l''application est réduite ou dans la zone de notification : redémarrage en attente, mises à jour Windows et logiciels disponibles, disque presque plein (une seule fois par alerte).' ([ordered]@{ On = 'Activées'; Off = 'Désactivées' }) $(if (Get-AlertOn) { 'On' } else { 'Off' }) {
+    $SetUI.AlertOn = Add-SettingsChoice $c.Body 'Alertes quand l''application est réduite' 'Redémarrage en attente, mises à jour disponibles, disque presque plein.' ([ordered]@{ On = 'Activées'; Off = 'Désactivées' }) $(if (Get-AlertOn) { 'On' } else { 'Off' }) {
         param($s, $e) $on = "$($s.DataContext)" -eq 'On'
         # écriture en échec : erreur affichée, bouton et Journal inchangés (avant : choix affiché comme pris)
         if (-not (Set-AffichageValue 'AlertesPoste' ([int]$on))) { return }
@@ -210,10 +210,10 @@ function New-SettingsPage {
     & $setFoot $c $bar; & $setCell $c 1 2
 
     $c = New-Card 'Mises à jour de l''application' '' ([string][char]0xE895)
-    $SetUI.UpdAuto = Add-SettingsChoice $c.Body 'Recherche au lancement' 'Bandeau en haut de la fenêtre quand une nouvelle version est publiée ; rien n''est installé sans ton accord.' ([ordered]@{ On = 'Activée'; Off = 'Désactivée' }) $(if (Get-UpdAuto) { 'On' } else { 'Off' }) {
+    $SetUI.UpdAuto = Add-SettingsChoice $c.Body 'Nouvelle version d''Oliv_Maintenance' 'Recherchée au lancement, jamais installée sans ton accord.' ([ordered]@{ On = 'Activée'; Off = 'Désactivée' }) $(if (Get-UpdAuto) { 'On' } else { 'Off' }) {
         param($s, $e) if (-not (Set-UpdAuto ("$($s.DataContext)" -eq 'On'))) { return }; foreach ($x in $SetUI.UpdAuto) { $x.Tag = $(if ($x.DataContext -eq $s.DataContext) { 'on' } else { '' }) }
         Write-UiLog ('Recherche de mise à jour au lancement : {0}.' -f $(if ("$($s.DataContext)" -eq 'On') { 'activée' } else { 'désactivée' })) 'APP' }
-    $SetUI.SoftAuto = Add-SettingsChoice $c.Body 'Mises à jour des logiciels installés au lancement' 'Recherche en arrière-plan 30 secondes après l''ouverture de l''application (winget et Microsoft Store) ; résultat dans Applications > Mettre à jour, rien n''est installé sans ton accord.' ([ordered]@{ On = 'Activée'; Off = 'Désactivée' }) $(if (Get-SoftAuto) { 'On' } else { 'Off' }) {
+    $SetUI.SoftAuto = Add-SettingsChoice $c.Body 'Mises à jour des logiciels' 'Recherchées 30 s après le lancement (winget et Microsoft Store), jamais installées sans ton accord.' ([ordered]@{ On = 'Activée'; Off = 'Désactivée' }) $(if (Get-SoftAuto) { 'On' } else { 'Off' }) {
         param($s, $e) if (-not (Set-SoftAuto ("$($s.DataContext)" -eq 'On'))) { return }; foreach ($x in $SetUI.SoftAuto) { $x.Tag = $(if ($x.DataContext -eq $s.DataContext) { 'on' } else { '' }) }
         Write-UiLog ('Recherche des mises à jour des logiciels au lancement : {0}.' -f $(if ("$($s.DataContext)" -eq 'On') { 'activée' } else { 'désactivée' })) 'APP' }
     # recherche manuelle et état : en-tête de Paramètres (pas de doublon dans cette carte ; état affiché à la fin de la construction)
@@ -224,47 +224,19 @@ function New-SettingsPage {
     $SetUI.CardsBody = [Windows.Controls.StackPanel]::new(); [void]$c.Body.Children.Add($SetUI.CardsBody); $c.Card.Margin = New-Thickness 0 12 0 12
     [void]$p.Children.Add($c.Card)
 
-    $c = New-Card 'À propos' '' ([string][char]0xE946)
-    # logo sur fond blanc fixe : texte noir du logo lisible quel que soit le thème
-    $logo = Get-EmbeddedImage $LogoFullB64
-    if ($logo) {
-        $li = [Windows.Controls.Image]::new(); $li.Source = $logo; $li.Width = 200; $li.Stretch = 'Uniform'
-        [Windows.Media.RenderOptions]::SetBitmapScalingMode($li, 'HighQuality')
-        $lb = [Windows.Controls.Border]::new(); $lb.Background = [Windows.Media.Brushes]::White; $lb.CornerRadius = [Windows.CornerRadius]::new(6)
-        $lb.Padding = New-Thickness 10 6 10 6; $lb.Margin = New-Thickness 10 0 10 10; $lb.HorizontalAlignment = 'Center'; $lb.Child = $li
-        [void]$c.Body.Children.Add($lb)
-    }
-    # bloc centré à la largeur de la ligne la plus longue (« Application  Oliv_Maintenance ») : survol de même largeur pour les 3 lignes
-    $ab = [Windows.Controls.StackPanel]::new()
-    $ab.HorizontalAlignment = 'Center'
-    [Windows.Controls.Grid]::SetIsSharedSizeScope($ab, $true)
-    [void]$c.Body.Children.Add($ab)
-    $bd = $BuildDate
-    try { $bd = '{0:dd/MM/yyyy}' -f [DateTime]::ParseExact($BuildDate, 'yyyy-MM-dd HH:mm', [Globalization.CultureInfo]::InvariantCulture) } catch {}
-    foreach ($kv in @(@('Application', 'Oliv_Maintenance'), @('Version', $AppVersion), @('Date de compilation', $bd))) {
-        $v = Add-KV $ab $kv[0] $kv[1]; $v.Parent.Parent.Margin = New-Thickness 0 0 0 0
-    }
-    $sig = New-Text 'Développé avec passion par Oliv' 'Muted'
-    $sig.Margin = New-Thickness 10 10 10 14
-    $sig.FontStyle = [Windows.FontStyles]::Italic
-    $sig.HorizontalAlignment = 'Center'
-    $sig.TextAlignment = 'Center'
-    [void]$c.Body.Children.Add($sig)
-    [void]$p.Children.Add($c.Card)
     Set-SettingsLayout $p $cols
     Update-UpdStatus $(if ($UpdUI.Info) { 'Version {0} disponible.' -f (Get-UpdVersion $UpdUI.Info.Tag) } elseif ($UpdUI.Checked) { Get-UpdUpToDate } else { 'Pas encore vérifié pendant cette session.' })
     $SetUI.Built = $true
 }
 # Disposition des Paramètres : toutes les cartes à droite, rubrique par rubrique ; sommaire à gauche, qui reste visible
 # pendant le défilement, amène à la rubrique choisie et suit la rubrique affichée.
-# rubrique Mises à jour en premier : visible dès l'ouverture des paramètres
+# rubrique Mises à jour en premier : visible dès l'ouverture des paramètres ; 4 rubriques depuis la 1.21.53 (avant : 6,
+# Apparence, Démarrage, Fenêtre et Raccourcis séparés), réglages de l'application réunis dans « Général »
 $SettingsSections = [ordered]@{
-    Update = @{ T = 'Mises à jour'; G = 0xE895; C = @('Mises à jour de l''application') }
-    Look   = @{ T = 'Apparence'; G = 0xE790; C = @('Apparence') }
-    Tabs   = @{ T = 'Onglets et cartes'; G = 0xE8A9; C = @('Onglets et cartes affichés') }
-    Start  = @{ T = 'Démarrage et raccourcis'; G = 0xE7E8; C = @('Démarrage', 'Raccourcis') }
-    Win    = @{ T = 'Fenêtre et notifications'; G = 0xE737; C = @('Fenêtre et zone de notification') }
-    Save   = @{ T = 'Sauvegarde et réinitialisation'; G = 0xE777; C = @('Configuration du poste', 'Restauration des réglages', 'Réinitialisation'); Merge = $true }
+    Update  = @{ T = 'Mises à jour'; G = 0xE895; C = @('Mises à jour de l''application') }
+    General = @{ T = 'Général'; G = 0xE713; C = @('Apparence', 'Démarrage', 'Fenêtre et zone de notification', 'Raccourcis'); Merge = $true }
+    Tabs    = @{ T = 'Onglets et cartes'; G = 0xE8A9; C = @('Onglets et cartes affichés') }
+    Save    = @{ T = 'Sauvegarde et réinitialisation'; G = 0xE777; C = @('Configuration du poste', 'Restauration des réglages', 'Réinitialisation'); Merge = $true }
 }
 function Set-SettingsLayout($P, $Cols) {
     $cards = @{}

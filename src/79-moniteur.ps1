@@ -246,7 +246,10 @@ if ($null -eq $r.Cpu) {
                     $r.Ccd = @(foreach ($v in $cc) { $i++; if (-not [double]::IsNaN($v)) { @{ I = $i; T = [int][math]::Round($v) } } })
                     # nom lisible : cœurs couverts par chaque puce (cœurs répartis également entre les puces présentes)
                     $nc = @($r.Ccd).Count; $per = $(if ($nc -and $Sync.CpuCores) { [int]($Sync.CpuCores / $nc) } else { 0 }); $j = 0
-                    foreach ($x in $r.Ccd) { $x.N = $(if ($per) { 'Cœurs {0} à {1}' -f ($j * $per + 1), (($j + 1) * $per) } else { "Groupe de cœurs $($x.I)" }); $j++ }
+                    # nom : « Puce de cœurs n » (avant : « Cœurs 1 à 1 », « 2 à 2 »... quand chaque puce était comptée pour un cœur) ;
+                    # nombre de puces invraisemblable (autant que de cœurs) : registres vides lus comme des puces, écartés
+                    if ($nc -gt 1 -and $Sync.CpuCores -and $nc -ge $Sync.CpuCores) { $r.Ccd = @() }
+                    foreach ($x in $r.Ccd) { $x.N = 'Puce de cœurs {0} (CCD)' -f $x.I; $j++ }
                     # par cœur : table PM du SMU (Zen 3), module RyzenSMU.bin de la même release (empreinte vérifiée)
                     if ($null -eq $Sync.SmuMod) { try { $Sync.SmuMod = Get-PawnModule 'RyzenSMU.bin' '301D9CA397108E09F31BFBD5AC4C9BB4F352A5DE68532C32DB3BA7DDCDE93450' } catch { $Sync.SmuMod = [byte[]]@(); $r.SmuDiag = "$($_.Exception.Message)" } }
                     if ($Sync.SmuMod.Length) {
@@ -783,8 +786,11 @@ function Update-TempCard($R) {
     # processeur : ligne principale (température du boîtier ou Tctl, charge totale), détail par cœur (température si lue,
     # charge) ; sans PawnIO : charge seule et pastille d'installation du pilote (plus de zone thermique ACPI)
     $cpu = @(); if ($null -ne $R.Cpu -or $null -ne $R.Load) { $cpu += @{ N = $cn; T = $R.Cpu; L = $R.Load } }
-    foreach ($x in @($R.Ccd)) { if ($x) { $cpu += @{ N = "$($x.N)"; T = $x.T; Sub = $true } } }
-    foreach ($x in @($R.Cores)) { if ($x) { $cpu += @{ N = "$($x.N)"; T = $x.T; Sub = $true } } }
+    # puces de cœurs (CCD) seulement sans température par cœur (sinon doublon du détail par cœur)
+    $coreT = @(@($R.Cores) | Where-Object { $_ -and $null -ne $_.T }).Count -gt 0
+    if (-not $coreT) { foreach ($x in @($R.Ccd)) { if ($x) { $cpu += @{ N = "$($x.N)"; T = $x.T; Sub = $true } } } }
+    # cœurs : charge transmise (avant : perdue, colonne Charge vide et courbe plate)
+    foreach ($x in @($R.Cores)) { if ($x) { $cpu += @{ N = "$($x.N)"; T = $x.T; L = $x.L; Sub = $true } } }
     if ($cpu.Count -or $R.PawnMissing) { $sec.Add(@{ H = 'Processeur'; L = $cpu; Pawn = [bool]$R.PawnMissing; Lim = 90 }) }
     $g = @(@($R.Gpu) | Where-Object { $_ }); if ($g.Count) { $sec.Add(@{ H = 'Carte graphique'; L = (Set-UniqueSensorName @($g | ForEach-Object { @{ N = $_.N; T = $_.T } })); Lim = 90 }) }
     $f = @(@($R.Fans) | Where-Object { $_ }); if ($f.Count) { $sec.Add(@{ H = 'Ventilateurs'; L = (Set-UniqueSensorName @($f | ForEach-Object { @{ N = $_.N; T = $_.V; U = 'tr/min' } })); Lim = 3000 }) }
@@ -798,12 +804,18 @@ function Update-TempCard($R) {
     foreach ($s0 in $sec) { foreach ($x in $s0.L) { if (-not $x.U) { $x.U = '°C' }; if (-not $x.Lim) { $x.Lim = $s0.Lim } } }
     if (-not $InfoUI.TempHist) { $InfoUI.TempHist = @{} }
     foreach ($s0 in $sec) { foreach ($x in $s0.L) { $k = "$($s0.H)|$($x.N)"
+        # courbe des cœurs : leur charge, qui montre l'activité (la température d'un cœur varie peu) ; autres lignes : valeur
+        $x.HL = [bool]($x.Sub -and $null -ne $x.L); $hv = $(if ($x.HL) { $x.L } else { $x.T })
+        if ($null -ne $hv) {
+            if (-not $InfoUI.TempHist.ContainsKey($k)) { $InfoUI.TempHist[$k] = [Collections.Generic.List[double]]::new() }
+            if ($x.HL) { $hh = $InfoUI.TempHist[$k]; $hh.Add([double]$hv); while ($hh.Count -gt 30) { $hh.RemoveAt(0) } }
+        }
         if ($null -eq $x.T) { continue }
         if (-not $InfoUI.TempMin.ContainsKey($k) -or $x.T -lt $InfoUI.TempMin[$k]) { $InfoUI.TempMin[$k] = $x.T }
         if (-not $InfoUI.TempMax.ContainsKey($k) -or $x.T -gt $InfoUI.TempMax[$k]) { $InfoUI.TempMax[$k] = $x.T }
         # historique : 30 relevés (60 s à 2 s)
         if (-not $InfoUI.TempHist.ContainsKey($k)) { $InfoUI.TempHist[$k] = [Collections.Generic.List[double]]::new() }
-        $h = $InfoUI.TempHist[$k]; $h.Add([double]$x.T); while ($h.Count -gt 30) { $h.RemoveAt(0) } } }
+        if (-not $x.HL) { $h = $InfoUI.TempHist[$k]; $h.Add([double]$x.T); while ($h.Count -gt 30) { $h.RemoveAt(0) } } } }
     $busy = [bool]$Sync.PawnBusy; $st = $false; try { $st = [_OlivM.Stress]::Running } catch { $st = $false }
     $sig = "$([bool]$InfoUI.TempCpuOpen)|$st|" + (@($sec | ForEach-Object { "$($_.H):$($_.Pawn):${busy}:" + (@($_.L | ForEach-Object { $_.N }) -join ',') }) -join ';')
     if ($sig -ne $InfoUI.TempSig) {
@@ -853,6 +865,16 @@ function Update-TempCard($R) {
         # disque sans capteur (USB, carte SD, RAID, SATA sans attribut 194 / 190) : jamais de valeur, relevé fait (avant :
         # « lecture... » toute la session)
         $w.Load.Text = $(if ($null -ne $x.L) { "$($x.L) %" } else { '' })
+        # courbe de charge d'un cœur : échelle fixe de 0 à 100 %, tracée même sans température lue
+        if ($x.HL) {
+            $h = $InfoUI.TempHist[$k]; $cw = $w.Cv.ActualWidth
+            if ($h -and $h.Count -ge 2 -and $cw -gt 10) {
+                $pc = [Windows.Media.PointCollection]::new(); $step = $cw / 29.0; $x0 = $cw - ($h.Count - 1) * $step
+                for ($j = 0; $j -lt $h.Count; $j++) { $pc.Add([Windows.Point]::new($x0 + $j * $step, 1 + 16.0 * (1 - $h[$j] / 100.0))) }
+                $w.Line.Points = $pc
+            }
+            $w.Line.SetResourceReference([Windows.Shapes.Shape]::StrokeProperty, 'AccentBrush'); $w.Cv.ToolTip = 'Charge du cœur sur 60 s'
+        }
         if ($null -eq $x.T -and $s0.H -eq 'Processeur') { $w.Cur.Text = [string][char]0x2014; $w.Cur.ToolTip = $(if ($R.PawnMissing) { 'Température non lue : Windows ne la fournit pas, elle se lit par le pilote signé PawnIO (bouton « Afficher la température »).' } else { 'Ce cœur ne fournit pas de température.' }); $w.Cur.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush'); $w.Min.Text = ''; $w.Max.Text = ''; continue }
         if ($null -eq $x.T) { $w.Cur.Text = 'non fournie'; $w.Cur.ToolTip = 'Ce disque ne communique pas sa température à Windows.'; $w.Cur.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush'); $w.Min.Text = ''; $w.Max.Text = ''; continue }
         $w.Cur.ToolTip = $null
@@ -863,7 +885,8 @@ function Update-TempCard($R) {
         $w.Bg.ToolTip = $(if ($isC) { '{0} °C sur {1} °C, température à ne pas dépasser durablement ({2} %). Orange dès {3} °C, rouge dès {1} °C.' -f $x.T, $x.Lim, [int](100 * $x.T / $x.Lim), ($x.Lim - 15) } else { '{0} {1} (jauge sur {2} {1})' -f $x.T, $x.U, $x.Lim })
         $w.Fill.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, $br)
         $w.Fill.Tag = [double][math]::Min([double]1, [math]::Max([double]0, $x.T / [double]$x.Lim)); $w.Fill.Width = [math]::Max([double]4, $w.Bg.ActualWidth * $w.Fill.Tag)
-        # courbe
+        # courbe (cœurs : courbe de charge, tracée plus haut)
+        if ($x.HL) { continue }
         $h = $InfoUI.TempHist[$k]; $cw = $w.Cv.ActualWidth; $chh = 18.0
         if ($h -and $h.Count -ge 2 -and $cw -gt 10) {
             $mn = ($h | Measure-Object -Minimum).Minimum; $mx = ($h | Measure-Object -Maximum).Maximum; if ($mx - $mn -lt 4) { $mid = ($mx + $mn) / 2; $mn = $mid - 2; $mx = $mid + 2 }

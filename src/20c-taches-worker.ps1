@@ -489,6 +489,8 @@ function Invoke-Task_SoftUpgrade {
         if ($x.Unknown) { $args2 += '--force'; Write-TaskLog 'Version installée illisible : dernière version installée par-dessus l''existante (winget install --force).' }
         # catalogue d'applications : source imposée (msstore pour les applications du Microsoft Store)
         if ($x.Source) { $args2 += @('--source', "$($x.Source)") }
+        # retour à une version précédente (Historique) : cette version posée par-dessus l'installée
+        if ($x.Ver) { $args2 = @('install', '-e', '--id', $x.Id, '--version', $x.Ver, '--force', '--silent', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity'); Write-TaskLog ('Retour à la version {0}.' -f $x.Ver) }
         # avancement réel lu dans la sortie de winget : étape + pourcentage du logiciel, report sur l'avancement global
         $id = "$($x.Id)"; $n = $nAll; $base = $i - 1
         $onLine = {
@@ -505,7 +507,7 @@ function Invoke-Task_SoftUpgrade {
         $rc = Invoke-SoftWinget $x $wg $args2 $onLine   # $onLine appelé depuis Invoke-SoftTool : $id, $n et $base lus par portée dynamique (pas de GetNewClosure dans les runspaces)
         # 0x8A15002B « aucune mise à jour applicable » : manifeste winget incohérent avec l'installation (type d'installeur,
         # portée...) ; nouvelle version installée par-dessus l'existante (install --force), sans désinstallation
-        if ($rc -eq -1978335189 -and -not $Sync.Cancel) {
+        if ($rc -eq -1978335189 -and -not $x.Ver -and -not $Sync.Cancel) {
             Write-TaskLog 'winget : aucune mise à jour applicable (0x8A15002B), installation de la nouvelle version par-dessus l''existante (--force).' 'WARN'
             $rc = Invoke-SoftWinget $x $wg @('install', '-e', '--id', $x.Id, '--force', '--silent', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity') $onLine
         }
