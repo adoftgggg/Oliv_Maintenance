@@ -1694,11 +1694,15 @@ if (('_OlivM.FileLock' -as [type]) -and (Test-Path -LiteralPath $injDll)) {
     $script:LockLog = [Collections.Generic.List[string]]::new(); function Write-TaskLog([string]$M, [string]$L = 'INFO') { $script:LockLog.Add("$L $M") }
     $ldir = Join-Path $env:TEMP ('olivm-inj-' + [guid]::NewGuid().ToString('N').Substring(0, 8)); [void](New-Item -ItemType Directory $ldir)
     Copy-Item -LiteralPath $injDll -Destination "$ldir\lib.dll"
+    # copie neuve analysée par l'antivirus : chargement tenté seulement quand le fichier s'ouvre sans partage (10 s au plus),
+    # sinon les premiers programmes restaient bloqués sur le chargement (échec intermittent du test)
+    $okAt = [DateTime]::Now.AddSeconds(10); do { try { [IO.File]::Open("$ldir\lib.dll", 'Open', 'Read', 'None').Dispose(); break } catch { Start-Sleep -Milliseconds 200 } } while ([DateTime]::Now -lt $okAt); Start-Sleep -Milliseconds 500
     $kids = [Collections.Generic.List[object]]::new()
     try {
         foreach ($n in 2, 6) {
-            while ($kids.Count -lt $n) { $kids.Add((Start-Process powershell -ArgumentList '-NoProfile', '-WindowStyle', 'Hidden', '-Command', "[void][Reflection.Assembly]::LoadFrom('$ldir\lib.dll'); Start-Sleep 60" -PassThru)) }
-            $deadline = [DateTime]::Now.AddSeconds(20)
+            while ($kids.Count -lt $n) { $kids.Add((Start-Process powershell -ArgumentList '-NoProfile', '-WindowStyle', 'Hidden', '-Command', "for (`$i = 0; `$i -lt 60; `$i++) { try { [void][Reflection.Assembly]::LoadFrom('$ldir\lib.dll'); break } catch { Start-Sleep -Milliseconds 500 } }; Start-Sleep 60" -PassThru)) }
+            # copie neuve de la DLL parfois bloquée quelques secondes par l'antivirus : chaque programme réessaie son chargement
+            $deadline = [DateTime]::Now.AddSeconds(40)
             do { Start-Sleep -Milliseconds 500; $nl = @([_OlivM.FileLock]::Lockers([string[]]@("$ldir\lib.dll"))).Count } while ($nl -lt $n -and [DateTime]::Now -lt $deadline)
             $script:LockLog.Clear()
             $got = @(Find-SoftLocker @{ Base = 'logicieltest'; Dirs = @($ldir) })
@@ -2092,7 +2096,8 @@ Test-Eq 'Températures : MSR Intel lus cœur par cœur'       ($cpuCs -match '(?
 Import-SrcFunction 'Protect-ReportText'
 $rp = Protect-ReportText 'C:\Users\jdupont\AppData\x.log ; poste PC-COMPTA ; jdupont@exemple.fr ; jdupont2' @('jdupont', 'PC-COMPTA') @('C:\Users\jdupont')
 Test-Eq 'Rapport : profil, utilisateur, poste et e-mail masqués' $rp '%USERPROFILE%\AppData\x.log ; poste <masqué> ; <adresse e-mail> ; jdupont2'
-Test-Eq 'Rapport : ticket GitHub prérempli, adresse bornée'      ($code -match '(?s)issues/new\?title=\{1\}&body=\{2\}.*?\$url\.Length -le 7500') $true
+Test-Eq 'Rapport : envoi par le relais, sans compte'           ($code -match '(?s)Invoke-RestMethod -Uri \$Sync\.ReportRelay -Method Post.*?app = ''Oliv_Maintenance''' -and $code -notmatch 'issues/new\?title=') $true
+Test-Eq 'Rapport : adresse du relais renseignée (https, /rapport)' ($code -match "\$ReportRelay = 'https://[a-z0-9.-]+\.workers\.dev/rapport'") $true
 Test-Eq 'Rapport : bouton Signaler sur le bandeau d''erreur'     ($code -match "(?s)New-Button 'Signaler'.{0,300}?Show-ErrorReport") $true
 Test-Eq 'Rapport : aucun jeton GitHub dans l''application'       ($code -match 'Authorization.{0,20}(token|Bearer)') $false
 Test-Eq 'Onglets : Outils réparti, Journal en icône'             ($code -match "\`$PageNames = 'Info', 'Maint', 'Perf', 'Secu', 'Perso', 'Hw', 'Apps', 'Svc', 'Net', 'Log'" -and $code -match 'x:Name="LogIconBtn"' -and $code -notmatch 'x:Name="NavTools"') $true
@@ -2100,6 +2105,11 @@ Import-SrcFunction 'Test-PageAllowed'; Import-SrcFunction 'Test-NavShown'
 $OvSimplePages = @('Info', 'Log', 'Settings'); $NoTabPages = @('Log'); $HiddenTabs = [Collections.Generic.HashSet[string]]::new(); [void]$HiddenTabs.Add('Apps')
 Test-Eq 'Onglets : mode, onglets masqués et Journal respectés'   ('{0}|{1}|{2}|{3}|{4}' -f (Test-NavShown 'Perf' 'Expert'), (Test-NavShown 'Apps' 'Expert'), (Test-NavShown 'Log' 'Expert'), (Test-NavShown 'Perf' 'Simple'), (Test-NavShown 'Info' 'Simple')) 'True|False|False|False|True'
 Test-Eq 'Onglets : choix enregistrés des cartes déplacées repris' ($code -match "@\{ Old = 'Tools\|Comptes locaux'; New = 'Secu\|Comptes locaux' \}") $true
+# manette Xbox lue une seule fois : son double winmm (« Pilote de joystick PC Microsoft ») écarté
+if (Test-Prereq ([bool]('_OlivM.Pads' -as [type])) 'Manettes : code natif non compilé') {
+    $ids = [Collections.Generic.List[string]]::new(); $ids.Add('045E:02FF')
+    Test-Eq 'Manettes : double XInput écarté, autres gardées' ('{0}|{1}|{2}|{3}' -f [_OlivM.Pads]::IsXInputJoy(0x045E, 0x02FF, 'Pilote de joystick PC Microsoft', $ids, $true), [_OlivM.Pads]::IsXInputJoy(0x046D, 0xC216, 'Pilote de joystick PC Microsoft', $ids, $true), [_OlivM.Pads]::IsXInputJoy(0x045E, 0x0B12, 'Pilote de joystick PC Microsoft', [Collections.Generic.List[string]]::new(), $true), [_OlivM.Pads]::IsXInputJoy(0x054C, 0x09CC, 'Wireless Controller', $ids, $true)) 'True|False|True|False'
+}
 if (Test-Prereq ([bool]('_OlivM.CpuCores' -as [type])) 'Charge par cœur : code natif non compilé') {
     $cn = @([_OlivM.CpuCores]::Names()); $ld = @([_OlivM.CpuCores]::Loads())
     Test-Eq 'Cœurs : un nom et une charge par cœur'        ('{0}|{1}|{2}' -f ($cn.Count -ge 1), ($cn.Count -eq $ld.Count), (@($ld | Where-Object { $_ -lt 0 -or $_ -gt 100 }).Count)) 'True|True|0'

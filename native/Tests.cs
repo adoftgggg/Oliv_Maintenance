@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 namespace _OlivM {
 // ---------- test de stress : 1 fil par processeur logique, calcul flottant en boucle jusqu'à l'échéance ou l'arrêt
@@ -32,6 +33,42 @@ public static class Pads {
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct JoyCaps { public ushort Mid, Pid; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string Name; public int Xmin, Xmax, Ymin, Ymax, Zmin, Zmax, NumButtons, PeriodMin, PeriodMax, Rmin, Rmax, Umin, Umax, Vmin, Vmax, Caps, MaxAxes, NumAxes, MaxButtons; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string RegKey; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string OemVxD; }
     [DllImport("winmm.dll")] static extern int joyGetPosEx(int id, ref JoyInfoEx ji);
     [DllImport("winmm.dll", CharSet = CharSet.Unicode)] static extern int joyGetDevCapsW(IntPtr id, out JoyCaps c, int size);
+    // manettes XInput vues aussi par l'ancienne interface joystick (winmm, pilote de compatibilité, nom générique et
+    // traduit : « Pilote de joystick PC Microsoft ») : reconnues par leur interface HID « IG_ » (XInput), dont le
+    // fabricant et le produit USB sont comparés à ceux de chaque joystick (liste relue toutes les 2 s au plus)
+    [StructLayout(LayoutKind.Sequential)] struct RawDev { public IntPtr h; public int type; }
+    [DllImport("user32.dll", SetLastError = true)] static extern int GetRawInputDeviceList([Out] RawDev[] l, ref int n, int sz);
+    [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern int GetRawInputDeviceInfoW(IntPtr h, uint cmd, StringBuilder data, ref int sz);
+    static HashSet<string> xIds = new HashSet<string>(); static DateTime xIdsAt = DateTime.MinValue;
+    static HashSet<string> XInputIds() {
+        if ((DateTime.UtcNow - xIdsAt).TotalSeconds < 2) return xIds;
+        HashSet<string> r = new HashSet<string>();
+        try {
+            int n = 0, sz = Marshal.SizeOf(typeof(RawDev));
+            if (GetRawInputDeviceList(null, ref n, sz) == 0 && n > 0) {
+                RawDev[] l = new RawDev[n];
+                int got = GetRawInputDeviceList(l, ref n, sz);
+                for (int i = 0; i < got && i < l.Length; i++) {
+                    if (l[i].type != 2) continue;   // RIM_TYPEHID
+                    int len = 0; GetRawInputDeviceInfoW(l[i].h, 0x20000007, null, ref len);   // RIDI_DEVICENAME
+                    if (len <= 0 || len > 1024) continue;
+                    StringBuilder sb = new StringBuilder(len + 1);
+                    if (GetRawInputDeviceInfoW(l[i].h, 0x20000007, sb, ref len) <= 0) continue;
+                    string name = sb.ToString().ToUpperInvariant();
+                    if (name.IndexOf("IG_", StringComparison.Ordinal) < 0) continue;
+                    int v = name.IndexOf("VID_", StringComparison.Ordinal), p = name.IndexOf("PID_", StringComparison.Ordinal);
+                    if (v >= 0 && p >= 0 && v + 8 <= name.Length && p + 8 <= name.Length) r.Add(name.Substring(v + 4, 4) + ":" + name.Substring(p + 4, 4));
+                }
+            }
+        } catch { }
+        xIds = r; xIdsAt = DateTime.UtcNow; return r;
+    }
+    public static bool IsXInputJoy(ushort mid, ushort pid, string name, ICollection<string> ids, bool xinputPad) {
+        if ((name ?? "").IndexOf("XINPUT", StringComparison.OrdinalIgnoreCase) >= 0 || (name ?? "").IndexOf("Xbox", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+        if (ids.Contains(mid.ToString("X4") + ":" + pid.ToString("X4"))) return true;
+        // repli : manette Microsoft (045E) alors qu'une manette XInput est déjà lue
+        return xinputPad && mid == 0x045E;
+    }
     static int P(int v, int min, int max) { return max > min ? (int)Math.Round(100.0 * (v - min) / (max - min)) : 50; }
     static int S(short v) { return (int)Math.Round((v + 32768) * 100.0 / 65535); }
     public static string[] Read() {
@@ -44,8 +81,8 @@ public static class Pads {
                 JoyInfoEx j = new JoyInfoEx(); j.dwSize = Marshal.SizeOf(typeof(JoyInfoEx)); j.dwFlags = 0xFF;
                 if (joyGetPosEx(i, ref j) != 0) continue;
                 JoyCaps c; if (joyGetDevCapsW((IntPtr)i, out c, Marshal.SizeOf(typeof(JoyCaps))) != 0) continue;
-                // les manettes XInput apparaissent aussi ici (pilote de compatibilité) : écartées par leur nom
-                if ((c.Name ?? "").IndexOf("XINPUT", StringComparison.OrdinalIgnoreCase) >= 0 || (c.Name ?? "").IndexOf("Xbox", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                // les manettes XInput apparaissent aussi ici (pilote de compatibilité) : écartées (IsXInputJoy)
+                if (IsXInputJoy(c.Mid, c.Pid, c.Name, XInputIds(), r.Count > 0)) continue;
                 // + fabricant et produit USB (schéma de la manette : Sony, Nintendo...) et croix directionnelle (POV, centièmes
                 // de degré, 65535 au repos)
                 r.Add("J|" + i + "|" + (string.IsNullOrEmpty(c.Name) ? "Manette " + (i + 1) : c.Name) + "|" + j.Buttons + "|" + P(j.X, c.Xmin, c.Xmax) + "," + P(j.Y, c.Ymin, c.Ymax) + "," + P(j.Z, c.Zmin, c.Zmax) + "," + P(j.R, c.Rmin, c.Rmax) + "," + P(j.U, c.Umin, c.Umax) + "," + P(j.V, c.Vmin, c.Vmax) + "|" + c.NumButtons + "|" + c.Mid + "|" + c.Pid + "|" + (j.POV & 0xFFFF));
