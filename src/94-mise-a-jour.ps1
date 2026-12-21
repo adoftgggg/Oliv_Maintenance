@@ -14,7 +14,15 @@ $UpdSigners = @()
 $UpdUI = @{ Info = $null; Dismissed = $false; Checked = $null }
 function Set-SoftAuto([bool]$On) { $ok = Set-AffichageValue 'MajLogicielsAuLancement' ([int]$On); if ($ok -and $On) { Start-SoftAutoTimer }; $ok }
 function Set-UpdAuto([bool]$On) { Set-AffichageValue 'MajAuLancement' ([int]$On) }
-function Get-UpdVersion([string]$Tag) { $t = $Tag -replace '^[vV]', ''; try { [version]$t } catch { $null } }
+# numéro sans suffixe de bêta (v2.0.0-beta.3 : 2.0.0)
+function Get-UpdVersion([string]$Tag) { $t = ($Tag -replace '^[vV]', '') -replace '-.*$', ''; try { [version]$t } catch { $null } }
+# version publiée plus récente que celle lancée ; une bêta est plus ancienne que la version finale du même numéro (bêtas
+# publiées en préversion : jamais proposées par releases/latest)
+function Test-UpdNewer([string]$Tag, [string]$Cur) {
+    $n = Get-UpdVersion $Tag; $c = Get-UpdVersion $Cur
+    if (-not $n -or -not $c) { return $false }
+    ($n -gt $c) -or ($n -eq $c -and $Cur -match '-beta' -and $Tag -notmatch '-beta')
+}
 # empreinte SHA-256 et taille publiées dans les notes de la version (exe de la branche « binaires ») : Digest
 # 'sha256:<hex>' en minuscules ou $null, Size en octets ou $null. Bibliothèque préfixée aux deux tâches de fond ci-dessous ;
 # lancer.ps1 (autonome) lit l'empreinte avec la même expression (contrôlé par les tests)
@@ -136,19 +144,19 @@ $BgJobDone['Upd'] = {
         if ($UpdUI.Manual) { Write-UiLog $m 'WARN' }
         Update-UpdStatus $m; return
     }
-    $new = Get-UpdVersion $r.Tag; $cur = Get-UpdVersion $AppVersion
+    $new = Get-UpdVersion $r.Tag
     # dernière version publiée mémorisée : affichée dès l'ouverture des Paramètres, sans nouvelle vérification
     $UpdUI.Latest = $new
-    if ($new -and $cur -and $new -gt $cur -and $r.Url) {
+    if ((Test-UpdNewer "$($r.Tag)" $AppVersion) -and $r.Url) {
         $chg = -not $UpdUI.Info -or "$($UpdUI.Info.Tag)" -ne "$($r.Tag)"
         # recherche demandée : bandeau réaffiché même après « Plus tard » (sinon aucun moyen d'installer la version annoncée)
         if ($chg -or $UpdUI.Manual) { $UpdUI.Dismissed = $false }
         $UpdUI.Info = $r
-        if ($chg -or $UpdUI.Manual) { Write-UiLog ('Nouvelle version disponible : {0} (installée : {1}).' -f $new, $AppVersion) 'APP' }
+        if ($chg -or $UpdUI.Manual) { Write-UiLog ('Nouvelle version disponible : {0} (installée : {1}).' -f $new, $AppVersionLabel) 'APP' }
         Show-UpdBar; Update-UpdStatus ('Version {0} disponible.' -f $new)
     } else {
         $UpdUI.Info = $null; if (-not $BgJobs.ContainsKey('UpdDl')) { $Ui.UpdBar.Visibility = 'Collapsed' }
-        if ($UpdUI.Manual) { Write-UiLog "Oliv_Maintenance $AppVersion est à jour." 'APP' }
+        if ($UpdUI.Manual) { Write-UiLog "Oliv_Maintenance $AppVersionLabel est à jour." 'APP' }
         Update-UpdStatus (Get-UpdUpToDate)
     }
 }
@@ -159,8 +167,10 @@ function Update-UpdStatus([string]$Text) {
 }
 function Show-UpdBar {
     $r = $UpdUI.Info; if (-not $r -or $UpdUI.Dismissed) { return }
-    $Ui.UpdText.Text = 'Oliv_Maintenance {0} est disponible (installée : {1}){2}' -f (Get-UpdVersion $r.Tag), $AppVersion, $(if ($r.Size) { '  ·  {0:N1} Mo' -f ($r.Size / 1MB) } else { '' })
-    $Ui.UpdGo.IsEnabled = $true; $Ui.UpdProg.Visibility = 'Collapsed'; $Ui.UpdBar.Visibility = 'Visible'
+    # 2.0 b13 : titre court, détail en 2e ligne (installée, taille, ce qui est conservé)
+    $Ui.UpdText.Text = 'Nouvelle version de Oliv_Maintenance : {0}' -f (Get-UpdVersion $r.Tag)
+    $Ui.UpdSub.Text = 'Installée : {0}{1}  ·  paramètres, historique et sauvegardes conservés' -f $AppVersionLabel, $(if ($r.Size) { '  ·  {0:N1} Mo' -f ($r.Size / 1MB) } else { '' })
+    $Ui.UpdGo.IsEnabled = $true; $Ui.UpdBar.Visibility = 'Visible'
 }
 # téléchargement dans le dossier protégé de l'application (C:\ProgramData\Oliv_Maintenance\MiseAJour, écriture réservée
 # aux administrateurs : le fichier vérifié ne peut pas être remplacé avant son lancement en administrateur), puis bascule ;
@@ -215,7 +225,7 @@ function Start-UpdInstall {
     if ($Sync.Running) { Show-Info 'Une tâche est en cours. Mettre à jour une fois terminée.'; return }
     if ("$($r.Digest)" -notmatch '^sha256:[0-9a-fA-F]{64}$') {
         Write-UiLog ('Mise à jour {0} refusée : empreinte SHA-256 non publiée avec la version.' -f (Get-UpdVersion $r.Tag)) 'WARN'
-        Show-Info "Mise à jour refusée : l'empreinte SHA-256 du fichier n'est pas publiée avec cette version, son intégrité ne peut pas être vérifiée.`n`nTélécharger la version depuis sa page GitHub (bouton Voir sur GitHub)." 'Warn'; return
+        Show-Info "Mise à jour refusée : l'empreinte SHA-256 du fichier n'est pas publiée avec cette version, son intégrité ne peut pas être vérifiée.`n`nTélécharger la version depuis sa page GitHub (bandeau de mise à jour > Nouveautés > Voir sur GitHub)." 'Warn'; return
     }
     if (-not $AppDirSafe) {
         Write-UiLog 'Mise à jour impossible : dossier de l''application non sécurisé (C:\ProgramData\Oliv_Maintenance).' 'ERROR'
@@ -227,17 +237,25 @@ function Start-UpdInstall {
     # Téléchargé dans le dossier protégé (.new), substitué après la fermeture
     $Sync.UpdDl = [hashtable]::Synchronized(@{ Signers = @(Get-UpdSigner); Url = $r.Url; Size = $r.Size; Digest = $r.Digest; Dest = (Join-Path $UpdDlDir 'Oliv_Maintenance.exe.new'); Target = (Join-Path $dir 'Oliv_Maintenance.exe'); Old = $exe; Repo = $UpdRepo; Cur = $AppVersion })
     $Sync.UpdDlState = [hashtable]::Synchronized(@{ Pct = 0; Ok = $false; Msg = ''; Hash = $false; Sha = ''; Cancelled = $false }); $Sync.UpdDlCancel = $false
-    # pendant le téléchargement : « Plus tard » devient « Annuler » (avant : bandeau masqué, puis « Mise à jour prête » sans contexte)
-    $Ui.UpdLater.Content = 'Annuler'
-    $Ui.UpdGo.IsEnabled = $false; $Ui.UpdProg.Value = 0; $Ui.UpdProg.Visibility = 'Visible'; $Ui.UpdText.Text = 'Téléchargement de la version {0}...' -f (Get-UpdVersion $r.Tag)
+    # 2.0 b36 : avancement dans le pied de page avec les autres opérations (avant : dans le bandeau du haut, « Plus tard »
+    # devenu « Annuler ») ; bandeau de nouveau affiché en cas d'échec ou d'annulation (Show-UpdBar)
+    $Ui.UpdBar.Visibility = 'Collapsed'; $UpdUI.DlLabel = 'Téléchargement de la version {0}' -f (Get-UpdVersion $r.Tag)
+    Update-UpdDlActivity
     Write-UiLog ('Mise à jour : téléchargement de {0}.' -f $r.Url) 'APP'
     Start-BgJob 'UpdDl' ($UpdNoteLib + "`n" + $UpdDlScript)
-    if (-not $UpdUI.Timer) { $UpdUI.Timer = [Windows.Threading.DispatcherTimer]::new(); $UpdUI.Timer.Interval = [TimeSpan]::FromMilliseconds(300); $UpdUI.Timer.Add_Tick({ if ($Sync.UpdDlState) { $Ui.UpdProg.Value = $Sync.UpdDlState.Pct } }) }
+    if (-not $UpdUI.Timer) { $UpdUI.Timer = [Windows.Threading.DispatcherTimer]::new(); $UpdUI.Timer.Interval = [TimeSpan]::FromMilliseconds(300); $UpdUI.Timer.Add_Tick({ try { Update-UpdDlActivity } catch { Write-Ignored 'Avancement du téléchargement' $_ } }) }
     $UpdUI.Timer.Start()
+}
+# ligne du pied de page : version, pourcentage, Interrompre (annulation lue par la tâche : $Sync.UpdDlCancel)
+function Update-UpdDlActivity {
+    $pct = $(if ($Sync.UpdDlState) { [double]$Sync.UpdDlState.Pct } else { [double]0 })
+    $txt = $(if ($Sync.UpdDlCancel) { 'Annulation du téléchargement...' } else { '{0}  ·  {1:N0} %  ·  fichier vérifié (empreinte publiée) avant toute installation' -f $UpdUI.DlLabel, $pct })
+    Set-BgActivity 'UpdDl' $txt $pct 'Mise à jour de Oliv_Maintenance : paramètres, historique et sauvegardes conservés' $(if ($Sync.UpdDlCancel) { $null } else { { $Sync.UpdDlCancel = $true; Update-UpdDlActivity } })
 }
 $BgJobDone['UpdDl'] = {
     if ($UpdUI.Timer) { $UpdUI.Timer.Stop() }
-    $st = $Sync.UpdDlState; $p = $Sync.UpdDl; $Ui.UpdLater.Content = 'Plus tard'; $Ui.UpdLater.IsEnabled = $true
+    Remove-BgActivity 'UpdDl'
+    $st = $Sync.UpdDlState; $p = $Sync.UpdDl
     # version de repli téléchargée (version annoncée retirée du dépôt) : bandeau et relance sur la version réelle
     if ($st -and $st.Retarget -and $UpdUI.Info -and $p) { $UpdUI.Info.Tag = $p.Tag; $UpdUI.Info.Url = $p.Url; $UpdUI.Info.Size = $p.Size; $UpdUI.Info.Digest = $p.Digest }
     if ($st -and $st.Cancelled) { Write-UiLog 'Mise à jour : téléchargement annulé.' 'APP'; Show-Toast 'Téléchargement de la mise à jour annulé'; Show-UpdBar; return }
@@ -319,7 +337,7 @@ if (Test-Path -LiteralPath $s) { Start-Process -FilePath $s }
 # supprimé par handle puis fichier créé neuf dans ce dossier ; ancien exe supprimé par handle, chemin réel contrôlé.
 # L'exe lancé est déjà terminé (le lanceur s'arrête après avoir démarré l'application) : ni l'un ni l'autre n'est verrouillé.
 function Copy-UpdUserExe([string]$New, [string]$Target, [string]$Old, [string]$Sha) {
-    if (-not $Sha -or (Get-FileHash -LiteralPath $New -Algorithm SHA256).Hash -ne $Sha) { throw 'empreinte du fichier téléchargé différente : copie refusée' }
+    if (-not $Sha -or (Get-FileSha256 $New) -ne $Sha) { throw 'empreinte du fichier téléchargé différente : copie refusée' }
     $dir = Split-Path -Parent $Target
     try {
         [_OlivM.SafeFs]::CopyFile($New, $Target, $dir)
@@ -348,8 +366,7 @@ function Show-UpdNote {
 $Ui.UpdGo.Add_Click({ Start-UpdInstall })
 $Ui.UpdNotes.Add_Click({ Show-UpdNote })
 $Ui.UpdLater.Add_Click({
-    # téléchargement en cours : annulation (retour visuel : bouton grisé, puis message à l'arrêt)
-    if ($BgJobs.ContainsKey('UpdDl')) { $Sync.UpdDlCancel = $true; $Ui.UpdLater.IsEnabled = $false; $Ui.UpdText.Text = 'Annulation du téléchargement...'; return }
+    # 2.0 b39 : bandeau masqué pendant le téléchargement (interrompu depuis le pied de page) : « Plus tard » seulement
     $UpdUI.Dismissed = $true; $Ui.UpdBar.Visibility = 'Collapsed'
 })
 # recherche au lancement, une fois l'interface prête (réseau en tâche de fond, sans effet sur l'ouverture) ; minuteur créé

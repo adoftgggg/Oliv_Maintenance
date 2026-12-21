@@ -5,23 +5,34 @@
 # 2. Configuration : réglages de l'application et applications du catalogue présentes sur ce poste, enregistrés dans un fichier
 #    .json ; appliquée sur un autre poste en un clic (réglages modifiés puis applications installées).
 function New-InstallCard {
-    $b = [Windows.Controls.Border]::new(); $b.Style = $Window.FindResource('Panel'); $b.Padding = New-Thickness 16 14 16 14; $b.Margin = New-Thickness 0 12 0 0
-    [Windows.Controls.DockPanel]::SetDock($b, 'Bottom')
-    $sp = [Windows.Controls.StackPanel]::new(); $b.Child = $sp
-    $hd = [Windows.Controls.DockPanel]::new()
-    $ic = New-Text ([string][char]0xE7F8); $ic.Style = $Window.FindResource('CardIcon'); [Windows.Controls.DockPanel]::SetDock($ic, 'Left'); [void]$hd.Children.Add($ic)
-    $tt = New-Text 'Installation propre de Windows'; $tt.Style = $Window.FindResource('Section'); [void]$hd.Children.Add($tt)
-    [void]$sp.Children.Add($hd)
-    $d = New-Text 'Clé USB d''installation sans compte Microsoft, et sauvegarde de ta configuration (réglages et applications) pour la remettre sur un autre PC' 'Muted'; $d.Margin = New-Thickness 30 4 0 10
-    [void]$sp.Children.Add($d)
-    $wp = [Windows.Controls.WrapPanel]::new(); $wp.Margin = New-Thickness 30 0 0 0
-    foreach ($x in @(@('Créer une clé USB Windows', { Show-UsbDialog }, 'Télécharge Windows 10 ou 11 chez Microsoft et crée une clé d''installation démarrable, sans compte Microsoft'),
+    # 2.0 b10 : bandeau horizontal en bas de la page (icône, titre et description, 3 boutons), boutons repliés dessous si étroit
+    $b = [Windows.Controls.Border]::new(); $b.Style = $Window.FindResource('Panel'); $b.Padding = New-Thickness 18 14 18 14; $b.Margin = New-Thickness 0 4 0 0
+    $dp = [Windows.Controls.DockPanel]::new(); $b.Child = $dp
+    $ic = [Windows.Controls.Border]::new(); $ic.Width = 44; $ic.Height = 44; $ic.CornerRadius = [Windows.CornerRadius]::new(12); $ic.Margin = New-Thickness 0 0 16 0; $ic.VerticalAlignment = 'Center'
+    $ic.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'AccentSoftBrush')
+    $g = New-Text ([string][char]0xE7F8); $g.FontFamily = [Windows.Media.FontFamily]::new('Segoe Fluent Icons, Segoe MDL2 Assets'); $g.FontSize = 20; $g.HorizontalAlignment = 'Center'; $g.VerticalAlignment = 'Center'
+    $g.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'HeadBrush'); $ic.Child = $g
+    [Windows.Controls.DockPanel]::SetDock($ic, 'Left'); [void]$dp.Children.Add($ic)
+    $wp = [Windows.Controls.WrapPanel]::new(); $wp.VerticalAlignment = 'Center'
+    $tx = [Windows.Controls.StackPanel]::new(); $tx.VerticalAlignment = 'Center'; $tx.Margin = New-Thickness 0 0 16 0
+    $tt = New-Text 'Installation propre de Windows'; $tt.FontSize = 15; $tt.FontWeight = [Windows.FontWeights]::SemiBold; [void]$tx.Children.Add($tt)
+    $d = New-Text 'Clé USB d''installation sans compte Microsoft, et sauvegarde de ta configuration (réglages et applications) pour la remettre sur un autre PC' 'Muted'; $d.TextWrapping = 'Wrap'; $d.Margin = New-Thickness 0 2 0 0
+    [void]$tx.Children.Add($d)
+    [void]$dp.Children.Add($tx)
+    foreach ($x in @(@('Créer une clé USB', { Show-UsbDialog }, 'Télécharge Windows 10 ou 11 chez Microsoft et crée une clé d''installation démarrable, sans compte Microsoft'),
                      @('Sauvegarder ma configuration', { Save-AppConfig }, 'Choisir ce qu''il faut garder : réglages, applications, navigateurs, Wi-Fi, imprimantes, identifiants, dossiers personnels, Oliv_Maintenance'),
-                     @('Restaurer une configuration', { Restore-AppConfig }, 'Choisir ce qu''il faut remettre d''une sauvegarde : réglages tout de suite, puis fichiers, puis applications'))) {
-        $bt = New-Button $x[0]; $bt.Margin = New-Thickness 0 0 8 6; $bt.ToolTip = $x[2]; $bt.Add_Click($x[1]); [void]$wp.Children.Add($bt)
+                     @('Restaurer', { Restore-AppConfig }, 'Choisir ce qu''il faut remettre d''une sauvegarde : réglages tout de suite, puis fichiers, puis applications'))) {
+        $bt = New-Button $x[0]; $bt.Margin = New-Thickness 0 4 8 4; $bt.ToolTip = $x[2]; $bt.Add_Click($x[1]); [void]$wp.Children.Add($bt)
     }
-    [void]$sp.Children.Add($wp)
-    $Ui.MaintLeft.Children.Insert(0, $b)
+    # boutons à droite du texte quand la place le permet (900 px), sinon dessous ; ordre des enfants : icône, boutons, texte
+    $dp.Children.Insert(1, $wp)
+    $dp.Add_SizeChanged({ param($s, $e)
+        $w = $s.Children[1]; $big = $e.NewSize.Width -ge 900
+        [Windows.Controls.DockPanel]::SetDock($w, $(if ($big) { 'Right' } else { 'Bottom' }))
+        $w.Margin = $(if ($big) { New-Thickness 0 0 -8 0 } else { New-Thickness 0 8 0 0 })
+    })
+    [Windows.Controls.DockPanel]::SetDock($wp, 'Bottom'); $wp.Margin = New-Thickness 0 8 0 0
+    $Ui.MaintFoot.Children.Add($b) | Out-Null
 }
 
 # Clé USB d'installation de Windows (façon Rufus) : ISO téléchargée chez Microsoft ou fichier ISO existant, clé effacée
@@ -51,46 +62,71 @@ function Show-UsbDialog {
     if ($BgJobs.ContainsKey('Usb')) { if ($UsbUI.Win) { $UsbUI.Win.Activate() }; return }
     $x = [xml]@'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Clé USB d'installation de Windows" Width="560" SizeToContent="Height" WindowStartupLocation="CenterOwner" ResizeMode="NoResize"
+        Title="Clé USB d'installation de Windows" Width="680" SizeToContent="Height" WindowStartupLocation="CenterOwner" ResizeMode="NoResize"
         ShowInTaskbar="False" Background="{DynamicResource BgBrush}" Foreground="{DynamicResource FgBrush}" FontFamily="Segoe UI" FontSize="13">
   <StackPanel Margin="24,20,24,18">
-    <TextBlock Text="Créer une clé USB d'installation de Windows" FontSize="16" FontWeight="SemiBold"/>
-    <TextBlock Foreground="{DynamicResource MutedBrush}" Margin="0,4,0,14" TextWrapping="Wrap"
-               Text="ISO officielle téléchargée chez Microsoft (ou ISO déjà présente), clé démarrable en UEFI et BIOS, installation sans compte Microsoft avec un compte local."/>
+    <!-- 2.0 b14 : en-tête à pastille, formulaire en 3 étapes numérotées, version en boutons segmentés, avertissement en bandeau -->
+    <DockPanel Margin="0,0,0,12">
+      <Border DockPanel.Dock="Left" Width="44" Height="44" CornerRadius="12" Background="{DynamicResource AccentSoftBrush}" Margin="0,0,14,0" VerticalAlignment="Top">
+        <TextBlock Text="&#xE88E;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="20" Foreground="{DynamicResource HeadBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+      </Border>
+      <StackPanel>
+        <TextBlock Text="Clé USB d'installation de Windows" FontSize="18" FontWeight="SemiBold"/>
+        <TextBlock Foreground="{DynamicResource MutedBrush}" Margin="0,2,0,0" TextWrapping="Wrap"
+                   Text="Image officielle de Microsoft, clé démarrable en UEFI et BIOS, installation avec un compte local (sans compte Microsoft)."/>
+      </StackPanel>
+    </DockPanel>
     <StackPanel x:Name="Form">
-      <Grid Margin="0,0,0,10">
-        <Grid.ColumnDefinitions><ColumnDefinition Width="140"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-        <TextBlock Text="Windows" VerticalAlignment="Center" Margin="0,0,0,8"/>
-        <ComboBox x:Name="Ver" Grid.Column="1" Margin="0,0,0,8" Height="30" VerticalContentAlignment="Center"/>
-        <TextBlock Grid.Row="1" Text="Image" VerticalAlignment="Top" Margin="0,4,0,8"/>
-        <StackPanel Grid.Row="1" Grid.Column="1" Margin="0,0,0,8">
-          <RadioButton x:Name="SrcDl" GroupName="src" IsChecked="True" Margin="0,4,0,4" Foreground="{DynamicResource FgBrush}"><TextBlock TextWrapping="Wrap" MaxWidth="360" Text="Télécharger chez Microsoft (dernière version, langue de ce PC, environ 6 Go)"/></RadioButton>
+      <Border Style="{DynamicResource Panel}" Padding="16,10,16,12" Margin="0,0,0,10">
+        <StackPanel>
+          <TextBlock FontWeight="SemiBold" Margin="0,0,0,10"><Run Foreground="{DynamicResource HeadBrush}" Text="1"/>  Windows à installer</TextBlock>
+          <ComboBox x:Name="Ver" Visibility="Collapsed"/>
+          <Border Style="{DynamicResource SegBox}" HorizontalAlignment="Left" Margin="0,0,0,10"><StackPanel x:Name="VerSeg" Orientation="Horizontal"/></Border>
+          <RadioButton x:Name="SrcDl" GroupName="src" IsChecked="True" Margin="0,2,0,6" Foreground="{DynamicResource FgBrush}"><TextBlock TextWrapping="Wrap" Text="Télécharger chez Microsoft (dernière version, langue de ce PC, 6 Go environ)"/></RadioButton>
           <DockPanel>
-            <Button x:Name="IsoBrowse" DockPanel.Dock="Right" Content="Parcourir..." Style="{DynamicResource ActionBtn}" MinWidth="96" Height="28" Margin="8,0,0,0"/>
-            <RadioButton x:Name="SrcIso" GroupName="src" VerticalAlignment="Center" Foreground="{DynamicResource FgBrush}"><TextBlock x:Name="IsoTxt" TextWrapping="Wrap" MaxWidth="250" Text="Fichier ISO déjà téléchargé"/></RadioButton>
+            <Button x:Name="IsoBrowse" DockPanel.Dock="Right" Content="Parcourir..." Style="{DynamicResource ActionBtn}" MinWidth="96" Margin="8,0,0,0"/>
+            <RadioButton x:Name="SrcIso" GroupName="src" VerticalAlignment="Center" Foreground="{DynamicResource FgBrush}"><TextBlock x:Name="IsoTxt" TextWrapping="Wrap" MaxWidth="300" Text="Fichier ISO déjà téléchargé"/></RadioButton>
+          </DockPanel>
+          <CheckBox x:Name="Bypass" Margin="0,10,0,0"><TextBlock TextWrapping="Wrap" MaxWidth="560" Text="Autoriser l'installation sur un PC non compatible Windows 11 (TPM 2.0, démarrage sécurisé, mémoire)"/></CheckBox>
+        </StackPanel>
+      </Border>
+      <Border Style="{DynamicResource Panel}" Padding="16,10,16,12" Margin="0,0,0,10">
+        <StackPanel>
+          <TextBlock FontWeight="SemiBold" Margin="0,0,0,10"><Run Foreground="{DynamicResource HeadBrush}" Text="2"/>  Clé USB (8 Go ou plus)</TextBlock>
+          <DockPanel>
+            <Button x:Name="UsbRefresh" DockPanel.Dock="Right" Content="&#xE72C;" Style="{DynamicResource IconBtn}" Width="32" Margin="6,0,0,0" ToolTip="Relire les clés USB"/>
+            <ComboBox x:Name="Usb" VerticalContentAlignment="Center"/>
+          </DockPanel>
+          <Border Background="{DynamicResource WarnBgBrush}" CornerRadius="8" Padding="10,7" Margin="0,10,0,0">
+            <DockPanel>
+              <TextBlock DockPanel.Dock="Left" Text="&#xE7BA;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Foreground="{DynamicResource WarnFgBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+              <TextBlock x:Name="Warn" TextWrapping="Wrap" Text="Tout le contenu de la clé USB choisie sera effacé."/>
+            </DockPanel>
+          </Border>
+        </StackPanel>
+      </Border>
+      <Border Style="{DynamicResource Panel}" Padding="16,10,16,12">
+        <StackPanel>
+          <TextBlock FontWeight="SemiBold" Margin="0,0,0,10"><Run Foreground="{DynamicResource HeadBrush}" Text="3"/>  Après l'installation</TextBlock>
+          <!-- compte et mot de passe côte à côte (avant : l'un sous l'autre, fenêtre plus haute que l'écran en 1366 x 768) -->
+          <Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="16"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+            <TextBlock Text="Compte local" Foreground="{DynamicResource MutedBrush}" Margin="0,0,0,4"/>
+            <TextBox x:Name="User" Grid.Row="1" VerticalAlignment="Top" Padding="6,5" Background="{DynamicResource PanelBrush}" Foreground="{DynamicResource FgBrush}" BorderBrush="{DynamicResource LineBrush}" CaretBrush="{DynamicResource FgBrush}"/>
+            <TextBlock Grid.Column="2" Text="Mot de passe (facultatif)" Foreground="{DynamicResource MutedBrush}" Margin="0,0,0,4"/>
+            <StackPanel Grid.Row="1" Grid.Column="2">
+              <PasswordBox x:Name="Pass" Padding="6,5" Background="{DynamicResource PanelBrush}" Foreground="{DynamicResource FgBrush}" BorderBrush="{DynamicResource LineBrush}" CaretBrush="{DynamicResource FgBrush}"/>
+              <TextBlock Text="Écrit en clair sur la clé : à changer ensuite." Foreground="{DynamicResource MutedBrush}" FontSize="12" TextWrapping="Wrap" Margin="0,3,0,0"/>
+            </StackPanel>
+          </Grid>
+          <DockPanel Margin="0,12,0,0">
+            <Button x:Name="DeployBtn" DockPanel.Dock="Right" Content="Choisir..." Style="{DynamicResource ActionBtn}" MinWidth="96" Margin="8,0,0,0" VerticalAlignment="Top"/>
+        <CheckBox x:Name="DeployOn"><StackPanel><TextBlock TextWrapping="Wrap" MaxWidth="440" Text="Remettre ma configuration (réglages, applications, fichiers...)"/><TextBlock x:Name="DeployTxt" Foreground="{DynamicResource MutedBrush}" FontSize="12" TextWrapping="Wrap" MaxWidth="440" Text="Sauvegarde de ce PC copiée sur la clé avec Oliv_Maintenance, restauration proposée à la 1re ouverture de session"/></StackPanel></CheckBox>
           </DockPanel>
         </StackPanel>
-        <TextBlock Grid.Row="2" Text="Clé USB" VerticalAlignment="Center" Margin="0,0,0,8"/>
-        <DockPanel Grid.Row="2" Grid.Column="1" Margin="0,0,0,8">
-          <Button x:Name="UsbRefresh" DockPanel.Dock="Right" Content="&#xE72C;" Style="{DynamicResource IconBtn}" Width="32" Height="30" ToolTip="Relire les clés USB"/>
-          <ComboBox x:Name="Usb" Height="30" VerticalContentAlignment="Center"/>
-        </DockPanel>
-        <TextBlock Grid.Row="3" Text="Compte local" VerticalAlignment="Center" Margin="0,0,0,8"/>
-        <TextBox x:Name="User" Grid.Row="3" Grid.Column="1" Margin="0,0,0,8" Padding="6,5" Background="{DynamicResource PanelBrush}" Foreground="{DynamicResource FgBrush}" BorderBrush="{DynamicResource LineBrush}" CaretBrush="{DynamicResource FgBrush}"/>
-        <TextBlock Grid.Row="4" Text="Mot de passe" VerticalAlignment="Top" Margin="0,6,0,0"/>
-        <StackPanel Grid.Row="4" Grid.Column="1">
-          <PasswordBox x:Name="Pass" Padding="6,5" Background="{DynamicResource PanelBrush}" Foreground="{DynamicResource FgBrush}" BorderBrush="{DynamicResource LineBrush}" CaretBrush="{DynamicResource FgBrush}"/>
-          <TextBlock Text="Facultatif, écrit en clair sur la clé : à changer après l'installation." Foreground="{DynamicResource MutedBrush}" FontSize="12" TextWrapping="Wrap" Margin="0,3,0,0"/>
-        </StackPanel>
-      </Grid>
-      <CheckBox x:Name="Bypass" Margin="0,4,0,0"><TextBlock TextWrapping="Wrap" MaxWidth="460" Text="Autoriser l'installation sur un PC non compatible Windows 11 (TPM 2.0, démarrage sécurisé, mémoire)"/></CheckBox>
-      <DockPanel Margin="0,10,0,0">
-        <Button x:Name="DeployBtn" DockPanel.Dock="Right" Content="Choisir..." Style="{DynamicResource ActionBtn}" MinWidth="96" Height="28" Margin="8,0,0,0" VerticalAlignment="Top"/>
-        <CheckBox x:Name="DeployOn"><StackPanel><TextBlock TextWrapping="Wrap" MaxWidth="400" Text="Remettre ma configuration après l'installation (réglages, applications, fichiers...)"/><TextBlock x:Name="DeployTxt" Foreground="{DynamicResource MutedBrush}" FontSize="12" TextWrapping="Wrap" MaxWidth="400" Text="Sauvegarde de ce PC copiée sur la clé avec Oliv_Maintenance, restauration proposée à la 1re ouverture de session"/></StackPanel></CheckBox>
-      </DockPanel>
-      <TextBlock x:Name="Warn" Foreground="{DynamicResource WarnFgBrush}" TextWrapping="Wrap" Margin="0,12,0,0" Text="Tout le contenu de la clé USB choisie sera effacé."/>
-      <TextBlock x:Name="Err" Foreground="{DynamicResource ErrFgBrush}" TextWrapping="Wrap" Visibility="Collapsed" Margin="0,8,0,0"/>
+      </Border>
+      <TextBlock x:Name="Err" Foreground="{DynamicResource ErrFgBrush}" TextWrapping="Wrap" Visibility="Collapsed" Margin="0,10,0,0"/>
     </StackPanel>
     <StackPanel x:Name="Run" Visibility="Collapsed">
       <TextBlock x:Name="Phase" FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap"/>
@@ -107,7 +143,7 @@ function Show-UsbDialog {
     $dlg = [Windows.Markup.XamlReader]::Load([System.Xml.XmlNodeReader]::new($x))
     $dlg.Resources.MergedDictionaries.Add($Window.Resources); $dlg.Owner = $Window
     if ($AppIcon) { $dlg.Icon = $AppIcon }
-    Set-DialogLook $dlg 560 0
+    Set-DialogLook $dlg 680 0
     foreach ($n in 'Form', 'Run', 'Ver', 'SrcDl', 'SrcIso', 'IsoTxt', 'IsoBrowse', 'Usb', 'UsbRefresh', 'User', 'Pass', 'Bypass', 'DeployOn', 'DeployBtn', 'DeployTxt', 'Err', 'Phase', 'Bar', 'Detail', 'Ok', 'Cancel') { $UsbUI[$n] = $dlg.FindName($n) }
     Register-IdleBar $UsbUI.Bar
     $UsbUI.Win = $dlg; $UsbUI.Iso = $null; $UsbUI.Deploy = $null
@@ -117,6 +153,13 @@ function Show-UsbDialog {
     $UsbUI.DeployBtn.Add_Click({ Show-CfgDeployChoice })
     $UsbUI.DeployOn.Add_Click({ if ($UsbUI.DeployOn.IsChecked -and -not $UsbUI.Deploy) { $UsbUI.DeployOn.IsChecked = $false; Show-CfgDeployChoice } })
     foreach ($v in 'Windows 11', 'Windows 10') { [void]$UsbUI.Ver.Items.Add($v) }; $UsbUI.Ver.SelectedIndex = 0
+    # choix visible en boutons segmentés, liste masquée gardée comme valeur (lue par Start-UsbCreation)
+    $UsbUI.VerBtns = @()
+    foreach ($i in 0, 1) {
+        $sb = [Windows.Controls.Button]::new(); $sb.Style = $Window.FindResource('SegBtn'); $sb.Content = $UsbUI.Ver.Items[$i]; $sb.DataContext = $i; $sb.Tag = $(if ($i -eq 0) { 'on' } else { '' })
+        $sb.Add_Click({ param($s, $e) $UsbUI.Ver.SelectedIndex = [int]$s.DataContext; foreach ($o in $UsbUI.VerBtns) { $o.Tag = $(if ([int]$o.DataContext -eq [int]$s.DataContext) { 'on' } else { '' }) } })
+        [void]$dlg.FindName('VerSeg').Children.Add($sb); $UsbUI.VerBtns += $sb
+    }
     $UsbUI.Ver.Add_SelectionChanged({ $UsbUI.Bypass.Visibility = $(if ($UsbUI.Ver.SelectedIndex -eq 0) { 'Visible' } else { 'Collapsed' }) })
     $UsbUI.User.Text = ($env:USERNAME -replace '[^\w.-]', '')
     $UsbUI.IsoBrowse.Add_Click({
@@ -128,7 +171,7 @@ function Show-UsbDialog {
         try { foreach ($d in (Get-UsbDisk)) { $it = [Windows.Controls.ComboBoxItem]::new(); $it.Content = '{0}  ·  {1:N1} Go  (disque {2})' -f "$($d.FriendlyName)".Trim(), ($d.Size / 1GB), $d.Number; $it.Tag = [int]$d.Number; $it.DataContext = [long]$d.Size; [void]$UsbUI.Usb.Items.Add($it) } } catch { Write-Ignored 'Clés USB' $_ }
         # présélection seulement d'une clé unique de 128 Go au plus (revue 1.20.16, X-02 : un disque de sauvegarde USB branché
         # avec la clé était présélectionné, effacé sur un clic trop rapide)
-        if ($UsbUI.Usb.Items.Count) { $UsbUI.Usb.SelectedIndex = $(if ($UsbUI.Usb.Items.Count -eq 1 -and -not (Test-UsbLarge ([long]$UsbUI.Usb.Items[0].DataContext))) { 0 } else { -1 }) } else { $it = [Windows.Controls.ComboBoxItem]::new(); $it.Content = 'Aucune clé USB de 8 Go ou plus branchée'; $it.IsEnabled = $false; [void]$UsbUI.Usb.Items.Add($it) }
+        if ($UsbUI.Usb.Items.Count) { $UsbUI.Usb.SelectedIndex = $(if ($UsbUI.Usb.Items.Count -eq 1 -and -not (Test-UsbLarge ([long]$UsbUI.Usb.Items[0].DataContext))) { 0 } else { -1 }) } else { $it = [Windows.Controls.ComboBoxItem]::new(); $it.Content = 'Aucune clé USB de 8 Go ou plus branchée : la brancher puis relire'; $it.IsEnabled = $false; [void]$UsbUI.Usb.Items.Add($it); $UsbUI.Usb.SelectedIndex = 0 }
     }
     $UsbUI.Fill = $fill; & $fill
     $UsbUI.UsbRefresh.Add_Click({ & $UsbUI.Fill })
@@ -162,7 +205,7 @@ function Start-UsbCreation {
     $win11 = $UsbUI.Ver.SelectedIndex -eq 0
     $Sync.UsbCancel = $false
     $Sync.UsbParams = @{ Win = $(if ($win11) { '11' } else { '10' }); Iso = $(if ($UsbUI.SrcIso.IsChecked) { $UsbUI.Iso } else { $null }); Disk = [int]$sel.Tag; DiskId = $did
-        Xml = (New-UnattendXml $u $UsbUI.Pass.Password ($win11 -and [bool]$UsbUI.Bypass.IsChecked) ([bool]$UsbUI.DeployOn.IsChecked -and $UsbUI.Deploy)); Dl = (Join-Path $UserProfilePath 'Downloads'); Tools = $GameDir }
+        Xml = (New-UnattendXml $u $UsbUI.Pass.Password ($win11 -and [bool]$UsbUI.Bypass.IsChecked) ([bool]$UsbUI.DeployOn.IsChecked -and $UsbUI.Deploy)); Dl = (Join-Path $UserProfilePath 'Downloads'); Tools = $AppToolsDir }
     $Sync.Usb = [hashtable]::Synchronized(@{ Phase = 'Préparation'; Pct = -1; Detail = ''; Done = $false; Ok = $false; Msg = ''; Tech = '' })
     $UsbUI.Form.Visibility = 'Collapsed'; $UsbUI.Run.Visibility = 'Visible'; $UsbUI.Ok.Visibility = 'Collapsed'; $UsbUI.Cancel.Content = 'Interrompre'
     Write-UiLog ('Clé USB Windows {0} : création lancée sur « {1} ».' -f $Sync.UsbParams.Win, $sel.Content) 'APP'
@@ -219,6 +262,9 @@ try {
         # 1. lien officiel : Fido (dépôt GitHub de Pete Batard), signature Akeo Consulting exigée
         Set-UsbState 'Recherche du lien de téléchargement chez Microsoft' -1 'Script Fido (github.com/pbatard/Fido)'
         [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        # script exécuté en administrateur depuis ce dossier : refusé si ses droits ne sont pas sûrs (remplaçable entre le
+        # contrôle de signature et l'exécution)
+        if (-not $Sync.AppDirSafe) { throw "dossier de l'application ($env:ProgramData\Oliv_Maintenance) non sécurisé : script Fido non exécuté (fournir une image ISO)." }
         [void][IO.Directory]::CreateDirectory($p.Tools)
         $fido = Join-Path $p.Tools 'Fido.ps1'
         (New-Object Net.WebClient).DownloadFile('https://raw.githubusercontent.com/pbatard/Fido/master/Fido.ps1', $fido)
@@ -279,13 +325,12 @@ try {
     # effacement, conversion MBR, partition principale active (32 Go au plus : limite FAT32 de Windows), formatage FAT32 rapide,
     # lettre ; style de partition et lettre contrôlés ensuite (variable $pst : $st est l'état partagé avec l'interface)
     $mb = [math]::Floor(([math]::Min([double]$d.Size, [double]32GB) - 8MB) / 1MB)
-    # script diskpart dans le dossier protégé de l'application ($GameDir, écriture réservée aux administrateurs) : dans %TEMP%,
-    # un programme sans élévation pouvait le réécrire avant son exécution (select disk 0 + clean)
-    [void][IO.Directory]::CreateDirectory($p.Tools)
-    $dp = Join-Path $p.Tools ('olivm-usb-{0}.txt' -f [guid]::NewGuid().ToString('N'))
-    [IO.File]::WriteAllText($dp, ("select disk {0}`r`nattributes disk clear readonly noerr`r`nclean`r`nconvert mbr`r`ncreate partition primary size={1}`r`nactive`r`nformat fs=fat32 quick label=WIN{2}`r`nassign`r`nrescan`r`n" -f $p.Disk, $mb, $p.Win), [Text.Encoding]::ASCII)
+    # commandes passées à diskpart par son entrée standard, sans aucun fichier (avant : script dans un dossier, réécrit par un
+    # programme sans élévation si les droits du dossier n'étaient pas sûrs : select disk 0 + clean)
+    $dpIn = "select disk {0}`r`nattributes disk clear readonly noerr`r`nclean`r`nconvert mbr`r`ncreate partition primary size={1}`r`nactive`r`nformat fs=fat32 quick label=WIN{2}`r`nassign`r`nrescan`r`nexit`r`n" -f $p.Disk, $mb, $p.Win
     Set-UsbState 'Préparation de la clé USB' -1 'diskpart : effacement, MBR, partition FAT32 active'
-    try { $dpo = & "$env:windir\System32\diskpart.exe" /s $dp 2>&1; $dpc = $LASTEXITCODE } finally { Remove-Item -LiteralPath $dp -Force -ErrorAction SilentlyContinue }
+    $eap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try { $dpo = $dpIn | & "$env:windir\System32\diskpart.exe" 2>&1; $dpc = $LASTEXITCODE } finally { $ErrorActionPreference = $eap }
     $dpTxt = ((@($dpo) | ForEach-Object { "$_".Trim() } | Where-Object { $_ } | Select-Object -Last 4) -join ' ')
     Start-Sleep -Seconds 3
     $pst = "$((Get-Disk -Number $p.Disk -ErrorAction Stop).PartitionStyle)"
@@ -366,7 +411,7 @@ try {
             try {
                 [IO.File]::Copy($bs, $bsc, $true)
                 $sig = Get-AuthenticodeSignature -LiteralPath $bsc
-                if ("$($sig.Status)" -eq 'Valid' -and "$($sig.SignerCertificate.Subject)" -match 'O=Microsoft Corporation') { & $bsc /nt60 $dst.TrimEnd('\') /mbr 2>&1 | Out-Null }
+                if ("$($sig.Status)" -eq 'Valid' -and "$($sig.SignerCertificate.Subject)" -match 'O=Microsoft Corporation') { $eap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'; try { & $bsc /nt60 $dst.TrimEnd('\') /mbr 2>&1 | Out-Null; if ($LASTEXITCODE -ne 0) { $bsNote = "bootsect.exe code $LASTEXITCODE" } } finally { $ErrorActionPreference = $eap } }
                 else { $bsNote = "bootsect.exe de l'image sans signature Microsoft valide ($($sig.Status))" }
             } finally { try { [_OlivM.SafeFs]::RemoveTree($bsd) } catch { $null = $_ } }
         }
@@ -467,7 +512,7 @@ $KnownPorts = @{ 135 = 'appel de procédure à distance (RPC)'; 139 = 'NetBIOS';
 # carte Réseau de l'accueil : un seul bouton, ports ouverts et connexions actives dans une fenêtre
 function New-NetPortSection($Body) {
     $hd = [Windows.Controls.DockPanel]::new(); $hd.Margin = New-Thickness 46 10 18 2
-    $bt = New-Button 'Ports et connexions'; $bt.Height = 30; $bt.MinWidth = 140; $bt.HorizontalAlignment = 'Left'
+    $bt = New-Button 'Ports et connexions'; $bt.MinWidth = 140; $bt.HorizontalAlignment = 'Left'
     $bt.ToolTip = 'Ports ouverts sur le réseau (programmes joignables depuis d''autres postes) et connexions actives'
     $bt.Add_Click({ param($s, $e) Start-NetConnRead $s })
     [void]$hd.Children.Add($bt); [void]$Body.Children.Add($hd)

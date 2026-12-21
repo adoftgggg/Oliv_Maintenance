@@ -5,6 +5,7 @@
 // exactement comme Oliv_Maintenance.cmd. Syntaxe C# 5 uniquement (compilateur du .NET Framework).
 // __VERSION__ et __VERSION4__ sont remplacés par build.ps1.
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
@@ -61,13 +62,16 @@ namespace _OlivM
                 {
                     gz.CopyTo(ms); script = ms.ToArray();
                 }
-                File.WriteAllBytes(tmp, script);
                 // empreinte du script embarqué : recontrôlée par PowerShell sur les octets lus, juste avant de les exécuter
                 // (revue 1.20.16, I-02 : un script remplacé entre l'écriture et la lecture, par un handle ouvert avant la
                 // mise en conformité des droits, n'est jamais exécuté en administrateur)
                 string scriptSha;
                 using (System.Security.Cryptography.SHA256 h = System.Security.Cryptography.SHA256.Create()) { scriptSha = BitConverter.ToString(h.ComputeHash(script)).Replace("-", ""); }
-                for (int k = 0; ; k++)
+                // script déjà en place et identique (même version) : pas de réécriture de 3 à 4 Mo ni de nouvelle analyse
+                // antivirus à chaque lancement ; l'empreinte reste recontrôlée par PowerShell avant l'exécution
+                bool same = File.Exists(ps1) && string.Equals(Sha256(ps1), scriptSha, StringComparison.OrdinalIgnoreCase);
+                if (!same) File.WriteAllBytes(tmp, script);
+                for (int k = 0; !same; k++)
                 {
                     try
                     {
@@ -85,10 +89,18 @@ namespace _OlivM
 
                 string sys32 = Environment.GetFolderPath(Environment.SpecialFolder.System);
                 ProcessStartInfo psi = new ProcessStartInfo(Path.Combine(sys32, @"WindowsPowerShell\v1.0\powershell.exe"));
-                psi.Arguments = "-NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -Command \"$global:_OlivMScriptPath=$env:_OLIVM_SELF; $b=[IO.File]::ReadAllBytes($env:_OLIVM_SELF); if (([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($b)) -replace '-','') -ne $env:_OLIVM_SCRIPT_SHA256) { exit 3 }; Invoke-Expression ([Text.Encoding]::UTF8.GetString($b).TrimStart([char]0xFEFF))\"";
+                psi.Arguments = "-NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -Command \"$global:_OlivMScriptPath=$env:_OLIVM_SELF; $b=[IO.File]::ReadAllBytes($env:_OLIVM_SELF); if (([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($b)) -replace '-','') -ne $env:_OLIVM_SCRIPT_SHA256) { exit 3 }; . ([scriptblock]::Create([Text.Encoding]::UTF8.GetString($b).TrimStart([char]0xFEFF)))\"";
                 psi.UseShellExecute = false;
                 psi.CreateNoWindow = true;
                 psi.WorkingDirectory = app;
+                // Environnement du PowerShell élevé : modules de Windows seulement, sans profileur .NET. Sans cela, un module
+                // déposé sans élévation dans Documents\WindowsPowerShell\Modules (en tête de PSModulePath en 5.1) remplaçait
+                // Microsoft.PowerShell.Utility et son code tournait en administrateur avant toute vérification, sans invite
+                // à l'ouverture de session (tâche planifiée). Commande sans cmdlet (scriptblock, pas Invoke-Expression).
+                psi.EnvironmentVariables["PSModulePath"] = Path.Combine(sys32, @"WindowsPowerShell\v1.0\Modules") + ";" + Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"WindowsPowerShell\Modules");
+                List<string> drop = new List<string>();
+                foreach (string k in psi.EnvironmentVariables.Keys) { if (k.StartsWith("COR_", StringComparison.OrdinalIgnoreCase) || k.StartsWith("COMPlus_", StringComparison.OrdinalIgnoreCase) || k.StartsWith("DOTNET_", StringComparison.OrdinalIgnoreCase) || (k.StartsWith("_OLIVM_", StringComparison.OrdinalIgnoreCase) && !k.Equals("_OLIVM_PERF", StringComparison.OrdinalIgnoreCase))) drop.Add(k); }
+                foreach (string k in drop) psi.EnvironmentVariables.Remove(k);
                 psi.EnvironmentVariables["_OLIVM_SELF"] = ps1;
                 psi.EnvironmentVariables["_OLIVM_HIDDEN"] = "1";
                 psi.EnvironmentVariables["_OLIVM_EXE"] = self;

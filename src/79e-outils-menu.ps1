@@ -133,7 +133,7 @@ function Update-CtxCard($R) {
         $n++; $dst = $(if ($n -le 5) { $b } else { $more })
         $gk = & $groupOf $it
         if ($gk -ne $cur) {
-            $cur = $gk; $hd = New-Text $grp[$gk]; $hd.FontWeight = [Windows.FontWeights]::SemiBold; $hd.Margin = New-Thickness 38 10 10 4
+            $cur = $gk; $hd = New-Text $grp[$gk]; $hd.FontWeight = [Windows.FontWeights]::SemiBold; $hd.Margin = New-Thickness 38 12 10 4; $hd.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'HeadBrush')
             [void]$dst.Children.Add($hd)
         }
         $ext = @($it.Where | Where-Object { "$_" -like '.*' }); $oth = @($it.Where | Where-Object { "$_" -notlike '.*' })
@@ -146,6 +146,8 @@ function Update-CtxCard($R) {
         $sub = '{0}  ·  {1}' -f $(if ($it.Co) { $it.Co } else { 'éditeur inconnu' }), $it.WhereTxt
         $row = New-ToolRow $it.Name $sub @($tg) ('{0}{1}{2}' -f $(if ($it.File) { 'Fichier : ' + $it.File } else { '' }), $(if ($it.Kind -eq 'ext') { "`nExtension $($it.Handler) $($it.Id)" } else { "`nCommande « $($it.Handler) »" }), $(if ($it.ExtTxt) { "`nTypes : $($it.ExtTxt)" } else { '' }))
         if ($it.Off) { $row.Main.Opacity = 0.55; $row.Sub.Text = 'masquée  ·  ' + $sub }
+        # 2.0 b22 : entrées en retrait sous le titre de leur endroit (avant : titre à 38 px, entrées à 40 px, liste à plat)
+        $row.Row.Margin = New-Thickness 52 1 10 1
         [void]$dst.Children.Add($row.Row)
     }
     Add-FoldMore $b $more $sorted.Count 'CtxAll'

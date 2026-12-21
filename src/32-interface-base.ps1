@@ -18,7 +18,7 @@ function Register-IdleBar($Bar) {
     $Bar.Add_Unloaded({ param($s, $e) $IdleBarProp.RemoveValueChanged($s, $IdleBarHandler) })
     if ($Bar.IsLoaded) { $IdleBarProp.AddValueChanged($Bar, $IdleBarHandler) }
 }
-foreach ($n in 'UpdProg', 'SvcProg', 'TskProg', 'RunBar', 'ProgressBar') { Register-IdleBar $Ui[$n] }
+foreach ($n in 'SvcProg', 'TskProg', 'ProgressBar') { Register-IdleBar $Ui[$n] }
 # pourcentage affiché seulement quand il est mesuré et non nul (« 42 %  ·  ») : pas de « 0 % » figé en début d'étape
 function Format-Pct([int]$Pct) { if ($Pct -gt 0) { "$Pct %  ·  " } else { '' } }
 # temps écoulé « mm:ss », « h:mm:ss » au-delà d'une heure ({0:mm\:ss} seul repartirait de zéro chaque heure)
@@ -133,12 +133,12 @@ function Show-History($Rows) {
     if (-not $rows.Count) { Show-Info "Historique du poste`n`nAucune action enregistrée pour l'instant."; return }
     $st = @{ Rows = $rows; Cat = ''; Q = ''; Box = $null; Count = $null }
     $bar = [Windows.Controls.DockPanel]::new(); $bar.LastChildFill = $true
-    $cb = [Windows.Controls.ComboBox]::new(); $cb.Width = 200; $cb.Height = 30; $cb.Margin = New-Thickness 0 0 10 0; $cb.VerticalContentAlignment = 'Center'
+    $cb = [Windows.Controls.ComboBox]::new(); $cb.Width = 200; $cb.Height = 32; $cb.Margin = New-Thickness 0 0 10 0; $cb.VerticalContentAlignment = 'Center'
     [void]$cb.Items.Add('Toutes les catégories'); foreach ($c in @($rows | ForEach-Object { $_.Cat } | Where-Object { $_ } | Sort-Object -Unique)) { [void]$cb.Items.Add($c) }
     $cb.SelectedIndex = 0; [Windows.Controls.DockPanel]::SetDock($cb, 'Left'); [void]$bar.Children.Add($cb)
     $cnt = New-Text ''; $cnt.VerticalAlignment = 'Center'; $cnt.Margin = New-Thickness 10 0 0 0; $cnt.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush')
     [Windows.Controls.DockPanel]::SetDock($cnt, 'Right'); [void]$bar.Children.Add($cnt); $st.Count = $cnt
-    $q = [Windows.Controls.TextBox]::new(); $q.Height = 30; $q.VerticalContentAlignment = 'Center'; $q.ToolTip = 'Rechercher (titre, résultat, catégorie)'; [void]$bar.Children.Add($q)
+    $q = [Windows.Controls.TextBox]::new(); $q.Height = 32; $q.VerticalContentAlignment = 'Center'; $q.ToolTip = 'Rechercher (titre, résultat, catégorie)'; [void]$bar.Children.Add($q)
     $refresh = {
         $f = @($st.Rows | Where-Object { (-not $st.Cat -or $_.Cat -eq $st.Cat) -and (-not $st.Q -or ('{0} {1} {2}' -f $_.Cat, $_.Title, $_.Result).IndexOf($st.Q, [StringComparison]::OrdinalIgnoreCase) -ge 0) })
         $st.Count.Text = '{0} / {1}' -f $f.Count, $st.Rows.Count
@@ -159,7 +159,14 @@ function Show-History($Rows) {
 function Write-FileLog([string]$Message, [string]$Level = 'INFO') {
     try { [IO.File]::AppendAllText($TweakLog, ('{0:yyyy-MM-dd} {1:HH:mm:ss} [{2,-5}] {3}{4}' -f (Get-Date), (Get-Date), $Level, $Message, [Environment]::NewLine), [Text.Encoding]::UTF8) } catch { $null = $_ }
 }
+# 2.0 b36 : erreur déjà affichée dans une fenêtre d'erreur (Show-Info / Show-Dialog 'Error' juste après Write-UiLog 'ERROR') :
+# pas de bandeau rouge en plus (Receive-LogQueue) ; avant : même erreur dite 2 fois
+$UiErrDialog = [Collections.Generic.HashSet[string]]::new(); $UiErrLast = @{ Msg = $null; T = [DateTime]::MinValue }
+function Set-UiErrShown {
+    if ($UiErrLast.Msg -and ([DateTime]::UtcNow - $UiErrLast.T).TotalSeconds -lt 2) { [void]$UiErrDialog.Add($UiErrLast.Msg); $UiErrLast.Msg = $null }
+}
 function Write-UiLog([string]$Message, [string]$Level = 'INFO') {
+    if ($Level -eq 'ERROR') { $UiErrLast.Msg = $Message; $UiErrLast.T = [DateTime]::UtcNow }
     $line = '{0} [{1,-5}] {2}' -f (Get-Date -Format 'HH:mm:ss'), $Level, $Message
     $Sync.Queue.Enqueue($line)
     try { [IO.File]::AppendAllText($TweakLog, ('{0:yyyy-MM-dd} {1}{2}' -f (Get-Date), $line, [Environment]::NewLine), [Text.Encoding]::UTF8) }
@@ -242,7 +249,7 @@ $ToastUI = @{}
 # d'environnement, moniteur de ressources) ; sinon fenêtre principale si visible, $null sinon. Propriétaire des boîtes de
 # dialogue et des notifications (avant : moniteur et variables oubliés, boîte ouverte derrière eux ou sur un autre écran)
 function Get-ActiveAppWindow {
-    foreach ($w in @($TreeUI.Win, $SoftUI.Win, $EnvUI.Win, $MonUI.Win)) { if ($w -and $w.IsActive) { return $w } }
+    foreach ($w in @($TreeUI.Win, $SoftUI.Win, $EnvUI.Win, $MonUI.Win, $DupUI.Win, $LeftUI.Win, $AvUI.Win)) { if ($w -and $w.IsActive) { return $w } }
     if ($Window.IsVisible) { $Window } else { $null }
 }
 function Show-Toast([string]$Text, [bool]$Ok = $true) {
@@ -252,7 +259,7 @@ function Show-Toast([string]$Text, [bool]$Ok = $true) {
         $bd.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'PanelBrush'); $bd.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'LineBrush')
         $fx = [Windows.Media.Effects.DropShadowEffect]::new(); $fx.BlurRadius = 16; $fx.ShadowDepth = 2; $fx.Opacity = 0.3; $fx.Direction = 270; $bd.Effect = $fx
         $sp = [Windows.Controls.StackPanel]::new(); $sp.Orientation = 'Horizontal'
-        $ToastUI.Glyph = New-Text ''; $ToastUI.Glyph.FontFamily = [Windows.Media.FontFamily]::new('Segoe MDL2 Assets'); $ToastUI.Glyph.VerticalAlignment = 'Center'; $ToastUI.Glyph.Margin = New-Thickness 0 0 10 0
+        $ToastUI.Glyph = New-Text ''; $ToastUI.Glyph.FontFamily = [Windows.Media.FontFamily]::new('Segoe Fluent Icons, Segoe MDL2 Assets'); $ToastUI.Glyph.VerticalAlignment = 'Center'; $ToastUI.Glyph.Margin = New-Thickness 0 0 10 0
         $ToastUI.Text = New-Text ''; $ToastUI.Text.VerticalAlignment = 'Center'; $ToastUI.Text.FontWeight = [Windows.FontWeights]::SemiBold
         [void]$sp.Children.Add($ToastUI.Glyph); [void]$sp.Children.Add($ToastUI.Text); $bd.Child = $sp; $pp.Child = $bd
         $ToastUI.Pop = $pp
@@ -344,11 +351,18 @@ function New-Brush([string]$Hex) {
     $BrushCache[$Hex] = $b.psobject.BaseObject
     $BrushCache[$Hex]
 }
+# Palettes 2.0 : surfaces étagées (BgBrush fond des pages < SideBrush barre latérale et barre de titre < PanelBrush cartes
+# < ElevBrush menus et info-bulles), contours discrets (LineBrush cartes, StrokeBrush commandes), un seul bleu d'action,
+# couleurs d'état en texte (OkFg...) et en fond teinté (OkBg...). Contrastes du texte >= 4,5:1 sur les cartes.
 $Themes = @{
-    Dark  = @{ BgBrush='#1E1F22'; PanelBrush='#2B2D31'; LineBrush='#4A4E56'; FgBrush='#F2F3F5'; MutedBrush='#B5BAC1'; AccentBrush='#2563EB'; AccentHoverBrush='#1D4ED8'; HeadBrush='#7AB8FF'; BtnBrush='#383A40'; BtnHoverBrush='#44474E'; OnAccentBrush='#FFFFFF'; HoverBrush='#35373C'; ScrollBrush='#5A5E66'; CheckBorderBrush='#8E939C'; SelBrush='#3B82F6'
-               OkFgBrush='#4ADE80'; WarnFgBrush='#FBBF24'; ErrFgBrush='#FCA5A5'; PendBgBrush='#3A2E14'; ToggleOffBrush='#7C818B'; DisabledFgBrush='#8B9099'; StagedRowBrush='#2ED97706' }
-    Light = @{ BgBrush='#F2F3F5'; PanelBrush='#FFFFFF'; LineBrush='#C2C8D0'; FgBrush='#1D1F23'; MutedBrush='#555C67'; AccentBrush='#2563EB'; AccentHoverBrush='#1D4ED8'; HeadBrush='#1D4ED8'; BtnBrush='#E6EAF0'; BtnHoverBrush='#D6DEEA'; OnAccentBrush='#FFFFFF'; HoverBrush='#E8EEF6'; ScrollBrush='#B0B7C0'; CheckBorderBrush='#7A828D'; SelBrush='#2563EB'
-               OkFgBrush='#166534'; WarnFgBrush='#92400E'; ErrFgBrush='#B91C1C'; PendBgBrush='#FFF1D6'; ToggleOffBrush='#7A828D'; DisabledFgBrush='#7C828C'; StagedRowBrush='#2ED97706' }
+    Dark  = @{ BgBrush='#16171B'; SideBrush='#1B1C21'; PanelBrush='#202127'; ElevBrush='#292A31'; InputBrush='#18191D'; LineBrush='#2E3038'; StrokeBrush='#3D4049'
+               FgBrush='#ECEDF1'; MutedBrush='#A2A6B0'; AccentBrush='#3D7BFA'; AccentHoverBrush='#5A8FFB'; AccentPressBrush='#2F6AE6'; AccentSoftBrush='#2B3D7BFA'; HeadBrush='#8AB4FF'
+               BtnBrush='#2A2C33'; BtnHoverBrush='#33363E'; BtnPressBrush='#25272D'; OnAccentBrush='#FFFFFF'; HoverBrush='#26282F'; NavSelBrush='#2A2C34'; ScrollBrush='#4A4D57'; CheckBorderBrush='#80848F'; SelBrush='#3D7BFA'
+               OkFgBrush='#4CD787'; WarnFgBrush='#F5B83D'; ErrFgBrush='#FF7B7B'; OkBgBrush='#224CD787'; WarnBgBrush='#22F5B83D'; ErrBgBrush='#22FF7B7B'; PendBgBrush='#2E2717'; ToggleOffBrush='#8A8E98'; DisabledFgBrush='#6F737D'; StagedRowBrush='#2ED97706'; MemChartBrush='#A78BFA'; DiskChartBrush='#2DD4BF' }
+    Light = @{ BgBrush='#F4F5F7'; SideBrush='#EBEDF1'; PanelBrush='#FFFFFF'; ElevBrush='#FFFFFF'; InputBrush='#FFFFFF'; LineBrush='#E1E4E9'; StrokeBrush='#CDD1D8'
+               FgBrush='#17191E'; MutedBrush='#5B616D'; AccentBrush='#2563EB'; AccentHoverBrush='#1D55D6'; AccentPressBrush='#1A4CC0'; AccentSoftBrush='#1F2563EB'; HeadBrush='#1D4ED8'
+               BtnBrush='#FFFFFF'; BtnHoverBrush='#F1F3F6'; BtnPressBrush='#E6E9EE'; OnAccentBrush='#FFFFFF'; HoverBrush='#EEF1F5'; NavSelBrush='#DFE3EA'; ScrollBrush='#B9BEC7'; CheckBorderBrush='#868C97'; SelBrush='#2563EB'
+               OkFgBrush='#15803D'; WarnFgBrush='#A35207'; ErrFgBrush='#C62828'; OkBgBrush='#1F15803D'; WarnBgBrush='#1FB45309'; ErrBgBrush='#1AC62828'; PendBgBrush='#FFF4DE'; ToggleOffBrush='#868C97'; DisabledFgBrush='#A0A5AE'; StagedRowBrush='#2ED97706'; MemChartBrush='#7C3AED'; DiskChartBrush='#0F766E' }
 }
 function Set-Theme([string]$Name) {
     foreach ($k in $Themes[$Name].Keys) { $Window.Resources[$k] = New-Brush $Themes[$Name][$k] }
@@ -380,6 +394,8 @@ Set-ThemeMode $m
 $C_OK = '#15803D'; $C_PEND = '#B45309'; $C_WARN = '#A16207'; $C_ERR = '#B91C1C'; $C_STAGE = '#D97706'; $C_WAIT = '#2563EB'; $C_SCHED = '#0E7490'
 $Check = [string][char]0x2713
 
+# police des icônes (Segoe Fluent Icons, repli Segoe MDL2 Assets sous Windows 10), partagée par les constructeurs d'interface
+$FontIconUi = [Windows.Media.FontFamily]::new('Segoe Fluent Icons, Segoe MDL2 Assets')
 function New-Thickness([double]$Left, [double]$Top, [double]$Right, [double]$Bottom) { [Windows.Thickness]::new($Left, $Top, $Right, $Bottom) }
 
 function New-Text([string]$Text, [string]$StyleKey) {
@@ -396,18 +412,19 @@ function New-Card([string]$Title, [string]$Desc, [string]$Glyph) {
     $card.Margin = New-Thickness 0 0 0 12
     $body = [Windows.Controls.StackPanel]::new()
     $hdr  = [Windows.Controls.Grid]::new()
-    $hdr.Margin = New-Thickness 16 14 16 10
+    # en-tête de carte commun (2.0) : icône de 16 px et titre de 15 px, mêmes marges que les cartes décrites en XAML
+    $hdr.Margin = New-Thickness 18 16 18 10
     $c0 = [Windows.Controls.ColumnDefinition]::new(); $c0.Width = [Windows.GridLength]::Auto
     $c1 = [Windows.Controls.ColumnDefinition]::new()
     [void]$hdr.ColumnDefinitions.Add($c0); [void]$hdr.ColumnDefinitions.Add($c1)
     $g = New-Text $Glyph
-    $g.FontFamily = [Windows.Media.FontFamily]::new('Segoe MDL2 Assets'); $g.FontSize = 18
-    $g.Margin = New-Thickness 0 2 12 0; $g.VerticalAlignment = 'Top'
+    $g.FontFamily = $FontIconUi; $g.FontSize = 16
+    $g.Margin = New-Thickness 0 2 10 0; $g.VerticalAlignment = 'Top'
     $g.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'HeadBrush')
     $tx = [Windows.Controls.StackPanel]::new()
     [Windows.Controls.Grid]::SetColumn($tx, 1)
     $t1 = New-Text $Title
-    $t1.FontSize = 16; $t1.FontWeight = [Windows.FontWeights]::SemiBold; $t1.TextWrapping = 'Wrap'
+    $t1.FontSize = 15; $t1.FontWeight = [Windows.FontWeights]::SemiBold; $t1.TextWrapping = 'Wrap'
     [void]$tx.Children.Add($t1)
     if ($Desc) { [void]$tx.Children.Add((New-Text $Desc 'Muted')) }
     [void]$hdr.Children.Add($g); [void]$hdr.Children.Add($tx)
@@ -422,7 +439,7 @@ function Add-CardIcon($C, [int]$Glyph, [string]$Tip, [scriptblock]$Click, [switc
     $hdr = $C.Body.Children[0]
     $col = Add-AutoColumn $hdr
     $b = [Windows.Controls.Button]::new()
-    $b.Style = $Window.FindResource('IconBtn'); $b.Content = [string][char]$Glyph; $b.Width = 32; $b.Height = 30
+    $b.Style = $Window.FindResource('IconBtn'); $b.Content = [string][char]$Glyph; $b.Width = 32; $b.Height = 32
     $b.Margin = New-Thickness 2 -4 -6 0; $b.VerticalAlignment = 'Top'; $b.ToolTip = $Tip; $b.Tag = $C.Card
     if ($Click) { $b.Add_Click($Click) }
     [Windows.Controls.Grid]::SetColumn($b, $col)
@@ -495,17 +512,11 @@ function Add-EffectHeader($C) {
     $ch = [Windows.Controls.ColumnDefinition]::new(); $ch.Width = [Windows.GridLength]::new($SrHostWidth)
     $ce = [Windows.Controls.ColumnDefinition]::new(); $ce.Width = [Windows.GridLength]::Auto; $ce.SharedSizeGroup = 'SrExtra'
     foreach ($cd in $cb, $ch, $ce) { [void]$hdr.ColumnDefinitions.Add($cd) }
-    $ib = $hdr.ColumnDefinitions.Count - 3; $ie = $ib + 2
+    $ie = $hdr.ColumnDefinitions.Count - 1
     foreach ($x in @($hdr.Children)) {
         if ([Windows.Controls.Grid]::GetColumn($x) -ge 2) { [Windows.Controls.Grid]::SetColumn($x, $ie); $x.HorizontalAlignment = 'Right' }
     }
-    $t = New-Text 'Prend effet' 'Muted'
-    $t.FontSize = 12
-    $t.HorizontalAlignment = 'Center'
-    $t.VerticalAlignment = 'Center'
-    $t.Margin = New-Thickness 0 0 14 0
-    $t.ToolTip = 'Moment où le réglage s''applique réellement une fois « Appliquer » cliqué : immédiatement, après relance d''une application, déconnexion ou redémarrage'
-    [Windows.Controls.Grid]::SetColumn($t, $ib); [void]$hdr.Children.Add($t)
+    # 2.0 b11 : plus d'intitulé « Prend effet » (moment d'effet écrit sous chaque libellé) ; colonnes gardées pour l'alignement
 }
 # Aide contextuelle : point d'interrogation à côté d'un libellé, explication au survol ou au clic (clic suivant : refermée),
 # à la place des info-bulles sur toute la ligne
@@ -531,7 +542,7 @@ function New-LabelWithHelp($TextEl, [string]$Help) {
 }
 # pastilles de recommandation des réglages (Système, Personnalisation, Sécurité) : niveau par réglage dans $TweakRec (10-catalogue.ps1)
 $RecInfo = [ordered]@{
-    V = @{ Color = '#22A559'; Tip = 'Recommandé : à appliquer sans hésiter, aucun inconvénient connu pour un usage courant.' }
+    V = @{ Color = '#22A559'; Tip = 'Conseillé : à appliquer sans hésiter, aucun inconvénient connu pour un usage courant.' }
     O = @{ Color = '#E8A317'; Tip = 'Selon l''usage : utile dans la plupart des cas, mais une fonction de Windows peut changer ou disparaître.' }
     R = @{ Color = '#D64545'; Tip = 'À réserver à un besoin précis : peut gêner des logiciels, des fonctions ou la sécurité du poste.' }
 }
@@ -556,12 +567,18 @@ function New-SettingRow([string]$Label, [string]$Desc, [string]$Tip, [string]$Ef
     $sp.VerticalAlignment = 'Center'; $sp.Margin = New-Thickness 34 0 12 0
     $lb = New-Text $Label; $lb.TextWrapping = 'Wrap'
     [void]$sp.Children.Add((New-LabelWithHelp $lb $Tip))
-    if ($Desc) { [void]$sp.Children.Add((New-Text $Desc 'Muted')) }
+    # 2.0 b13 : détail sur une ligne (texte complet au survol) : chemins et commandes longs ne font plus 3 lignes
+    if ($Desc) { $dt = New-Text $Desc 'Muted'; $dt.TextWrapping = 'NoWrap'; $dt.TextTrimming = 'CharacterEllipsis'; $dt.ToolTip = $Desc; [void]$sp.Children.Add($dt) }
+    # 2.0 b11 : moment d'effet sous le libellé (avant : colonne « Prend effet » qui serrait le libellé, coupé lettre par lettre)
+    $et = New-Text '' 'Muted'; $et.Margin = New-Thickness 0 1 0 0; [void]$sp.Children.Add($et)
     # pastille de recommandation (comme O&O ShutUp10++) dans la marge du libellé : vert conseillé, orange selon l'usage,
     # rouge à réserver à un besoin précis
+    # 2.0 b32 : pastille pleine du niveau de conseil (retour d'Olivier : les coches de la b16, qui disaient l'état, prêtaient
+    # à confusion) ; l'état est écrit sous le libellé, avant tout clic (« Conseillé : ... » ou « À revoir · ... »)
+    $dot = $null
     if ($Rec -and $RecInfo.Contains($Rec)) {
-        $dot = [Windows.Shapes.Ellipse]::new(); $dot.Width = 10; $dot.Height = 10; $dot.Margin = New-Thickness 12 0 0 0
-        $dot.HorizontalAlignment = 'Left'; $dot.VerticalAlignment = 'Center'; $dot.Fill = New-Brush $RecInfo[$Rec].Color; $dot.ToolTip = $RecInfo[$Rec].Tip
+        $dot = [Windows.Controls.Grid]::new(); $dot.Width = 16; $dot.Height = 16; $dot.Margin = New-Thickness 9 0 0 0
+        $dot.HorizontalAlignment = 'Left'; $dot.VerticalAlignment = 'Center'; $dot.Background = [Windows.Media.Brushes]::Transparent
         [void]$g.Children.Add($dot)
     }
     $badge = [Windows.Controls.Border]::new()
@@ -569,7 +586,7 @@ function New-SettingRow([string]$Label, [string]$Desc, [string]$Tip, [string]$Ef
     $badge.BorderThickness = New-Thickness 1 1 1 1
     $badge.Padding = New-Thickness 10 3 10 3
     $badge.Margin = New-Thickness 0 0 14 0
-    $badge.MinWidth = 180
+    $badge.MaxWidth = 240
     $badge.VerticalAlignment = 'Center'
     $bt = New-Text ''
     $bt.FontSize = 11; $bt.HorizontalAlignment = 'Center'; $bt.TextWrapping = 'Wrap'; $bt.TextAlignment = 'Center'
@@ -584,12 +601,57 @@ function New-SettingRow([string]$Label, [string]$Desc, [string]$Tip, [string]$Ef
     [Windows.Controls.Grid]::SetColumn($ex, 4)
     [void]$g.Children.Add($sp); [void]$g.Children.Add($ch); [void]$g.Children.Add($badge); [void]$g.Children.Add($host_); [void]$g.Children.Add($ex)
     $row.Child = $g
-    $r = @{ Row = $row; Host = $host_; Choices = $ch; Extra = $ex; Badge = $badge; BadgeText = $bt; Effect = $Effect; Label = "$Label $Desc"; Pending = $null }
+    $r = @{ Row = $row; Host = $host_; Choices = $ch; Extra = $ex; Badge = $badge; BadgeText = $bt; EffText = $et; Effect = $Effect; Label = "$Label $Desc"; Pending = $null; Dot = $dot; Rec = $Rec }
+    if ($dot) { Set-RecDot $dot $Rec }
     $row.Tag = $r
     Set-Badge $r 'idle'
     $r
 }
 
+# 2.0 b13 : ligne sous le libellé : moment d'effet (« Immédiatement » omis) et conseil.
+# 2.0 b32 : conseil toujours écrit, avant de cliquer (avant : « Conseillé : ... » n'apparaissait qu'une fois la valeur
+# changée à l'inverse du conseil) : gris si la valeur est comme conseillé, orange « À revoir » sinon ; pastille rouge :
+# « À ne changer que pour un besoin précis »
+# pastille pleine du niveau de conseil ($RecInfo : V vert, O orange, R rouge), explication au survol ; autre niveau : rien
+function Set-RecDot($Dot, [string]$Level) {
+    if ($Dot.Tag -eq $Level) { return }; $Dot.Tag = $Level; $Dot.Children.Clear()
+    $b = [Windows.Controls.Border]::new(); $b.HorizontalAlignment = 'Center'; $b.VerticalAlignment = 'Center'; $b.Width = 0
+    if ($Level -and $RecInfo.Contains($Level)) { $b.Width = 10; $b.Height = 10; $b.CornerRadius = [Windows.CornerRadius]::new(5); $b.Background = New-Brush $RecInfo[$Level].Color }
+    [void]$Dot.Children.Add($b)
+    $Dot.ToolTip = $(if ($Level -and $RecInfo.Contains($Level)) { $RecInfo[$Level].Tip } else { $null })
+}
+function Get-RecLabel($Tweak, $V) {
+    if ($Tweak.Kind -eq 'Choice') { $o = @($Tweak.Options | Where-Object { "$($_.V)" -eq "$V" })[0]; if ($o) { return "$($o.L)".ToLower() } else { return "$V" } }
+    $(if ([bool]$V) { 'activé' } else { 'désactivé' })
+}
+function Format-RowMeta([string]$Eff, [string]$Level, [bool]$HasRec, $RecV, $Shown, $Tweak) {
+    $p = @(); if ($Eff) { $p += , @($Eff, '') }
+    if ($HasRec) {
+        if ("$RecV" -eq "$Shown") { $p += , @(('Conseillé : {0}' -f (Get-RecLabel $Tweak $RecV)), '') }
+        else { $p += , @(('À revoir · conseillé : {0}' -f (Get-RecLabel $Tweak $RecV)), 'WarnFgBrush') }
+    } elseif ($Level -eq 'R') { $p += , @('À ne changer que pour un besoin précis', '') }
+    , $p
+}
+function Update-RowMeta($R) {
+    if (-not $R.EffText) { return }
+    $eff = $(if ($R.Entry -or $R.Effect -eq 'I' -or -not $EffectInfo.ContainsKey("$($R.Effect)")) { '' } else { $EffectInfo["$($R.Effect)"].Idle })
+    $id = $(if ($R.Tweak) { "$($R.Tweak.Id)" } else { '' })
+    # pastille rouge (besoin précis) : pas de « Conseillé », la valeur n'est à choisir que pour un besoin donné
+    $has = [bool]($id -and $TweakRecValue -and $TweakRecValue.ContainsKey($id) -and -not $R.Leftover -and $TweakRec[$id] -in 'V', 'O')
+    $shown = $(if ($null -ne $R.Staged) { $R.Staged } else { $R.Current })
+    $lv = $(if ($R.Leftover) { '' } else { "$($R.Rec)" })
+    $parts = Format-RowMeta $eff $lv $has $(if ($has) { $TweakRecValue[$id] } else { $null }) $shown $R.Tweak; $parts = @($parts)
+    if ($R.Dot) { Set-RecDot $R.Dot $lv }
+    $sig = ($parts | ForEach-Object { $_ -join '~' }) -join '|'
+    if ($R.MetaSig -eq $sig) { return }; $R.MetaSig = $sig
+    $R.EffText.Inlines.Clear(); $first = $true
+    foreach ($x in $parts) {
+        if (-not $first) { $R.EffText.Inlines.Add([Windows.Documents.Run]::new('  ·  ')) }; $first = $false
+        $run = [Windows.Documents.Run]::new($x[0]); if ($x[1]) { $run.SetResourceReference([Windows.Documents.TextElement]::ForegroundProperty, $x[1]) }
+        $R.EffText.Inlines.Add($run)
+    }
+    $R.EffText.Visibility = $(if ($parts.Count) { 'Visible' } else { 'Collapsed' })
+}
 function Set-Badge($R, [string]$State) {
     # en attente : effet du changement appliqué (R.Pending), qui peut différer de l'effet habituel du réglage (UAC réactivé :
     # redémarrage requis) ; sinon effet du réglage
@@ -608,7 +670,7 @@ function Set-Badge($R, [string]$State) {
             else { $txt = "$Check " + $info.Pending; $bg = $C_SCHED }
         }
         'wait'    { $txt = 'Application en cours...'; $bg = $C_WAIT }
-        'warn'    { $txt = 'Non appliqué - voir Journal'; $bg = $C_WARN }
+        'warn'    { $txt = 'Non appliqué - voir le Journal'; $bg = $C_WARN }
         'error'   { $txt = 'Erreur - voir le Journal'; $bg = $C_ERR }
         default   { $txt = $info.Idle; $bg = $null }
     }
@@ -616,7 +678,10 @@ function Set-Badge($R, [string]$State) {
     # pastille affichée seulement quand une modification est en attente ou vient d'être appliquée
     # au repos, la même pastille montre l'impact au démarrage (R.Impact) ; masquée sans mesure
     $imp = $(if ($R.Entry -and $State -eq 'idle') { $R.Impact } else { $null })
-    $R.Badge.Visibility = $(if ($R.Entry -and $State -eq 'idle' -and -not $imp) { 'Collapsed' } else { 'Visible' })
+    # 2.0 b11 : au repos, plus de pastille (moment d'effet écrit sous le libellé, « Immédiatement » omis) ; pastille seulement
+    # pour un état (À appliquer, Appliqué, en attente, erreur) ou l'impact d'une application au démarrage
+    $R.Badge.Visibility = $(if ($State -eq 'idle' -and -not $imp) { 'Collapsed' } else { 'Visible' })
+    if ($R.EffText) { Update-RowMeta $R }
     if ($imp) { $txt = $imp.Text }
     $R.Badge.ToolTip = $(if ($imp) { $imp.Tip } else { $null })
     $R.BadgeText.Text = $txt
@@ -626,7 +691,7 @@ function Set-Badge($R, [string]$State) {
         $R.BadgeText.Foreground = [Windows.Media.Brushes]::White
     } else {
         $R.Badge.Background = [Windows.Media.Brushes]::Transparent
-        $R.Badge.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'LineBrush')
+        $R.Badge.BorderBrush = [Windows.Media.Brushes]::Transparent
         $R.BadgeText.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush')
         if ($imp) { $R.Badge.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, $imp.Brush); $R.BadgeText.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $imp.Brush) }
     }
@@ -639,7 +704,7 @@ function Get-FoldGlyph([bool]$Open) { [string][char]$(if ($Open) { 0xE70D } else
 function Set-FoldChevron($El, [bool]$Open) { $El.Text = Get-FoldGlyph $Open }
 function New-FoldChevron([bool]$Open, [switch]$Run) {
     if ($Run) { $x = [Windows.Documents.Run]::new('') } else { $x = [Windows.Controls.TextBlock]::new(); $x.VerticalAlignment = 'Center' }
-    $x.FontFamily = [Windows.Media.FontFamily]::new('Segoe MDL2 Assets'); $x.FontSize = 10
+    $x.FontFamily = [Windows.Media.FontFamily]::new('Segoe Fluent Icons, Segoe MDL2 Assets'); $x.FontSize = 10
     $x.SetResourceReference([Windows.Documents.TextElement]::ForegroundProperty, 'MutedBrush')
     Set-FoldChevron $x $Open
     $x
@@ -689,7 +754,7 @@ function Set-ShowMoreContent($Btn, [int]$Total, [bool]$Expanded) {
     $sp = [Windows.Controls.StackPanel]::new(); $sp.Orientation = 'Horizontal'
     $t = New-Text $(if ($Expanded) { 'Afficher moins' } else { "Afficher tout ($Total)" }); $t.VerticalAlignment = 'Center'; $t.TextWrapping = 'NoWrap'
     $g = New-Text ([string][char]$(if ($Expanded) { 0xE70E } else { 0xE70D }))
-    $g.FontFamily = [Windows.Media.FontFamily]::new('Segoe MDL2 Assets')
+    $g.FontFamily = [Windows.Media.FontFamily]::new('Segoe Fluent Icons, Segoe MDL2 Assets')
     $g.FontSize = 10
     $g.VerticalAlignment = 'Center'
     $g.Margin = New-Thickness 10 1 0 0
@@ -717,7 +782,7 @@ function Add-FoldMore($Panel, $More, [int]$Total, [string]$Key) {
 }
 function New-ShowMoreButton([int]$Total, [bool]$Expanded) {
     $b = [Windows.Controls.Button]::new(); $b.Style = $Window.FindResource('ActionBtn')
-    $b.HorizontalAlignment = 'Center'; $b.Height = 30; $b.MinWidth = 160; $b.Padding = New-Thickness 18 0 18 0; $b.Margin = New-Thickness 0 10 0 4
+    $b.HorizontalAlignment = 'Center'; $b.MinWidth = 160; $b.Padding = New-Thickness 18 0 18 0; $b.Margin = New-Thickness 0 10 0 4
     Set-ShowMoreContent $b $Total $Expanded
     $b
 }
@@ -732,19 +797,26 @@ function New-Toggle([bool]$On, [scriptblock]$Click) {
     $x = [Windows.Controls.CheckBox]::new(); $x.Style = $Window.FindResource('Toggle'); $x.IsChecked = $On; $x.VerticalAlignment = 'Center'
     if ($Click) { $x.Add_Click($Click) }; $x
 }
+# 2.0 : ligne « libellé : valeur » ; libellé à gauche (colonne commune à la carte) sur une carte large, au-dessus de la
+# valeur sur une carte étroite (avant : colonne de libellés de 190 px qui écrasait la valeur sur 4 à 6 lignes) ; filet
+# entre deux lignes. Structure inchangée pour les appelants : Border (Tag kv) > Grid > libellé, valeur (+ boutons ajoutés)
+$KvStackWidth = 440
 function Add-KV($Body, [string]$Key, [string]$Value, [string]$Color) {
     $hb = [Windows.Controls.Border]::new()
     $hb.Style = $Window.FindResource('HoverPlain'); $hb.Margin = New-Thickness 38 0 10 0; $hb.Tag = 'kv'
+    $prev = $(if ($Body.Children.Count) { $Body.Children[$Body.Children.Count - 1] } else { $null })
+    if ($prev -is [Windows.Controls.Border] -and "$($prev.Tag)" -eq 'kv') { $hb.BorderThickness = New-Thickness 0 1 0 0; $hb.CornerRadius = [Windows.CornerRadius]::new(0); $hb.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'LineBrush') }
     $g = [Windows.Controls.Grid]::new()
-    $g.Margin = New-Thickness 8 4 8 4
+    $g.Margin = New-Thickness 8 6 8 6
     $hb.Child = $g
     $c0 = [Windows.Controls.ColumnDefinition]::new()
     $c0.Width = [Windows.GridLength]::Auto
     $c0.SharedSizeGroup = 'KvKey'
     $c0.MinWidth = 120
-    $c0.MaxWidth = 230
+    $c0.MaxWidth = 200
     $c1 = [Windows.Controls.ColumnDefinition]::new()
     [void]$g.ColumnDefinitions.Add($c0); [void]$g.ColumnDefinitions.Add($c1)
+    foreach ($n in 1, 2) { $rd = [Windows.Controls.RowDefinition]::new(); $rd.Height = [Windows.GridLength]::Auto; [void]$g.RowDefinitions.Add($rd) }
     $k = [Windows.Controls.TextBox]::new()
     $k.Text = $Key; $k.IsReadOnly = $true; $k.TextWrapping = 'Wrap'; $k.FontSize = 13; $k.Margin = New-Thickness 0 0 12 0; $k.VerticalAlignment = 'Top'
     $k.BorderThickness = New-Thickness 0 0 0 0; $k.Background = [Windows.Media.Brushes]::Transparent; $k.Padding = New-Thickness 0 0 0 0
@@ -759,7 +831,74 @@ function Add-KV($Body, [string]$Key, [string]$Value, [string]$Color) {
     [Windows.Controls.Grid]::SetColumn($v, 1)
     [void]$g.Children.Add($k); [void]$g.Children.Add($v)
     [void]$Body.Children.Add($hb)
+    $g.Add_SizeChanged({ param($s, $e) if ($e.WidthChanged) { Set-KvLayout $s ($e.NewSize.Width -lt $KvStackWidth) } })
     $v
+}
+# disposition d'une ligne libellé / valeur : côte à côte, ou libellé au-dessus. Empilé : colonne 0 en largeur automatique
+# hors groupe commun, libellé et valeur sur les 2 colonnes ; un élément ajouté plus tard en colonne 0 (libellé avec
+# bouton : antivirus) reste ainsi visible, les boutons ajoutés au bout (colonnes 2 et plus) couvrent les 2 lignes
+function Set-KvLayout($G, [bool]$Stack) {
+    if ($G.Tag -is [bool] -and $G.Tag -eq $Stack) { return }
+    $G.Tag = $Stack
+    $c0 = $G.ColumnDefinitions[0]; $k = $G.Children[0]; $v = $G.Children[1]
+    if ($Stack) {
+        # ClearValue et non $null : PowerShell passe $null en chaîne vide, refusée par SharedSizeGroup (plantage)
+        $c0.ClearValue([Windows.Controls.DefinitionBase]::SharedSizeGroupProperty); $c0.MinWidth = 0
+        [Windows.Controls.Grid]::SetRow($k, 0); [Windows.Controls.Grid]::SetColumnSpan($k, 2); $k.FontSize = 12; $k.Margin = New-Thickness 0 0 0 1
+        [Windows.Controls.Grid]::SetColumn($v, 0); [Windows.Controls.Grid]::SetRow($v, 1); [Windows.Controls.Grid]::SetColumnSpan($v, 2)
+    } else {
+        $c0.MinWidth = 120; $c0.SharedSizeGroup = 'KvKey'
+        [Windows.Controls.Grid]::SetColumnSpan($k, 1); $k.FontSize = 13; $k.Margin = New-Thickness 0 0 12 0
+        [Windows.Controls.Grid]::SetColumn($v, 1); [Windows.Controls.Grid]::SetRow($v, 0); [Windows.Controls.Grid]::SetColumnSpan($v, 1)
+    }
+    for ($i = 2; $i -lt $G.Children.Count; $i++) { if ([Windows.Controls.Grid]::GetColumn($G.Children[$i]) -ge 2) { [Windows.Controls.Grid]::SetRowSpan($G.Children[$i], $(if ($Stack) { 2 } else { 1 })) } }
+}# 2.0 : ligne en tuile (cartes d'état de l'Accueil : sécurité, connexion, imprimantes) : fond propre, pastille ronde à
+# gauche (état déduit de la couleur : coche verte, alerte orange, erreur rouge ; sinon icône neutre), libellé au-dessus,
+# valeur dessous. Même structure que Add-KV pour les appelants (valeur.Parent = grille libellé / valeur / boutons
+# ajoutés ; grille.Parent = DockPanel de la tuile ; Border Tag kv pour la copie et la recherche)
+function Add-TileKV($Body, [string]$Key, [string]$Value, [string]$Color, [int]$Glyph, [switch]$Inline, [switch]$Title) {
+    # 2.0 (maquette) : ligne de liste (plus de tuile grise), séparée de la précédente par un trait ; pastille ronde colorée
+    # selon l'état (coche, alerte, erreur) ou icône neutre. -Inline : clé à gauche, valeur à droite sur la même ligne
+    # (Sécurité et stabilité) ; -Title : clé en gras et valeur en gris dessous (réseau, imprimantes)
+    $hb = [Windows.Controls.Border]::new(); $hb.Tag = 'kv'; $hb.Margin = New-Thickness 38 0 14 0; $hb.Padding = New-Thickness 0 9 0 9
+    $n = $Body.Children.Count; $prev = $(if ($n) { $Body.Children[$n - 1] } else { $null })
+    if ($prev -is [Windows.Controls.Border] -and "$($prev.Tag)" -eq 'kv') { $hb.BorderThickness = New-Thickness 0 1 0 0; $hb.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'LineBrush') }
+    $dp = [Windows.Controls.DockPanel]::new(); $dp.Background = [Windows.Media.Brushes]::Transparent; $hb.Child = $dp
+    $lv = $(switch -Wildcard ($Color) { 'Ok*' { @(0xE73E, 'OkFgBrush', 'OkBgBrush') } 'Warn*' { @(0xE7BA, 'WarnFgBrush', 'WarnBgBrush') } 'Err*' { @(0xEA39, 'ErrFgBrush', 'ErrBgBrush') } default { @($(if ($Glyph) { $Glyph } else { 0xE946 }), 'AccentBrush', 'AccentSoftBrush') } })
+    $sz = $(if ($Color) { 24 } else { 32 })
+    $ib = [Windows.Controls.Border]::new(); $ib.Width = $sz; $ib.Height = $sz; $ib.CornerRadius = [Windows.CornerRadius]::new($sz / 2); $ib.Margin = New-Thickness 0 0 12 0; $ib.VerticalAlignment = 'Center'
+    $ic = [Windows.Controls.TextBlock]::new(); $ic.FontFamily = $FontIconUi; $ic.FontSize = $(if ($Color) { 11 } else { 15 }); $ic.HorizontalAlignment = 'Center'; $ic.VerticalAlignment = 'Center'; $ib.Child = $ic
+    $ic.Text = [string][char][int]$lv[0]; $ic.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $lv[1]); $ib.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, $lv[2])
+    [Windows.Controls.DockPanel]::SetDock($ib, 'Left'); [void]$dp.Children.Add($ib)
+    $g = [Windows.Controls.Grid]::new(); $g.VerticalAlignment = 'Center'; [void]$dp.Children.Add($g)
+    $c0 = [Windows.Controls.ColumnDefinition]::new(); $c0.Width = [Windows.GridLength]::Auto
+    [void]$g.ColumnDefinitions.Add($c0); [void]$g.ColumnDefinitions.Add([Windows.Controls.ColumnDefinition]::new())
+    foreach ($r in 1, 2) { $rd = [Windows.Controls.RowDefinition]::new(); $rd.Height = [Windows.GridLength]::Auto; [void]$g.RowDefinitions.Add($rd) }
+    if ($Inline) {
+        $k = New-SelText $Key 'FgBrush'; $k.FontSize = 13; $k.VerticalAlignment = 'Center'; $k.Margin = New-Thickness 0 0 12 0
+        $v = New-SelText $Value 'FgBrush'; $v.FontSize = 13; $v.TextWrapping = 'Wrap'; $v.TextAlignment = 'Right'; $v.VerticalAlignment = 'Center'
+        [Windows.Controls.Grid]::SetColumn($v, 1)
+        # colonne étroite : valeur sous la clé (avant d'être coupée lettre par lettre à droite)
+        $g.Add_SizeChanged({ param($s, $e) if ($e.WidthChanged) { Set-TileInline $s (Test-TileInline $e.NewSize.Width ($s.ColumnDefinitions.Count -gt 2)) } })
+    } else {
+        $k = New-SelText $Key $(if ($Title) { 'FgBrush' } else { 'MutedBrush' }); $k.FontSize = $(if ($Title) { 13 } else { 12 }); $k.TextWrapping = 'Wrap'; [Windows.Controls.Grid]::SetColumnSpan($k, 2)
+        if ($Title) { $k.FontWeight = [Windows.FontWeights]::SemiBold }
+        $v = New-SelText $Value $(if ($Title) { 'MutedBrush' } else { 'FgBrush' }); $v.FontSize = $(if ($Title) { 12 } else { 13 }); $v.TextWrapping = 'Wrap'; $v.Margin = New-Thickness 0 1 0 0
+        [Windows.Controls.Grid]::SetRow($v, 1); [Windows.Controls.Grid]::SetColumnSpan($v, 2)
+    }
+    if ($Color) { $v.SetResourceReference([Windows.Controls.Control]::ForegroundProperty, $Color); $v.FontWeight = [Windows.FontWeights]::SemiBold }
+    [void]$g.Children.Add($k); [void]$g.Children.Add($v)
+    [void]$Body.Children.Add($hb)
+    $v
+}# ligne -Inline d'Add-TileKV : clé et valeur sur la même ligne si la place le permet (moins avec un bouton à droite)
+function Test-TileInline([double]$Width, [bool]$WithButton) { $Width -ge $(if ($WithButton) { 380 } else { 280 }) }
+function Set-TileInline($G, [bool]$On) {
+    if ($G.Tag -eq $On) { return }; $G.Tag = $On
+    $k = $G.Children[0]; $v = $G.Children[1]
+    [Windows.Controls.Grid]::SetRow($v, $(if ($On) { 0 } else { 1 })); [Windows.Controls.Grid]::SetColumn($v, $(if ($On) { 1 } else { 0 }))
+    [Windows.Controls.Grid]::SetColumnSpan($v, $(if ($On) { 1 } else { 2 }))
+    $v.TextAlignment = $(if ($On) { 'Right' } else { 'Left' }); $v.Margin = New-Thickness 0 $(if ($On) { 0 } else { 1 }) 0 0
+    $k.Margin = New-Thickness 0 0 $(if ($On) { 12 } else { 0 }) 0
 }
 function Add-Spacer($Body) { $s = [Windows.Controls.Border]::new(); $s.Height = 10; [void]$Body.Children.Add($s) }
 function New-SelText([string]$Text, [string]$BrushKey) {
@@ -833,10 +972,10 @@ foreach ($ty in [Windows.Controls.TextBox], [Windows.Controls.RichTextBox], [Win
 # en cours et une flèche ; menu flottant arrondi avec ombre, coche bleue sur le choix en cours, lignes surlignées au
 # survol, défilement au-delà de 12 lignes. $Items : @{ L = libellé ; V = valeur }. $OnPick : param($Value, $Tag)
 function New-PickBox($Items, $Cur, [scriptblock]$OnPick, $Tag, [double]$Width = 240) {
-    $b = [Windows.Controls.Button]::new(); $b.Style = $Window.FindResource('ActionBtn'); $b.Width = $Width; $b.Height = 30; $b.HorizontalAlignment = 'Left'; $b.Margin = New-Thickness 0 3 0 3
+    $b = [Windows.Controls.Button]::new(); $b.Style = $Window.FindResource('ActionBtn'); $b.Width = $Width; $b.HorizontalAlignment = 'Left'; $b.Margin = New-Thickness 0 3 0 3
     $b.HorizontalContentAlignment = 'Stretch'; $b.Padding = New-Thickness 12 0 10 0
     $dp = [Windows.Controls.DockPanel]::new()
-    $ar = New-Text ([string][char]0xE70D); $ar.FontFamily = [Windows.Media.FontFamily]::new('Segoe MDL2 Assets'); $ar.FontSize = 10; $ar.VerticalAlignment = 'Center'; $ar.Margin = New-Thickness 8 0 0 0
+    $ar = New-Text ([string][char]0xE70D); $ar.FontFamily = [Windows.Media.FontFamily]::new('Segoe Fluent Icons, Segoe MDL2 Assets'); $ar.FontSize = 10; $ar.VerticalAlignment = 'Center'; $ar.Margin = New-Thickness 8 0 0 0
     [Windows.Controls.DockPanel]::SetDock($ar, 'Right'); [void]$dp.Children.Add($ar)
     $cl = @($Items | Where-Object { "$($_.V)" -eq "$Cur" })[0]
     $t = New-Text $(if ($cl) { $cl.L } else { '' }); $t.VerticalAlignment = 'Center'; $t.TextTrimming = 'CharacterEllipsis'; [void]$dp.Children.Add($t)
@@ -868,7 +1007,7 @@ function Show-PickMenu($Btn) {
         $it = [Windows.Controls.Border]::new(); $it.CornerRadius = [Windows.CornerRadius]::new(5); $it.Padding = New-Thickness 8 6 14 6; $it.Cursor = [Windows.Input.Cursors]::Hand
         $it.Background = [Windows.Media.Brushes]::Transparent; $it.Tag = @{ V = $o.V; Pop = $pop; Btn = $Btn }
         $g = [Windows.Controls.StackPanel]::new(); $g.Orientation = 'Horizontal'
-        $ck = New-Text $(if ($on) { [string][char]0xE73E } else { '' }); $ck.FontFamily = [Windows.Media.FontFamily]::new('Segoe MDL2 Assets'); $ck.FontSize = 12; $ck.Width = 22; $ck.VerticalAlignment = 'Center'
+        $ck = New-Text $(if ($on) { [string][char]0xE73E } else { '' }); $ck.FontFamily = [Windows.Media.FontFamily]::new('Segoe Fluent Icons, Segoe MDL2 Assets'); $ck.FontSize = 12; $ck.Width = 22; $ck.VerticalAlignment = 'Center'
         $ck.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'AccentBrush')
         $tx = New-Text "$($o.L)"; $tx.VerticalAlignment = 'Center'; if ($on) { $tx.FontWeight = [Windows.FontWeights]::SemiBold }
         [void]$g.Children.Add($ck); [void]$g.Children.Add($tx); $it.Child = $g
@@ -907,7 +1046,7 @@ function New-ToolIconButton([int]$Glyph, [string]$Tip, $Tag, [scriptblock]$Click
     $x.ToolTip = $Tip; $x.Tag = $Tag; $x.Add_Click($Click); $x
 }
 function New-ToolButton([string]$Text, $Tag, [scriptblock]$Click, [string]$StyleKey = 'ActionBtn') {
-    $x = New-Button $Text $StyleKey; $x.Height = 30; $x.MinWidth = 0; $x.Padding = New-Thickness 12 0 12 0; $x.Margin = New-Thickness 0 0 8 0; $x.Tag = $Tag; $x.Add_Click($Click); $x
+    $x = New-Button $Text $StyleKey; $x.MinWidth = 0; $x.Padding = New-Thickness 12 0 12 0; $x.Margin = New-Thickness 0 0 8 0; $x.Tag = $Tag; $x.Add_Click($Click); $x
 }
 function New-ToolBar([object[]]$Buttons) {
     $w = [Windows.Controls.WrapPanel]::new(); $w.Margin = New-Thickness 38 8 10 12
@@ -969,26 +1108,20 @@ function Get-JobProgress([string]$Key, [string]$Job) {
     if ($detail -and $detail.Length -lt 60) { $t += "  ·  $detail" }
     @{ Pct = [math]::Min([double]99, $pct); Text = $t }
 }
-# ligne d'état + barre fine sous le texte ; renvoie @{ Text; Bar } pour la mise à jour sans reconstruire la carte
-function Add-ProgressLine($Panel, [string]$Text) {
-    $t = New-Text $Text; $t.FontWeight = [Windows.FontWeights]::SemiBold; $t.Margin = New-Thickness 46 4 18 2
-    $t.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush'); [void]$Panel.Children.Add($t)
-    $pb = [Windows.Controls.ProgressBar]::new(); Register-IdleBar $pb
-    $pb.Height = 4
-    $pb.Minimum = 0
-    $pb.Maximum = 100
-    $pb.Margin = New-Thickness 46 2 18 6
-    $pb.BorderThickness = New-Thickness 0 0 0 0
-    $pb.SetResourceReference([Windows.Controls.Control]::BackgroundProperty, 'BgBrush')
-    $pb.SetResourceReference([Windows.Controls.Control]::ForegroundProperty, 'AccentBrush')
-    [void]$Panel.Children.Add($pb)
-    @{ Text = $t; Bar = $pb }
-}
 # Ligne d'état pleine largeur dans une carte (« Aucune mise à jour disponible »...) ; même vocabulaire pour Windows Update
 # et le constructeur : « disponible » = proposée, pas encore installée
+# 2.0 : état d'une carte (mises à jour Windows et constructeur, imprimantes) en bandeau : fond teinté, pastille d'icône
+# (coche, alerte, erreur, horloge pour un état d'attente), phrase en gras (avant : simple ligne de texte colorée)
 function Add-StateLine($Panel, [string]$Text, [string]$Brush) {
-    $t = New-Text $Text; $t.FontWeight = [Windows.FontWeights]::SemiBold; $t.Margin = New-Thickness 46 4 10 4
-    $t.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $Brush); [void]$Panel.Children.Add($t)
+    $lv = $(switch ($Brush) { 'OkFgBrush' { @(0xE73E, 'OkBgBrush') } 'WarnFgBrush' { @(0xE7BA, 'WarnBgBrush') } 'ErrFgBrush' { @(0xEA39, 'ErrBgBrush') } default { @(0xE823, 'BgBrush') } })
+    $b = [Windows.Controls.Border]::new(); $b.CornerRadius = [Windows.CornerRadius]::new(8); $b.Margin = New-Thickness 38 4 10 8; $b.Padding = New-Thickness 12 9 12 9
+    $b.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, $lv[1])
+    $dp = [Windows.Controls.DockPanel]::new(); $b.Child = $dp
+    $ic = [Windows.Controls.TextBlock]::new(); $ic.Text = [string][char]$lv[0]; $ic.FontFamily = $FontIconUi; $ic.FontSize = 16; $ic.Margin = New-Thickness 0 1 10 0; $ic.VerticalAlignment = 'Top'
+    $ic.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $Brush); [void]$dp.Children.Add($ic)
+    $t = New-Text $Text; $t.FontWeight = [Windows.FontWeights]::SemiBold; $t.VerticalAlignment = 'Center'
+    $t.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $Brush); [void]$dp.Children.Add($t)
+    [void]$Panel.Children.Add($b)
 }
 # libellé commun aux 2 cartes : 1 élément / tout / sélection
 # même libellé partout, quel que soit le nombre de mises à jour : rien de coché = tout, sinon la sélection
@@ -1009,7 +1142,7 @@ function Show-CopyFeedback($Btn, [bool]$Ok, [string]$Word = 'Copié') {
     $tx.FontFamily = [Windows.Media.FontFamily]::new('Segoe UI'); $tx.FontSize = 12; $tx.FontWeight = [Windows.FontWeights]::SemiBold
     $tx.VerticalAlignment = 'Center'; $tx.Margin = New-Thickness 6 0 6 0
     $gl = New-Text ([string][char]$(if ($Ok) { 0xE73E } else { 0xE783 }))
-    $gl.FontFamily = [Windows.Media.FontFamily]::new('Segoe MDL2 Assets'); $gl.VerticalAlignment = 'Center'
+    $gl.FontFamily = [Windows.Media.FontFamily]::new('Segoe Fluent Icons, Segoe MDL2 Assets'); $gl.VerticalAlignment = 'Center'
     [void]$sp.Children.Add($gl); [void]$sp.Children.Add($tx)
     $Btn.Content = $sp
     $Btn.SetResourceReference([Windows.Controls.Control]::ForegroundProperty, $(if ($Ok) { 'OkFgBrush' } else { 'ErrFgBrush' }))
@@ -1024,5 +1157,34 @@ function Show-CopyFeedback($Btn, [bool]$Ok, [string]$Word = 'Copié') {
     })
     $st.Timer = $t; $t.Start()
 }
-# alertes du poste en notification Windows (Paramètres > Fenêtre et notifications), activées par défaut
+# alertes du poste en notification Windows (Paramètres > Général > Fenêtre et zone de notification), activées par défaut
 function Get-AlertOn { $v = Get-RegValue $CardRegKey 'AlertesPoste'; $null -eq $v -or [int]$v -eq 1 }
+
+# 2.0 b20 : champ de recherche des fenêtres, identique à celui des pages (cadre arrondi, loupe, texte d'aide, clic sur le
+# cadre = saisie, cadre en couleur d'accent pendant la saisie) ; renvoie @{ Box; Text }
+function New-FindBox([string]$Hint, [double]$Width) {
+    $bx = [Windows.Controls.Border]::new(); $bx.Width = $Width; $bx.Height = 32; $bx.CornerRadius = [Windows.CornerRadius]::new(16); $bx.BorderThickness = New-Thickness 1.5 1.5 1.5 1.5
+    $bx.Cursor = [Windows.Input.Cursors]::IBeam; $bx.VerticalAlignment = 'Center'
+    $bx.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'BgBrush'); $bx.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'LineBrush')
+    $g = [Windows.Controls.Grid]::new(); $bx.Child = $g
+    foreach ($w in 'Auto', '*') { $cd = [Windows.Controls.ColumnDefinition]::new(); $cd.Width = $(if ($w -eq '*') { [Windows.GridLength]::new(1, 'Star') } else { [Windows.GridLength]::Auto }); [void]$g.ColumnDefinitions.Add($cd) }
+    $ic = New-Text ([string][char]0xE721); $ic.FontFamily = $FontIconUi; $ic.FontSize = 12; $ic.Margin = New-Thickness 12 0 8 0; $ic.VerticalAlignment = 'Center'
+    $ic.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'AccentBrush'); [void]$g.Children.Add($ic)
+    $tb = [Windows.Controls.TextBox]::new(); $tb.BorderThickness = New-Thickness 0 0 0 0; $tb.Background = [Windows.Media.Brushes]::Transparent; $tb.VerticalAlignment = 'Center'; $tb.Margin = New-Thickness 0 0 12 0
+    $tb.SetResourceReference([Windows.Controls.Control]::ForegroundProperty, 'FgBrush'); $tb.SetResourceReference([Windows.Controls.TextBox]::CaretBrushProperty, 'FgBrush')
+    [Windows.Controls.Grid]::SetColumn($tb, 1); [void]$g.Children.Add($tb)
+    $h = New-Text $Hint 'Muted'; $h.IsHitTestVisible = $false; $h.VerticalAlignment = 'Center'; $h.TextTrimming = 'CharacterEllipsis'; [Windows.Controls.Grid]::SetColumn($h, 1); [void]$g.Children.Add($h)
+    $tb.Tag = @{ Hint = $h; Box = $bx }
+    $tb.Add_TextChanged({ param($s, $e) $s.Tag.Hint.Visibility = $(if ($s.Text) { 'Collapsed' } else { 'Visible' }) })
+    $tb.Add_GotKeyboardFocus({ param($s, $e) $s.Tag.Box.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'AccentBrush') })
+    $tb.Add_LostKeyboardFocus({ param($s, $e) $s.Tag.Box.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'LineBrush') })
+    $bx.Tag = $tb; $bx.Add_MouseLeftButtonDown({ param($s, $e) [void]$s.Tag.Focus() })
+    @{ Box = $bx; Text = $tb }
+}
+# 2.0 b21 : en-tête des fenêtres secondaires, comme les pages : titre 20 px, rôle en dessous (gris)
+function New-WinHeader([string]$Title, [string]$Desc) {
+    $h = [Windows.Controls.StackPanel]::new(); $h.Margin = New-Thickness 0 0 0 14
+    $t = New-Text $Title; $t.FontSize = 20; $t.FontWeight = [Windows.FontWeights]::SemiBold; [void]$h.Children.Add($t)
+    if ($Desc) { $d = New-Text $Desc 'Muted'; $d.TextWrapping = 'Wrap'; $d.Margin = New-Thickness 0 2 0 0; [void]$h.Children.Add($d) }
+    $h
+}

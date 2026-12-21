@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     Assemble les sources de Oliv_Maintenance en un seul fichier livrable dist\Oliv_Maintenance.cmd et le contrôle.
 
@@ -81,10 +81,13 @@ if ($SignOnly) {
 # ---------- version et date
 $verFile = Join-Path $root 'VERSION'
 if ($Version) {
-    if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "Version invalide : $Version (format attendu x.y.z)" }
+    if ($Version -notmatch '^\d+\.\d+\.\d+(-beta\.\d+)?$') { throw "Version invalide : $Version (format attendu x.y.z ou x.y.z-beta.n)" }
     [IO.File]::WriteAllText($verFile, $Version + "`n", $utf8)
 }
 $ver = [IO.File]::ReadAllText($verFile, $utf8).Trim()
+# bêta (x.y.z-beta.n) : version de fichier Windows numérique x.y.z.0, nom complet partout ailleurs
+if ($ver -notmatch '^\d+\.\d+\.\d+(-beta\.\d+)?$') { throw "VERSION invalide : $ver (format attendu x.y.z ou x.y.z-beta.n)" }
+$verNum = ($ver -split '-')[0]
 try { $tz = [TimeZoneInfo]::FindSystemTimeZoneById('Romance Standard Time') } catch { $tz = [TimeZoneInfo]::FindSystemTimeZoneById('Europe/Paris') }
 $stamp = [TimeZoneInfo]::ConvertTimeFromUtc([DateTime]::UtcNow, $tz).ToString('yyyy-MM-dd HH:mm')
 
@@ -308,7 +311,7 @@ $dist = Join-Path $root 'dist'
 # ---------- lanceur Oliv_Maintenance.exe (launcher\Lanceur.cs)
 # Compilateur C# du .NET Framework 4.x (CodeDom) : disponible uniquement sous Windows PowerShell 5.1. Ailleurs, l'exe n'est
 # pas produit ; si le compilateur Mono (mcs) est présent, la syntaxe du lanceur est tout de même contrôlée.
-$cs = [IO.File]::ReadAllText((Join-Path (Join-Path $root 'launcher') 'Lanceur.cs'), $utf8).Replace('__VERSION4__', "$ver.0").Replace('__VERSION__', $ver)
+$cs = [IO.File]::ReadAllText((Join-Path (Join-Path $root 'launcher') 'Lanceur.cs'), $utf8).Replace('__VERSION4__', "$verNum.0").Replace('__VERSION__', $ver)
 # droits du dossier de l'application : même code natif que l'application (native\Droits.cs), compilé avec le lanceur
 $csDroits = Join-Path (Join-Path $root 'native') 'Droits.cs'
 $csDroitsText = [IO.File]::ReadAllText($csDroits, $utf8)
@@ -324,7 +327,7 @@ $manifest = Join-Path $obj 'app.manifest'
 [IO.File]::WriteAllText($manifest, @"
 <?xml version="1.0" encoding="utf-8" standalone="yes"?>
 <assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
-  <assemblyIdentity version="$ver.0" name="Oliv_Maintenance.Maintenance" type="win32"/>
+  <assemblyIdentity version="$verNum.0" name="Oliv_Maintenance.Maintenance" type="win32"/>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v2">
     <security>
       <requestedPrivileges xmlns="urn:schemas-microsoft-com:asm.v3">
@@ -362,7 +365,7 @@ if ($PSVersionTable.PSEdition -ne 'Core') {
     $windres = Get-Command x86_64-w64-mingw32-windres -ErrorAction SilentlyContinue
     if ($mcs -and $windres) {
         # hors Windows (Mono + binutils MinGW) : icône, manifeste et version en ressource Win32 compilée par windres
-        $v = ($ver + '.0').Replace('.', ',')
+        $v = ($verNum + '.0').Replace('.', ',')
         [IO.File]::WriteAllText((Join-Path $obj 'app.rc'), @"
 1 ICON "olivm.ico"
 1 24 "app.manifest"

@@ -244,6 +244,8 @@ function Register-OemAppForUser([string]$Pfn) {
                     try {
                         if (-not (Get-PackageProvider -ListAvailable -Name NuGet -ErrorAction SilentlyContinue | Where-Object { $_.Version -ge [version]'2.8.5.201' })) {
                             [void](Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force -Scope AllUsers -ErrorAction Stop)
+                            # chargé dans la session : sinon PowerShellGet 1.0 ne le voit pas et demande une confirmation impossible ici
+                            try { [void](Import-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force -ErrorAction Stop) } catch { Write-TaskLog "Chargement du fournisseur NuGet : $($_.Exception.Message)" 'WARN' }
                         }
                         # module sans signature Authenticode vérifiable : version de la galerie contrôlée avant l'installation
                         # (propriétaire du paquet sur PowerShell Gallery : compte lenovocdrt de Lenovo ; à défaut de cette
@@ -281,7 +283,9 @@ function Register-OemAppForUser([string]$Pfn) {
                 Set-JobStep 'Oem' 2 4 'analyse Dell Command | Update'
                 $rc = Invoke-Native $dcu @('/scan', "-report=$dir\DCUApplicableUpdates.xml")
                 if ($rc -eq 500) { Write-TaskLog 'Dell Command | Update : aucune mise à jour applicable.' 'OK' }
-                elseif ($rc -ne 0) { throw "dcu-cli /scan : code retour $rc" }
+                # codes de Dell Command | Update : 1 et 5 = redémarrage en attente (avant : erreur brute sans conseil)
+                elseif ($rc -in 1, 5) { throw "Dell Command | Update : redémarrage en attente (code $rc), redémarrer le PC puis relancer la recherche." }
+                elseif ($rc -ne 0) { throw ('dcu-cli /scan : {0} (code {1})' -f $(switch ($rc) { 2 { 'erreur fatale' } 3 { 'erreur' } 4 { 'système non pris en charge' } 501 { 'échec de l''analyse' } 502 { 'analyse annulée' } 503 { 'échec du téléchargement' } default { 'échec' } }), $rc) }
                 else {
                     $xf = Get-ChildItem -LiteralPath $dir -Filter '*.xml' -File -Recurse -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
                     if ($xf) {
@@ -375,7 +379,8 @@ function Register-OemAppForUser([string]$Pfn) {
         Write-TaskLog ('{0} {1}.' -f @($res.Items).Count, (Get-Plural (@($res.Items).Count) 'mise à jour constructeur disponible' 'mises à jour constructeur disponibles')) $(if (@($res.Items).Count) { 'WARN' } else { 'OK' })
         foreach ($x in $res.Items) { Write-TaskLog ('  {0} {1} [{2}] {3}' -f $x.Title, $x.Version, $x.Category, $x.Severity) }
     } catch {
-        $res.Error = $_.Exception.Message; Write-TaskLog "Mises à jour constructeur : $($res.Error)" 'ERROR'
+        # poste hors ligne (serveur injoignable, nom introuvable, délai dépassé) : avertissement, pas un bandeau d'erreur
+        $res.Error = $_.Exception.Message; Write-TaskLog "Mises à jour constructeur : $($res.Error)" $(if ($res.Error -match '8024402C|80072EE7|80072EFD|80072EE2|redémarrage en attente') { 'WARN' } else { 'ERROR' })
         # outil du constructeur en échec : pilotes Windows Update proposés quand même (avant : liste vide, seule l'erreur affichée)
         if (-not $res.WuDone -and -not $Sync.OemCancelled) {
             try { $res.Items = @(Get-WuDriverItem 3 4); $res.Tool = 'Windows Update (pilotes)'; $res.WuDone = $true }
@@ -431,9 +436,15 @@ if ($wuIds.Count) {
         $srch = $sess.CreateUpdateSearcher(); $srch.ServerSelection = 2; $srch.Online = $true
         $Sync.OemInstStatus = 'recherche des pilotes sélectionnés'; $Sync.OemRun.Step = 'recherche des pilotes sélectionnés sur Windows Update'
         $coll = New-Object -ComObject Microsoft.Update.UpdateColl; $collIds = [Collections.Generic.List[string]]::new()
-        foreach ($u in $srch.Search("IsInstalled=0 and Type='Driver'").Updates) {
-            $k = "wu:$($u.Identity.UpdateID)"
-            if ($wuIds -contains $k) { if (-not $u.EulaAccepted) { $u.AcceptEula() }; [void]$coll.Add($u); $collIds.Add($k) }
+        # pilotes cochés retrouvés d'abord dans le cache de la recherche qui vient d'avoir lieu (quelques secondes) ; nouvelle
+        # recherche en ligne (plusieurs minutes, sans progression) seulement s'il en manque
+        foreach ($online in $false, $true) {
+            $srch.Online = $online
+            foreach ($u in $srch.Search("IsInstalled=0 and Type='Driver'").Updates) {
+                $k = "wu:$($u.Identity.UpdateID)"
+                if ($wuIds -contains $k -and -not $collIds.Contains($k)) { if (-not $u.EulaAccepted) { $u.AcceptEula() }; [void]$coll.Add($u); $collIds.Add($k) }
+            }
+            if ($collIds.Count -ge @($wuIds).Count -or $Sync.OemCancelled) { break }
         }
         foreach ($k in $wuIds) {
             if (-not $collIds.Contains($k)) { Set-OemItem $k @{ State = 'skip'; Phase = 'plus proposé' }; $Sync.OemRun.Done++ }
@@ -480,7 +491,7 @@ if ($wuIds.Count) {
                         }
                         else { Set-OemItem $k @{ State = 'fail'; Code = $hr } }
                         $Sync.OemRun.Done++
-                        Write-TaskLog ('{0} : {1} (0x{2:X8})' -f $coll.Item($i).Title, $(if ($rc.ContainsKey([int]$ur.ResultCode)) { $rc[[int]$ur.ResultCode] } else { "code $($ur.ResultCode)" }), $hr) $(if ([int]$ur.ResultCode -eq 2) { 'OK' } else { 'ERROR' })
+                        Write-TaskLog ('{0} : {1} (0x{2:X8})' -f $coll.Item($i).Title, $(if ($rc.ContainsKey([int]$ur.ResultCode)) { $rc[[int]$ur.ResultCode] } else { "code $($ur.ResultCode)" }), $hr) $(switch ([int]$ur.ResultCode) { 2 { 'OK' } 3 { 'WARN' } default { 'ERROR' } })
                     }
                     if ($res.RebootRequired) { $Sync.OemReboot = $true }
                 } elseif ($res.ResultCode -notin 2, 3) {
@@ -595,7 +606,15 @@ function Stop-OemScan {
     if ($Sync.OemChildPid) { & "$env:windir\System32\taskkill.exe" /PID $Sync.OemChildPid /T /F 2>&1 | Out-Null }
     Write-UiLog 'Recherche des mises à jour constructeur annulée : dernier résultat conservé.' 'WARN'
     try { [IO.File]::AppendAllText($Sync.OemLog, ('{0:HH:mm:ss} [WARN ] Recherche annulée par l''utilisateur.' -f (Get-Date)) + [Environment]::NewLine, [Text.Encoding]::UTF8) } catch {}
-    $InfoUI.OemCancelBtn.IsEnabled = $false
+    Update-OemScanActivity
+}
+# 2.0 b36 : recherche constructeur dans le pied de page (pourcentage, étape, temps, Interrompre), comme Windows Update
+function Update-OemScanActivity {
+    if (-not $Sync.OemRunning -or $Sync.OemInstalling -or -not $Sync.OemStart) { Remove-BgActivity 'OemSearch'; return }
+    $el = Format-Elapsed ([DateTime]::Now - $Sync.OemStart)
+    if ($Sync.OemCancelled) { Set-BgActivity 'OemSearch' ('Constructeur : arrêt de la recherche...  ·  {0}' -f $el) -1 ''; return }
+    $pg = Get-JobProgress 'Oem' 'Oem'
+    Set-BgActivity 'OemSearch' ('Constructeur : {0}{1}  ·  {2}' -f (Format-Pct $pg.Pct), $pg.Text, $el) $pg.Pct 'Recherche des pilotes, BIOS et firmware du constructeur' { Stop-OemScan }
 }
 $OemToolScript = @'
 $ProgressPreference = 'SilentlyContinue'
@@ -668,7 +687,6 @@ function Update-OemInstallButton {
     $InfoUI.OemInstBtn.Content = Get-InstallLabel $all.Count $chk
     # pendant une tâche : installation mise en file d'attente
     $InfoUI.OemInstBtn.IsEnabled = $all.Count -gt 0 -and -not $Sync.OemRunning -and -not (Test-OemInstallBusy)
-    Update-AllInstallButton
 }
 # texte et couleur d'état d'une mise à jour constructeur en cours d'installation (mêmes règles que les logiciels)
 function Get-OemItemText($It) {
@@ -723,20 +741,11 @@ function Show-OemResult {
     # principe que Update-WuProgress), au lieu de reconstruire la carte chaque seconde
     $live = $InfoUI.OemLive
     if ($live -and $InfoUI.OemPanel.Children.Contains($live.G.Text)) {
-        if ($live.Mode -eq 'scan' -and $Sync.OemRunning -and -not $Sync.OemInstalling -and $live.Cancel -eq [bool]$Sync.OemCancelled) {
-            $pg = Get-JobProgress 'Oem' 'Oem'
-            $live.G.Text.Text = '{0}{1}  ·  {2}' -f (Format-Pct $pg.Pct), $pg.Text, (Format-Elapsed ([DateTime]::Now - $Sync.OemStart)); $live.G.Bar.Value = $pg.Pct
-            return
-        }
-        if ($live.Mode -eq 'inst' -and $Sync.OemInstalling -and $Sync.OemRun -and $live.Sig -eq (Get-OemRunSig)) {
-            $run = $Sync.OemRun
-            $live.G.Text.Text = 'Installation  ·  {0}{1}  ·  {2}' -f (Format-Pct $run.Pct), $run.Step, (Format-Elapsed ([DateTime]::Now - $Sync.OemStart))
-            $live.G.Bar.Value = [math]::Max(0, [int]$run.Pct)
-            return
-        }
+        # 2.0 b36 : avancement (pourcentage, étape, temps) dans le pied de page seulement : carte inchangée tant que l'état l'est
+        if ($live.Mode -eq 'scan' -and $Sync.OemRunning -and -not $Sync.OemInstalling) { return }
+        if ($live.Mode -eq 'inst' -and $Sync.OemInstalling -and $Sync.OemRun -and $live.Sig -eq (Get-OemRunSig)) { return }
     }
     $InfoUI.OemLive = $null
-    Update-AllSearchButton
     if (-not $InfoUI.OemSel) { $InfoUI.OemSel = @{} }
     $p = $InfoUI.OemPanel; $p.Children.Clear()
     # constructeur, modèle et n° de série : déjà dans la carte Matériel, non répétés ici
@@ -748,9 +757,8 @@ function Show-OemResult {
         # avancement global (mises à jour terminées + progression réelle de celle en cours) puis état de chaque mise à jour
         $run = $Sync.OemRun
         if ($run) {
-            $g = Add-ProgressLine $p ('Installation  ·  {0}{1}  ·  {2}' -f (Format-Pct $run.Pct), $run.Step, (Format-Elapsed ([DateTime]::Now - $Sync.OemStart)))
-            $g.Bar.Value = [math]::Max(0, [int]$run.Pct)
-            $InfoUI.OemLive = @{ Mode = 'inst'; G = $g; Sig = (Get-OemRunSig) }
+            Add-StateLine $p 'Installation en cours : avancement en bas de la fenêtre' 'MutedBrush'
+            $InfoUI.OemLive = @{ Mode = 'inst'; G = @{ Text = $p.Children[$p.Children.Count - 1] }; Sig = (Get-OemRunSig) }
             Add-OemRunRow $p $run
             $ar = New-CheckBox 'Redémarrer à la fin si nécessaire' ([bool]$Sync.AutoReboot) { param($s, $e) $Sync.AutoReboot = [bool]$s.IsChecked; $Ui.AutoReboot.IsChecked = $Sync.AutoReboot }
             $ar.Margin = New-Thickness 46 6 10 0; $ar.HorizontalAlignment = 'Left'; $ar.ToolTip = $Ui.AutoReboot.ToolTip
@@ -758,14 +766,11 @@ function Show-OemResult {
         } else { [void](Add-KV $p 'Installation' ('{0}  ·  {1}' -f $Sync.OemInstStatus, (Format-Elapsed ([DateTime]::Now - $Sync.OemStart)))) }
         $InfoUI.OemBtn.IsEnabled = $false; return
     }
-    $InfoUI.OemCancelBtn.Visibility = $(if ($Sync.OemRunning) { 'Visible' } else { 'Collapsed' })
     $InfoUI.OemBtn.Visibility = $(if ($Sync.OemRunning) { 'Collapsed' } else { 'Visible' })
     if ($Sync.OemRunning) {
-        $InfoUI.OemCancelBtn.IsEnabled = -not $Sync.OemCancelled
         $pg = Get-JobProgress 'Oem' 'Oem'
-        # annulation demandée : dit dans la ligne d'avancement jusqu'à l'arrêt effectif
-        $g = Add-ProgressLine $p $(if ($Sync.OemCancelled) { 'Arrêt de la recherche en cours...  ·  {0}' -f (Format-Elapsed ([DateTime]::Now - $Sync.OemStart)) } else { '{0}{1}  ·  {2}' -f (Format-Pct $pg.Pct), $pg.Text, (Format-Elapsed ([DateTime]::Now - $Sync.OemStart)) }); $g.Bar.Value = $pg.Pct
-        $InfoUI.OemLive = @{ Mode = 'scan'; G = $g; Cancel = [bool]$Sync.OemCancelled }
+        Add-StateLine $p 'Recherche en cours : avancement en bas de la fenêtre' 'MutedBrush'
+        $InfoUI.OemLive = @{ Mode = 'scan'; G = @{ Text = $p.Children[$p.Children.Count - 1] } }
         # résultat précédent affiché en attendant le nouveau
         if ($r -and -not $r.Error) {
             $pi = @($r.Items | Where-Object { $_ })
@@ -780,7 +785,6 @@ function Show-OemResult {
         $InfoUI.OemBtn.IsEnabled = $false; return
     }
     $InfoUI.OemBtn.IsEnabled = -not $Sync.Running
-    Update-AllSearchButton
     if (-not $r) { Add-StateLine $p 'Aucune recherche effectuée' 'MutedBrush'; return }
     try {
         $t = [DateTime]::Parse("$($r.Time)", [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind)
@@ -788,7 +792,7 @@ function Show-OemResult {
         $InfoUI.OemAge.ToolTip = "$($r.Tool)  ·  {0:dd/MM/yyyy HH:mm:ss}" -f $t
     } catch {}
     if ($r.Error) {
-        Add-StateLine $p $r.Error 'ErrFgBrush'
+        Add-StateLine $p (Format-ErrorText "$($r.Error)") 'ErrFgBrush'
         if ($r.ToolMissing) { $InfoUI.OemToolBtn.Content = "Installer $($r.ToolName)"; $InfoUI.OemToolBtn.Visibility = 'Visible' }
         # outil du constructeur en échec : pilotes Windows Update lus quand même, listés sous l'erreur
         if (-not $r.WuDone) { Add-OemAssistantLine $p $r; return }

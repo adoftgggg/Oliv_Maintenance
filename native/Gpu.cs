@@ -29,9 +29,9 @@ public static class GpuTemp {
                 n = Math.Min(Marshal.ReadInt32(e, 0), cap);
                 for (int i = 0; i < n; i++) {
                     int h = Marshal.ReadInt32(a, i * 20);
-                    // d3dkmthk.h : 61 = KMTQAITYPE_NODEPERFDATA, 62 = KMTQAITYPE_ADAPTERPERFDATA (Temperature à l'offset 56 de
-                    // D3DKMT_ADAPTER_PERFDATA) : 62 d'abord, 61 en secours seulement (un appel de moins par carte et par relevé)
-                    foreach (int ty in new int[] { 62, 61 }) {
+                    // d3dkmthk.h : 62 = KMTQAITYPE_ADAPTERPERFDATA (Temperature à l'offset 56 de D3DKMT_ADAPTER_PERFDATA) ; le
+                    // type 61 (NODEPERFDATA, 56 octets) n'a pas de température : plus interrogé (un appel au pilote de moins)
+                    foreach (int ty in new int[] { 62 }) {
                         IntPtr pd = Marshal.AllocHGlobal(64), q = Marshal.AllocHGlobal(24); bool got = false;
                         try {
                             for (int k = 0; k < 64; k += 4) Marshal.WriteInt32(pd, k, 0);

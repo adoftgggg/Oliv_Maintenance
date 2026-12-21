@@ -53,8 +53,7 @@ $Ui.RepairFixBtn.Add_Click({
 $Ui.RunBtn.Add_Click({
     $staged = @(Get-StagedRow)
     $sel = @(Get-CleanSelection)
-    $apx = @(Get-AppxChecked | ForEach-Object { $_.Tag })
-    if ($staged.Count -eq 0 -and $sel.Count -eq 0 -and $apx.Count -eq 0) { return }
+    if ($staged.Count -eq 0 -and $sel.Count -eq 0) { return }
     $lines = @()
     $tw = @($staged | Where-Object { $_.Tweak })
     $st = @($staged | Where-Object { $_.Entry })
@@ -73,26 +72,16 @@ $Ui.RunBtn.Add_Click({
         $lines += $sel | ForEach-Object { '   - {0} / {1}{2}' -f $CleanUI[$_].Group, $CleanUI[$_].Item.Label, $(if ($Sync.CleanSizes.ContainsKey($_)) { '  (' + (Format-SizeUi $Sync.CleanSizes[$_]) + ')' } else { '' }) }
         $lines += ''
     }
-    if ($apx.Count) {
-        $lines += "Applications à désinstaller pour tous les utilisateurs ($($apx.Count)) :"
-        $lines += $apx | ForEach-Object { '   - {0}' -f $_.Check.Uid }
-        $lines += ''
-    }
     $risky = @()
-    if ($apx.Count) {
-        $risky += $(if ($apx.Count -eq 1) { '- Application retirée aussi du provisionnement : réinstallation via le Microsoft Store ou winget uniquement' } else { '- Applications retirées aussi du provisionnement : réinstallation via le Microsoft Store ou winget uniquement' })
-    }
     if ($sel -contains 'WindowsOld')  { $risky += '- Suppression de Windows.old (retour à la version précédente impossible)' }
     if ($sel -contains 'Recycle')     { $risky += '- Vidage des corbeilles de tous les utilisateurs' }
     if ($sel -contains 'RestorePoints') { $risky += '- Suppression des anciens points de restauration (le plus récent est conservé)' }
     # réglage désactivé qui efface des données de l'utilisateur (Recall : captures enregistrées)
     foreach ($x in @(Get-TweakDataLossLine @($tw | ForEach-Object { @{ R = $_; V = $_.Staged } }))) { $risky += '- ' + $x }
     if ($risky.Count) { $lines += 'Attention, actions sans retour arrière :'; $lines += $risky; $lines += '' }
-    $nb = $tw.Count + $st.Count + $sel.Count + $apx.Count
+    $nb = $tw.Count + $st.Count + $sel.Count
     $q = $(
-        if ($apx.Count -eq 1 -and $nb -eq 1) { 'Désinstaller l''application suivante ?' }
-        elseif ($apx.Count -and $nb -eq $apx.Count) { "Désinstaller les $($apx.Count) applications suivantes ?" }
-        elseif ($nb -lt 2) { 'Appliquer la modification suivante ?' }
+        if ($nb -lt 2){ 'Appliquer la modification suivante ?' }
         else { 'Appliquer les modifications suivantes ?' }
     )
     if (-not (Confirm-Action ($q + "`n`n" + ($lines -join "`n")))) { return }
@@ -103,11 +92,7 @@ $Ui.RunBtn.Add_Click({
     foreach ($r in $st) { Invoke-StartupChange $r }
     if ($staged.Count) { Write-UiLog ('{0} {1}.' -f $staged.Count, (Get-Plural $staged.Count 'changement appliqué' 'changements appliqués')) 'OK' }
     Update-ApplyButton
-    # nettoyage et désinstallation dans le même traitement si les deux sont sélectionnés
-    $jobs = @(); $prm = @{}
-    if ($sel.Count) { $jobs += 'Clean'; $prm.Clean = $sel }
-    if ($apx.Count) { $jobs += 'AppxRemove'; $prm.Appx = @($apx | ForEach-Object { "$($_.Check.Tag)" }) }
-    if ($jobs.Count) { [void](Request-Run @{ Kind = 'Worker'; Ids = $jobs; Params = $prm; Label = $(if ($sel.Count -and $apx.Count) { 'Nettoyage et désinstallation' } elseif ($sel.Count) { 'Nettoyage' } else { 'Désinstallation d''applications' }) }) }
+    if ($sel.Count) { [void](Request-Run @{ Kind = 'Worker'; Ids = @('Clean'); Params = @{ Clean = $sel }; Label = 'Nettoyage' }) }
 })
 function Confirm-RecentReport([string]$Btn, [string]$What) {
     $path = "$($Ui[$Btn].Tag)"
@@ -199,8 +184,9 @@ function Invoke-PageRefresh {
         'Perf'  { if ($Lazy.Done) { Update-StartupList; Update-PendingBar; Write-FileLog 'Applications au démarrage relues (F5).' 'APP' } else { $done = $false } }
         # applications préinstallées : carte de l'onglet Applications (avant : relues par F5 dans Personnalisation, où rien
         # de visible ne changeait, et « Rien à actualiser » dans Applications)
-        'Apps'  { if ($AppsUI.Mode -eq 'Pre' -and $AppxList) { Update-AppxList; Write-FileLog 'Applications préinstallées relues (F5).' 'APP' } else { $done = $false } }
         'Svc'   { if ($SvcUI.Mode -eq 'Tsk') { Start-TskRead } else { Start-SvcRead } }
+        # Mes applications / Mettre à jour : liste des logiciels relue (désinstallation faite hors de l'application...)
+        'Apps'  { if ($AppsUI.Mode -in 'Mine', 'Upd' -and -not $Sync.WgRunning -and -not $BgJobs.ContainsKey('Soft')) { Start-SoftSearch -ListOnly } else { $done = $false } }
         'Log'   { [void](Update-LogStatistic) }
         default { $done = $false }
     }
@@ -219,3 +205,14 @@ $Window.Add_PreviewKeyDown({
     }
 })
 $Ui.RunBtn.ToolTip = 'Appliquer la sélection (Ctrl+Entrée)'
+# Même habitude dans toutes les fenêtres (2.0) : Échap dans un champ de recherche efface la recherche (avant : seulement
+# dans le Journal et les Paramètres). Champ de recherche = nommé *Find* ou info-bulle « Rechercher... » ; recherche de
+# l'en-tête exclue (sa propre touche Échap ferme aussi la liste des résultats)
+function Test-SearchField($Box) {
+    $Box -is [Windows.Controls.TextBox] -and -not $Box.IsReadOnly -and -not $Box.AcceptsReturn -and $Box.Name -ne 'GlobalSearch' -and
+        ($Box.Name -match 'Find' -or "$($Box.ToolTip)" -like 'Rechercher*')
+}
+[Windows.EventManager]::RegisterClassHandler([Windows.Controls.TextBox], [Windows.UIElement]::PreviewKeyDownEvent, [Windows.Input.KeyEventHandler]{
+    param($s, $e)
+    if ("$($e.Key)" -eq 'Escape' -and $s.Text -and (Test-SearchField $s)) { $s.Text = ''; $e.Handled = $true }
+})

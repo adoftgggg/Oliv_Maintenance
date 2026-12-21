@@ -1,4 +1,6 @@
-# ---------- Opérations longues en arrière-plan : bandeau sous la barre d'infos, visible depuis tous les onglets
+# ---------- Opérations longues en arrière-plan : pied de page, visible depuis tous les onglets
+# 2.0 b34 : en bas, au même endroit que l'avancement des tâches (avant : bandeau du haut, à part des autres avancements ;
+# retour d'Olivier). En haut ne restent que les messages à lire ou à traiter (erreur, mises à jour, redémarrage programmé).
 # Une ligne par opération (texte, barre d'avancement, bouton d'arrêt si l'opération le permet).
 # - BitLocker : avancement réel relu toutes les 4 s (Get-BitLockerVolume, VolumeStatus / EncryptionPercentage) tant que le
 #   volume système est en chiffrement, déchiffrement ou pause ; fin signalée (journal, notification), diagnostic actualisé.
@@ -6,81 +8,145 @@
 #   ni nombre de fichiers) : temps écoulé réel et barre continue, sans pourcentage inventé ; Defender interrompable
 #   (MpCmdRun.exe -Scan -Cancel).
 $Activities = [ordered]@{}
+# 2.0 b13 : modèle commun des bandeaux du haut (comme Redémarrage nécessaire et Nouvelle version dans le XAML) : carte
+# teintée arrondie, pastille d'icône, titre + détail, actions à droite, croix facultative. Kind : Info, Err, Warn.
+$NoticeLook = @{ Info = @('AccentSoftBrush', 'HeadBrush'); Err = @('ErrBgBrush', 'ErrFgBrush'); Warn = @('WarnBgBrush', 'WarnFgBrush') }
+function New-NoticeRow([string]$Kind, [int]$Glyph, [scriptblock]$Close, [string]$CloseTip = 'Masquer') {
+    $lk = $NoticeLook[$Kind]
+    $row = [Windows.Controls.Border]::new(); $row.CornerRadius = [Windows.CornerRadius]::new(10); $row.Padding = New-Thickness 12 10 10 10; $row.Margin = New-Thickness 0 0 0 8
+    $row.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, $lk[0])
+    $g = [Windows.Controls.Grid]::new(); $row.Child = $g
+    foreach ($w in 'Auto', '*', 'Auto', 'Auto') { $cd = [Windows.Controls.ColumnDefinition]::new(); $cd.Width = $(if ($w -eq '*') { [Windows.GridLength]::new(1, 'Star') } else { [Windows.GridLength]::Auto }); [void]$g.ColumnDefinitions.Add($cd) }
+    $ic = [Windows.Controls.Border]::new(); $ic.Width = 32; $ic.Height = 32; $ic.CornerRadius = [Windows.CornerRadius]::new(16); $ic.Margin = New-Thickness 0 0 12 0; $ic.VerticalAlignment = 'Center'
+    $ic.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, $lk[0])
+    $gl = [Windows.Controls.TextBlock]::new(); $gl.Text = [string][char]$Glyph; $gl.FontFamily = [Windows.Media.FontFamily]::new('Segoe Fluent Icons, Segoe MDL2 Assets'); $gl.FontSize = 15
+    $gl.HorizontalAlignment = 'Center'; $gl.VerticalAlignment = 'Center'; $gl.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $lk[1]); $ic.Child = $gl
+    [void]$g.Children.Add($ic)
+    $sp = [Windows.Controls.StackPanel]::new(); $sp.VerticalAlignment = 'Center'; [Windows.Controls.Grid]::SetColumn($sp, 1)
+    $tt = New-Text ''; $tt.FontWeight = [Windows.FontWeights]::SemiBold; $tt.TextTrimming = 'CharacterEllipsis'
+    $st = New-Text '' 'Muted'; $st.TextTrimming = 'CharacterEllipsis'; $st.Margin = New-Thickness 0 1 0 0
+    [void]$sp.Children.Add($tt); [void]$sp.Children.Add($st); [void]$g.Children.Add($sp)
+    $act = [Windows.Controls.StackPanel]::new(); $act.Orientation = 'Horizontal'; $act.VerticalAlignment = 'Center'; [Windows.Controls.Grid]::SetColumn($act, 2); [void]$g.Children.Add($act)
+    if ($Close) {
+        $x = [Windows.Controls.Button]::new(); $x.Style = $Window.FindResource('IconBtn'); $x.Content = [string][char]0xE711; $x.Width = 32; $x.Height = 32; $x.Margin = New-Thickness 6 0 0 0
+        $x.VerticalAlignment = 'Center'; $x.ToolTip = $CloseTip; $x.Tag = $Close; $x.Add_Click({ param($s, $e) & $s.Tag })
+        [Windows.Controls.Grid]::SetColumn($x, 3); [void]$g.Children.Add($x)
+    }
+    @{ Row = $row; Title = $tt; Sub = $st; Actions = $act; Body = $sp }
+}
+function Add-NoticeButton($N, [string]$Text, [scriptblock]$Click, [string]$Style = 'ActionBtn', [string]$Tip = '') {
+    $b = New-Button $Text $Style; $b.Margin = New-Thickness 6 0 0 0; $b.VerticalAlignment = 'Center'; if ($Tip) { $b.ToolTip = $Tip }
+    $b.Add_Click($Click); [void]$N.Actions.Children.Add($b); $b
+}
+function Update-BgBarVisibility { $Ui.BgBar.Visibility = $(if ($Ui.BgList.Children.Count) { 'Visible' } else { 'Collapsed' }) }
 function Set-BgActivity([string]$Key, [string]$Text, [double]$Pct, [string]$Tip, [scriptblock]$Stop) {
     $a = $Activities[$Key]
     if (-not $a) {
-        $g = [Windows.Controls.Grid]::new(); $g.Margin = New-Thickness 0 2 0 2
-        [void]$g.ColumnDefinitions.Add([Windows.Controls.ColumnDefinition]::new()); $c = [Windows.Controls.ColumnDefinition]::new(); $c.Width = [Windows.GridLength]::Auto; [void]$g.ColumnDefinitions.Add($c)
+        # ligne du pied de page : texte et barre comme l'avancement d'une tâche (StatusText / ProgressBar), bouton à droite
+        $row = [Windows.Controls.DockPanel]::new(); $row.Margin = New-Thickness 0 8 0 8; $row.Background = [Windows.Media.Brushes]::Transparent
+        $b = New-Button 'Interrompre'; $b.Margin = New-Thickness 12 0 0 0; $b.VerticalAlignment = 'Center'; $b.Visibility = 'Collapsed'
+        $b.Add_Click({ param($s, $e) if ($s.Tag) { & $s.Tag } }); [Windows.Controls.DockPanel]::SetDock($b, 'Right'); [void]$row.Children.Add($b)
         $sp = [Windows.Controls.StackPanel]::new(); $sp.VerticalAlignment = 'Center'
-        $t = New-Text ''; $t.FontWeight = [Windows.FontWeights]::SemiBold; $t.TextTrimming = 'CharacterEllipsis'
-        $bar = [Windows.Controls.ProgressBar]::new(); Register-IdleBar $bar; $bar.Height = 5; $bar.Margin = New-Thickness 0 5 0 0; $bar.Minimum = 0; $bar.Maximum = 100; $bar.BorderThickness = New-Thickness 0 0 0 0
+        $tx = New-Text '' 'Muted'; $tx.TextTrimming = 'CharacterEllipsis'; [void]$sp.Children.Add($tx)
+        $bar = [Windows.Controls.ProgressBar]::new(); Register-IdleBar $bar; $bar.Height = 6; $bar.Margin = New-Thickness 0 6 0 0; $bar.Minimum = 0; $bar.Maximum = 100; $bar.BorderThickness = New-Thickness 0 0 0 0
         $bar.SetResourceReference([Windows.Controls.Control]::ForegroundProperty, 'AccentBrush'); $bar.SetResourceReference([Windows.Controls.Control]::BackgroundProperty, 'LineBrush')
-        [void]$sp.Children.Add($t); [void]$sp.Children.Add($bar); [void]$g.Children.Add($sp)
-        $b = New-Button 'Interrompre' 'WarnBtn'; $b.Height = 30; $b.Margin = New-Thickness 12 0 0 0; $b.VerticalAlignment = 'Center'; $b.Visibility = 'Collapsed'
-        $b.Add_Click({ param($s, $e) if ($s.Tag) { & $s.Tag } })
-        [Windows.Controls.Grid]::SetColumn($b, 1); [void]$g.Children.Add($b)
-        [void]$Ui.BgList.Children.Add($g)
-        $a = @{ Row = $g; Text = $t; Bar = $bar; Btn = $b }; $Activities[$Key] = $a
+        [void]$sp.Children.Add($bar); [void]$row.Children.Add($sp)
+        [void]$Ui.FooterActs.Children.Add($row)
+        $a = @{ Row = $row; Text = $tx; Bar = $bar; Btn = $b }; $Activities[$Key] = $a
+        Update-Footer
     }
     if ($a.Text.Text -ne $Text) { $a.Text.Text = $Text }
     $a.Row.ToolTip = $(if ($Tip) { $Tip } else { $null })
-    $a.Bar.IsIndeterminate = $Pct -lt 0; if ($Pct -ge 0) { $a.Bar.Value = [math]::Min([double]100, $Pct) }
+    # 2.0 b36 : NaN = sans barre (attente, file d'attente : rien qui avance)
+    $nb = [double]::IsNaN($Pct); $a.Bar.Visibility = $(if ($nb) { 'Collapsed' } else { 'Visible' })
+    if (-not $nb) { $a.Bar.IsIndeterminate = $Pct -lt 0; if ($Pct -ge 0) { $a.Bar.Value = [math]::Min([double]100, $Pct) } }
     $a.Btn.Tag = $Stop; $a.Btn.Visibility = $(if ($Stop) { 'Visible' } else { 'Collapsed' })
-    $Ui.BgBar.Visibility = 'Visible'
 }
-# Bandeau d'erreur : dernière erreur (texte complet en infobulle), boutons « Voir le journal » et « Fermer » ; erreurs
-# suivantes comptées (« et 2 autres »). Visible depuis tous les onglets, ne bloque rien.
 # bandeau « logiciels à mettre à jour » : affiché tant qu'il en reste (hors exclusions), masquable jusqu'au prochain changement du nombre
-$UpdBanner = @{ Row = $null; Text = $null; Hidden = -1; N = 0 }
+$UpdBanner = @{ Row = $null; Text = $null; Hidden = ''; Key = ''; N = 0 }
+# clé d'une liste de mises à jour : noms et versions disponibles triés ; masquée = aucune entrée nouvelle par rapport à la
+# liste vue (une mise à jour faite, donc retirée, ne fait pas réapparaître le bandeau)
+function Get-SoftUpdKey($Ups) { (@($Ups | ForEach-Object { '{0}={1}' -f $_.Name, $_.To } | Sort-Object -Unique) -join '|') }
+function Test-SoftUpdHidden([string]$Key, [string]$Hidden) {
+    if (-not $Hidden -or -not $Key) { return $false }
+    $seen = [Collections.Generic.HashSet[string]]::new([string[]]@($Hidden -split '\|'))
+    foreach ($k in @($Key -split '\|')) { if (-not $seen.Contains($k)) { return $false } }
+    $true
+}
+function Test-SoftUpdViewShown { [bool]("$($Sync.CurPage)" -eq 'Apps' -and "$($AppsUI.Mode)" -eq 'Upd') }
 function Update-SoftUpdBanner {
     if (-not $Ui.BgList) { return }
-    $n = @(Get-SoftUpdate | Where-Object { -not $SoftExcl[(Get-SoftKey $_)] }).Count; $UpdBanner.N = $n
-    if (-not $n -or $n -eq $UpdBanner.Hidden) {
-        if ($UpdBanner.Row) { [void]$Ui.BgList.Children.Remove($UpdBanner.Row); $UpdBanner.Row = $null; if (-not $Ui.BgList.Children.Count) { $Ui.BgBar.Visibility = 'Collapsed' } }
-        if (-not $n) { $UpdBanner.Hidden = -1 }
+    $ups = @(Get-SoftUpdate | Where-Object { -not $SoftExcl[(Get-SoftKey $_)] }); $n = $ups.Count; $UpdBanner.N = $n
+    # bandeau masqué (croix ou « Voir les mises à jour ») tant qu'aucune nouvelle mise à jour n'apparaît : liste des
+    # logiciels mémorisée (avant : leur nombre, une mise à jour remplacée par une autre restait masquée ; et le bandeau
+    # restait affiché au-dessus de la liste qu'il venait d'ouvrir)
+    $UpdBanner.Key = Get-SoftUpdKey $ups
+    # 2.0 b22 : liste des mises à jour affichée (onglet Applications > Mettre à jour, par n'importe quel chemin) = vue :
+    # bandeau retiré, et pas réaffiché pour les mises à jour trouvées pendant qu'on la regarde
+    if ($n -and (Test-SoftUpdViewShown)) { $UpdBanner.Hidden = $UpdBanner.Key }
+    # mode Simple : jamais affiché (même information dans la carte Logiciels de l'Accueil, juste dessous, et son bouton
+    # « Voir les mises à jour » faisait passer en mode Expert) ; choix « masqué » gardé pour le retour en Expert
+    # 2.0 b36 : ni sur l'Accueil, quel que soit le mode (tuile Logiciels de la vue d'ensemble, juste dessous ; avant : 3 fois
+    # « N logiciels à mettre à jour » sur l'Accueil en mode Expert)
+    if ("$($OvUI.Mode)" -eq 'Simple' -or "$($Sync.CurPage)" -eq 'Info') {
+        if ($UpdBanner.Row) { [void]$Ui.BgList.Children.Remove($UpdBanner.Row); $UpdBanner.Row = $null; Update-BgBarVisibility }
+        return
+    }
+    if (-not $n -or (Test-SoftUpdHidden $UpdBanner.Key $UpdBanner.Hidden)) {
+        if ($UpdBanner.Row) { [void]$Ui.BgList.Children.Remove($UpdBanner.Row); $UpdBanner.Row = $null; Update-BgBarVisibility }
+        if (-not $n) { $UpdBanner.Hidden = '' }
         return
     }
     if (-not $UpdBanner.Row) {
-        $g = [Windows.Controls.Grid]::new(); $g.Margin = New-Thickness 0 2 0 2
-        [void]$g.ColumnDefinitions.Add([Windows.Controls.ColumnDefinition]::new()); $c = [Windows.Controls.ColumnDefinition]::new(); $c.Width = [Windows.GridLength]::Auto; [void]$g.ColumnDefinitions.Add($c)
-        $t = New-Text ''; $t.FontWeight = [Windows.FontWeights]::SemiBold; $t.TextTrimming = 'CharacterEllipsis'; $t.VerticalAlignment = 'Center'
-        $t.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'AccentBrush'); [void]$g.Children.Add($t)
-        $sp = [Windows.Controls.StackPanel]::new(); $sp.Orientation = 'Horizontal'; [Windows.Controls.Grid]::SetColumn($sp, 1)
-        $b1 = New-Button 'Voir les mises à jour'; $b1.Height = 30; $b1.Margin = New-Thickness 12 0 0 0; $b1.Add_Click({ Show-Page 'Apps'; Set-AppsMode 'Upd' })
-        $b2 = New-Button 'Plus tard'; $b2.Height = 30; $b2.Margin = New-Thickness 6 0 0 0
-        $b2.Add_Click({ $UpdBanner.Hidden = $UpdBanner.N; Update-SoftUpdBanner })
-        [void]$sp.Children.Add($b1); [void]$sp.Children.Add($b2); [void]$g.Children.Add($sp)
-        $Ui.BgList.Children.Insert(0, $g); $UpdBanner.Row = $g; $UpdBanner.Text = $t
+        $nr = New-NoticeRow 'Info' 0xE895 { $UpdBanner.Hidden = $UpdBanner.Key; Update-SoftUpdBanner } 'Masquer jusqu''à la prochaine mise à jour trouvée'
+        [void](Add-NoticeButton $nr 'Voir les mises à jour' { $UpdBanner.Hidden = $UpdBanner.Key; Update-SoftUpdBanner; Show-Page 'Apps'; Set-AppsMode 'Upd' } 'PrimaryBtn')
+        $Ui.BgList.Children.Insert(0, $nr.Row); $UpdBanner.Row = $nr.Row; $UpdBanner.Text = $nr.Title; $UpdBanner.Sub = $nr.Sub
     }
-    $names = @(Get-SoftUpdate | Where-Object { -not $SoftExcl[(Get-SoftKey $_)] } | ForEach-Object { $_.Name })
-    $UpdBanner.Text.Text = '{0} {1} : {2}' -f $n, (Get-Plural $n 'logiciel à mettre à jour' 'logiciels à mettre à jour'), ($names -join ', ')
+    $names = @(foreach ($u in $ups) { $u.Name })
+    $UpdBanner.Text.Text = '{0} {1}' -f $n, (Get-Plural $n 'logiciel à mettre à jour' 'logiciels à mettre à jour')
+    $UpdBanner.Sub.Text = $names -join ', '
     $UpdBanner.Row.ToolTip = ($names -join "`n")
     $Ui.BgBar.Visibility = 'Visible'
 }
+# erreur lisible : codes Windows courants (HRESULT) traduits, le code reste en fin de texte pour le support
+$HresultText = @{
+    '8024402C' = 'serveur de mises à jour injoignable (pas de connexion Internet ou proxy)'
+    '80072EE7' = 'nom du serveur introuvable (pas de connexion Internet ou DNS)'
+    '80072EFD' = 'connexion au serveur impossible'
+    '80072EE2' = 'le serveur ne répond pas (délai dépassé)'
+    '80070005' = 'accès refusé par Windows'
+    '80070002' = 'fichier introuvable'
+    '80070003' = 'dossier introuvable'
+    '80070070' = 'espace disque insuffisant'
+    '800704C7' = 'opération annulée'
+    '80240022' = 'aucune mise à jour applicable'
+}
+function Format-ErrorText([string]$Msg) {
+    $m = [regex]::Match($Msg, '\(?\s*Exception from HRESULT:\s*0x([0-9A-Fa-f]{8})\s*\)?')
+    if (-not $m.Success) { return $Msg.Trim() }
+    $code = $m.Groups[1].Value.ToUpper(); $txt = $HresultText[$code]
+    $rest = $Msg.Remove($m.Index, $m.Length).Trim().TrimEnd(':', ' ', '.')
+    $what = $(if ($txt) { $txt } else { 'erreur Windows' })
+    $(if ($rest) { '{0} : {1}' -f $rest, $what } else { $what }) + (' (code 0x{0})' -f $code)
+}
+# Bandeau d'erreur : dernière erreur (texte complet en infobulle), « Voir le journal », « Signaler », croix ; erreurs
+# suivantes comptées. Visible depuis tous les onglets, ne bloque rien.
 $ErrBanner = @{ Row = $null; N = 0 }
 function Show-ErrorBanner([string]$Msg) {
     if (-not $Ui.BgList) { return }
     if (-not $ErrBanner.Row) {
-        $g = [Windows.Controls.Grid]::new(); $g.Margin = New-Thickness 0 2 0 2
-        [void]$g.ColumnDefinitions.Add([Windows.Controls.ColumnDefinition]::new()); $c = [Windows.Controls.ColumnDefinition]::new(); $c.Width = [Windows.GridLength]::Auto; [void]$g.ColumnDefinitions.Add($c)
-        $t = New-Text ''; $t.FontWeight = [Windows.FontWeights]::SemiBold; $t.TextTrimming = 'CharacterEllipsis'; $t.VerticalAlignment = 'Center'
-        $t.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'ErrFgBrush'); [void]$g.Children.Add($t)
-        $sp = [Windows.Controls.StackPanel]::new(); $sp.Orientation = 'Horizontal'; [Windows.Controls.Grid]::SetColumn($sp, 1)
-        $b1 = New-Button 'Voir le journal'; $b1.Height = 30; $b1.Margin = New-Thickness 12 0 0 0; $b1.Add_Click({ Show-Page 'Log' })
+        $nr = New-NoticeRow 'Err' 0xE783 { [void]$Ui.BgList.Children.Remove($ErrBanner.Row); $ErrBanner.Row = $null; $ErrBanner.N = 0; Update-BgBarVisibility } 'Fermer'
+        [void](Add-NoticeButton $nr 'Voir le journal' { Show-Page 'Log' })
         # rapport anonymisé à copier ou à envoyer sur GitHub (95b-rapport-erreur)
-        $b3 = New-Button 'Signaler'; $b3.Height = 30; $b3.Margin = New-Thickness 6 0 0 0; $b3.ToolTip = 'Envoyer un rapport de cette erreur pour qu''elle soit corrigée'
-        $b3.Add_Click({ Show-ErrorReport "$($ErrBanner.Last)" })
-        $b2 = New-Button 'Fermer'; $b2.Height = 30; $b2.Margin = New-Thickness 6 0 0 0
-        $b2.Add_Click({ [void]$Ui.BgList.Children.Remove($ErrBanner.Row); $ErrBanner.Row = $null; $ErrBanner.N = 0; if (-not $Ui.BgList.Children.Count) { $Ui.BgBar.Visibility = 'Collapsed' } })
-        [void]$sp.Children.Add($b1); [void]$sp.Children.Add($b3); [void]$sp.Children.Add($b2); [void]$g.Children.Add($sp)
-        $Ui.BgList.Children.Insert(0, $g); $ErrBanner.Row = $g; $ErrBanner.Text = $t
+        [void](Add-NoticeButton $nr 'Signaler' { Show-ErrorReport "$($ErrBanner.Last)" } 'ActionBtn' 'Envoyer un rapport de cette erreur pour qu''elle soit corrigée')
+        $Ui.BgList.Children.Insert(0, $nr.Row); $ErrBanner.Row = $nr.Row; $ErrBanner.Text = $nr.Title; $ErrBanner.Sub = $nr.Sub
     }
     $ErrBanner.N++; $ErrBanner.Last = $Msg
-    $ErrBanner.Text.Text = 'Erreur : ' + $Msg + $(if ($ErrBanner.N -gt 1) { '  (et {0} autre{1})' -f ($ErrBanner.N - 1), $(if ($ErrBanner.N -gt 2) { 's' } else { '' }) } else { '' })
+    $ErrBanner.Text.Text = Format-ErrorText $Msg
+    $ErrBanner.Sub.Text = $(if ($ErrBanner.N -gt 1) { 'Et {0} autre{1} erreur{1} depuis l''ouverture : détail dans le Journal' -f ($ErrBanner.N - 1), $(if ($ErrBanner.N -gt 2) { 's' } else { '' }) } else { 'Le reste de l''application fonctionne ; détail dans le Journal' })
     $ErrBanner.Row.ToolTip = $Msg
     $Ui.BgBar.Visibility = 'Visible'
-}
-# Surveillance de l'interface : un fil de fond vérifie toutes les 500 ms que la fenêtre répond (battement posé par le
+}# Surveillance de l'interface : un fil de fond vérifie toutes les 500 ms que la fenêtre répond (battement posé par le
 # minuteur de l'interface) ; blocage de plus de 2 s consigné avec l'étape en cours (avertissement, erreur au-delà de
 # 10 s), pour repérer et corriger chaque traitement trop long fait dans l'interface.
 # Horloge monotone partagée (Stopwatch, $Sync.UiWatch) : un changement d'heure (synchronisation, heure d'hiver) n'est plus
@@ -131,8 +197,8 @@ $Window.AddHandler([Windows.UIElement]::PreviewMouseLeftButtonDownEvent, [Window
 $Window.Add_PreviewKeyDown({ param($s, $e) $Sync.UiStep = 'touche {0} (onglet {1})' -f $e.Key, $Sync.ShownPage })
 function Remove-BgActivity([string]$Key) {
     $a = $Activities[$Key]; if (-not $a) { return }
-    [void]$Ui.BgList.Children.Remove($a.Row); $Activities.Remove($Key)
-    if (-not $Activities.Count -and -not $ErrBanner.Row -and -not $UpdBanner.Row) { $Ui.BgBar.Visibility = 'Collapsed' }
+    [void]$Ui.FooterActs.Children.Remove($a.Row); $Activities.Remove($Key)
+    Update-Footer
 }
 
 # ---- BitLocker
@@ -144,8 +210,15 @@ catch { $Sync.BlPoll = @{ Err = $_.Exception.Message } }
 function Start-BlWatch {
     if ($BlWatch.Timer -and $BlWatch.Timer.IsEnabled) { return }
     if (-not $BlWatch.Timer) {
-        $BlWatch.Timer = [Windows.Threading.DispatcherTimer]::new(); $BlWatch.Timer.Interval = [TimeSpan]::FromSeconds(4)
-        $BlWatch.Timer.Add_Tick({ if (-not $BgJobs.ContainsKey('BlPoll')) { Start-BgJob 'BlPoll' $BlPollScript } })
+        # relevé toutes les 10 s, toutes les 60 s fenêtre masquée ou réduite (avant : toutes les 4 s, un runspace et le module
+        # BitLocker chargés à chaque relevé pendant les heures du chiffrement)
+        $BlWatch.Timer = [Windows.Threading.DispatcherTimer]::new(); $BlWatch.Timer.Interval = [TimeSpan]::FromSeconds(10)
+        $BlWatch.Timer.Add_Tick({
+            $BlWatch.N = 1 + [int]$BlWatch.N
+            $hid = -not $Window.IsVisible -or $Window.WindowState -eq 'Minimized'
+            if ($hid -and $BlWatch.N % 6) { return }
+            if (-not $BgJobs.ContainsKey('BlPoll')) { Start-BgJob 'BlPoll' $BlPollScript }
+        })
     }
     $BlWatch.Timer.Start(); if (-not $BgJobs.ContainsKey('BlPoll')) { Start-BgJob 'BlPoll' $BlPollScript }
 }
@@ -169,7 +242,7 @@ $BgJobDone['BlPoll'] = {
     }
     if ($txt) {
         $BlWatch.Was = $p.St
-        Set-BgActivity 'BitLocker' $txt $pct 'Avancement réel du volume système, relu toutes les 4 secondes. Le PC reste utilisable ; un redémarrage ne fait que mettre en pause.' $null
+        Set-BgActivity 'BitLocker' $txt $pct 'Avancement réel du volume système, relu toutes les 10 secondes. Le PC reste utilisable ; un redémarrage ne fait que mettre en pause.' $null
         $ps = $(if ($p.St -match 'Paused|Suspended') { 'en pause' } else { 'en cours' })
         if ($InfoUI.BlValue) { $InfoUI.BlValue.Text = $(if ($p.St -like 'Encryption*') { 'chiffrement {0} ({1:N1} %)' -f $ps, $p.Pct } else { 'déchiffrement {0} ({1:N1} % restant chiffré)' -f $ps, $p.Pct }) }
         return
@@ -185,7 +258,8 @@ $BgJobDone['BlPoll'] = {
 }
 
 # ---- analyse antivirus (temps écoulé, Defender interrompable)
-$MpCmdRun = Join-Path $env:ProgramFiles 'Windows Defender\MpCmdRun.exe'
+# 2.0 b36 : MpCmdRun de la plateforme à jour (Get-MpCmdRun, 82d-menaces), comme la fenêtre des menaces (avant : celui de
+# Program Files seulement, parfois ancien)
 function Start-AvActivity {
     $Sync.AvCancel = $false
     if (-not $script:AvTimer) {
@@ -198,12 +272,13 @@ function Update-AvActivity {
     if (-not $BgJobs.ContainsKey('AvScan')) { $script:AvTimer.Stop(); Remove-BgActivity 'AvScan'; return }
     $el = [DateTime]::Now - $Sync.AvScanStart
     $txt = 'Analyse {0} {1} {2}  ·  {3:hh\:mm\:ss} écoulées' -f $Sync.AvScanLabel, $Sync.AvScanName, $(if ($Sync.AvCancel) { 'en cours d''arrêt' } else { 'en cours' }), $el
-    $stop = $(if ($Sync.AvScanName -eq 'Microsoft Defender' -and -not $Sync.AvCancel -and (Test-Path -LiteralPath $MpCmdRun)) { { Stop-AvScan } } else { $null })
+    if (-not $script:AvMp) { $script:AvMp = Get-MpCmdRun }
+    $stop = $(if ($Sync.AvScanName -eq 'Microsoft Defender' -and -not $Sync.AvCancel -and (Test-Path -LiteralPath $script:AvMp)) { { Stop-AvScan } } else { $null })
     Set-BgActivity 'AvScan' $txt -1 ("$($Sync.AvScanName) ne publie pas d'avancement exploitable pour une analyse en cours : seul le temps écoulé réel est affiché (aucun pourcentage estimé). Résultat à la fin de l'analyse.") $stop
 }
 function Stop-AvScan {
     if (-not (Confirm-Action "Interrompre l'analyse $($Sync.AvScanLabel) Microsoft Defender ?")) { return }
     $Sync.AvCancel = $true; Update-AvActivity
-    try { Start-Process -FilePath $MpCmdRun -ArgumentList '-Scan', '-Cancel' -WindowStyle Hidden -ErrorAction Stop; Write-UiLog 'Microsoft Defender : interruption de l''analyse demandée.' 'WARN' }
+    try { Start-Process -FilePath (Get-MpCmdRun) -ArgumentList '-Scan', '-Cancel' -WindowStyle Hidden -ErrorAction Stop; Write-UiLog 'Microsoft Defender : interruption de l''analyse demandée.' 'WARN' }
     catch { Write-UiLog "Microsoft Defender : interruption impossible - $($_.Exception.Message)" 'ERROR'; $Sync.AvCancel = $false }
 }

@@ -284,7 +284,7 @@ function Invoke-Task_WuInstall {
             } else {
                 $ko++
                 $why = @{ '80246007' = 'fichiers de la mise à jour absents ou incomplets'; '80240022' = 'Windows Update a refusé l''installation'; '800F0922' = 'partition système réservée pleine ou connexion coupée pendant l''installation'; '80073701' = 'composants Windows manquants (DISM /RestoreHealth puis nouvel essai)'; '800F081F' = 'fichiers sources des composants introuvables (DISM /RestoreHealth)'; '80070002' = 'fichiers introuvables' }['{0:X8}' -f $hc]
-                Write-TaskLog ('   Installation en échec (code {0}, 0x{1:X8}{2}). Toujours proposée par Windows Update : si l''échec se répète, Maintenance > Dépannage > Composants Windows Update > Réinitialiser, puis nouvel essai.' -f $ir.ResultCode, $hc, $(if ($why) { " : $why" } else { '' })) 'ERROR'
+                Write-TaskLog ('   Installation en échec (code {0}, 0x{1:X8}{2}). Toujours proposée par Windows Update : si l''échec se répète, Maintenance > Dépannage express > Windows Update bloqué > Réparer, puis nouvel essai.' -f $ir.ResultCode, $hc, $(if ($why) { " : $why" } else { '' })) 'ERROR'
             }
             [void]$Sync.WuInstalled.Add(@{ Title = "$($u.Title)"; Kb = $kb; Ok = ($ir.ResultCode -in 2, 3); Code = ('0x{0:X8}' -f $hc) })
             if ($ir.RebootRequired) { $reboot = $true }
@@ -433,8 +433,11 @@ function Invoke-Task_GpForce {
 }
 function Invoke-Task_NetCheck {
     $fail = @(); $warn = @()
+    # 2.0 b18 : état de chaque étape pour la chaîne affichée dans la carte (ok, warn, fail ; absent = pas testé)
+    $st = [ordered]@{ Carte = $null; Passerelle = $null; DNS = $null; Internet = $null }; $Sync.NetSteps = $st
     $cfg = @(Get-NetIPConfiguration -ErrorAction SilentlyContinue | Where-Object { $_.IPv4DefaultGateway -and "$($_.NetAdapter.Status)" -eq 'Up' })
     if (-not $cfg) {
+        $st.Carte = 'fail'
         Write-TaskLog 'Carte réseau : aucune carte connectée avec une passerelle IPv4.' 'ERROR'
         Write-TaskLog 'Résultat : échec dès la connexion locale (câble, Wi-Fi, DHCP).' 'ERROR'
         return
@@ -444,11 +447,12 @@ function Invoke-Task_NetCheck {
         Write-TaskLog ('Carte {0} : {1}/{2}  ·  passerelle {3}  ·  DNS {4}' -f $c.InterfaceAlias, $ip.IPAddress, $ip.PrefixLength, $c.IPv4DefaultGateway[0].NextHop, ((@($c.DNSServer | Where-Object { $_.AddressFamily -eq 2 } | ForEach-Object { $_.ServerAddresses }) -join ' / ')))
         if ("$($ip.IPAddress)" -like '169.254.*') { $fail += 'adresse APIPA (DHCP injoignable)' }
     }
+    $st.Carte = $(if ($fail.Count) { 'fail' } else { 'ok' })
     $c = $cfg[0]; $gw = $c.IPv4DefaultGateway[0].NextHop
-    if (Test-Connection -ComputerName $gw -Count 2 -Quiet -ErrorAction SilentlyContinue) { Write-TaskLog "Passerelle $gw : répond au ping." 'OK' }
+    if (Test-Connection -ComputerName $gw -Count 2 -Quiet -ErrorAction SilentlyContinue) { Write-TaskLog "Passerelle $gw : répond au ping." 'OK'; $st.Passerelle = 'ok' }
     else {
         Write-TaskLog "Passerelle $gw : pas de réponse au ping (ICMP parfois filtré, à confirmer par les tests suivants)." 'WARN'
-        $warn += 'passerelle'
+        $warn += 'passerelle'; $st.Passerelle = 'warn'
     }
     $dns = @($c.DNSServer | Where-Object { $_.AddressFamily -eq 2 } | ForEach-Object { $_.ServerAddresses })
     $dnsOk = 0
@@ -460,7 +464,7 @@ function Invoke-Task_NetCheck {
         }
         catch { Write-TaskLog "DNS $d : échec de résolution ($($_.Exception.Message))." 'ERROR' }
     }
-    if ($dns.Count -and -not $dnsOk) { $fail += 'résolution DNS' } elseif ($dnsOk -lt $dns.Count) { $warn += 'un serveur DNS' }
+    if ($dns.Count -and -not $dnsOk) { $fail += 'résolution DNS'; $st.DNS = 'fail' } elseif ($dnsOk -lt $dns.Count) { $warn += 'un serveur DNS'; $st.DNS = 'warn' } else { $st.DNS = 'ok' }
     $cs = Get-CimInstance Win32_ComputerSystem -Property PartOfDomain, Domain -ErrorAction SilentlyContinue
     if ($cs.PartOfDomain) {
         try {
@@ -480,16 +484,16 @@ function Invoke-Task_NetCheck {
     } else { Write-TaskLog 'Domaine : poste hors domaine, test ignoré.' }
     $t = [Net.Sockets.TcpClient]::new(); $ok = $false
     try { $ok = $t.ConnectAsync('www.microsoft.com', 443).Wait(4000) -and $t.Connected } catch {} finally { $t.Dispose() }
-    if ($ok) { Write-TaskLog 'Internet : connexion HTTPS (www.microsoft.com:443) OK.' 'OK' } else {
+    if ($ok) { Write-TaskLog 'Internet : connexion HTTPS (www.microsoft.com:443) OK.' 'OK'; $st.Internet = 'ok' } else {
         Write-TaskLog 'Internet : connexion HTTPS (www.microsoft.com:443) impossible.' 'ERROR'
-        $fail += 'accès Internet HTTPS'
+        $fail += 'accès Internet HTTPS'; $st.Internet = 'fail'
     }
     try {
         $w = Invoke-WebRequest -Uri 'http://www.msftconnecttest.com/connecttest.txt' -UseBasicParsing -TimeoutSec 6 -ErrorAction Stop
         if ("$($w.Content)".Trim() -eq 'Microsoft Connect Test') { Write-TaskLog 'Test de connectivité Windows (msftconnecttest.com) : OK.' 'OK' }
         else {
             Write-TaskLog 'Test de connectivité Windows : réponse inattendue (portail captif ou proxy filtrant).' 'WARN'
-            $warn += 'portail captif ou proxy'
+            $warn += 'portail captif ou proxy'; if ($st.Internet -eq 'ok') { $st.Internet = 'warn' }
         }
     } catch { Write-TaskLog "Test de connectivité Windows : échec ($($_.Exception.Message))." 'ERROR'; $fail += 'accès HTTP' }
     # variable intermédiaire : Invoke-Capture renvoie , $tableau (un seul élément dans un pipeline)

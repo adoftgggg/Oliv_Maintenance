@@ -164,7 +164,7 @@ function Get-SoftLogo($App, [int]$Size) {
         }
         if ($SoftUI.Logos[$f]) { $img = [Windows.Controls.Image]::new(); $img.Source = $SoftUI.Logos[$f] }
     }
-    if (-not $img) { $img = New-Text ([string][char]0xE71D); $img.FontFamily = [Windows.Media.FontFamily]::new('Segoe MDL2 Assets'); $img.FontSize = [math]::Round($Size * 0.75); $img.TextAlignment = 'Center'; $img.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush') }
+    if (-not $img) { $img = New-Text ([string][char]0xE71D); $img.FontFamily = [Windows.Media.FontFamily]::new('Segoe Fluent Icons, Segoe MDL2 Assets'); $img.FontSize = [math]::Round($Size * 0.75); $img.TextAlignment = 'Center'; $img.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush') }
     $img.Width = $Size; $img.Height = $Size; $img.VerticalAlignment = 'Center'
     [Windows.Media.RenderOptions]::SetBitmapScalingMode($img, 'HighQuality')
     $img
@@ -236,7 +236,7 @@ function Initialize-SoftViewBar {
     $host2 = $SoftUI.FBloat.Parent
     $sp = [Windows.Controls.StackPanel]::new(); $sp.Orientation = 'Horizontal'; $sp.VerticalAlignment = 'Center'; $sp.Margin = New-Thickness 0 0 10 0
     $lb = New-Text 'Trier par :' 'Muted'; $lb.VerticalAlignment = 'Center'; $lb.Margin = New-Thickness 0 0 6 0; [void]$sp.Children.Add($lb)
-    $cb = [Windows.Controls.ComboBox]::new(); $cb.Height = 30; $cb.MinWidth = 190; $cb.VerticalContentAlignment = 'Center'
+    $cb = [Windows.Controls.ComboBox]::new(); $cb.Height = 32; $cb.MinWidth = 190; $cb.VerticalContentAlignment = 'Center'
     foreach ($o in @(@('NameAsc', 'Nom, de A à Z'), @('NameDesc', 'Nom, de Z à A'), @('Date', 'Date d''installation'), @('SizeDesc', 'Taille (grande à petite)'), @('SizeAsc', 'Taille (petite à grande)'))) {
         $it = [Windows.Controls.ComboBoxItem]::new(); $it.Content = $o[1]; $it.Tag = $o[0]; [void]$cb.Items.Add($it); if ($o[0] -eq $SoftUI.Sort) { $cb.SelectedItem = $it }
     }
@@ -266,7 +266,7 @@ $SoftAdvScript = @'
 $x = $Sync.SoftAdvIn; $res = @{ Gen = $x.Gen }
 foreach ($k in 'App', 'Dat') {
     $s = [double]0; $d = "$($x[$k])"
-    if ($d -and [IO.Directory]::Exists($d)) { try { foreach ($f in [IO.DirectoryInfo]::new($d).EnumerateFiles('*', [IO.SearchOption]::AllDirectories)) { $s += $f.Length } } catch { $null = $_ } }
+    if ($d -and [IO.Directory]::Exists($d)) { try { $s = [double]([_OlivM.DirSize]::Measure($d, $false)[0]) } catch { $null = $_ } }
     $res[$k] = $s
 }
 $Sync.SoftAdv = $res
@@ -299,7 +299,7 @@ function Show-SoftAdvanced($App) {
     $SoftUI.AdvCells = @{ Gen = $SoftUI.AdvGen; App = $cells['Application']; Dat = $cells['Données']; Tot = $cells['Utilisation totale'] }
     $Sync.SoftAdvIn = @{ Gen = $SoftUI.AdvGen; App = "$($pk.InstallLocation)"; Dat = $dat }
     try { Start-BgJob 'SoftAdv' $SoftAdvScript } catch { Write-Ignored 'Options avancées (tailles)' $_; foreach ($x in $cells['Application'], $cells['Données'], $cells['Utilisation totale']) { $x.Text = '-' } }
-    $mk = { param($T, $Tag) $bt = New-Button $T; $bt.HorizontalAlignment = 'Left'; $bt.Height = 30; $bt.Padding = New-Thickness 14 0 14 0; $bt.Margin = New-Thickness 0 2 0 8; $bt.Tag = @{ K = $Tag; P = $pk; N = $nm }; $bt.Add_Click({ param($s, $e) Invoke-SoftAdvancedAction $s.Tag $s }); [void]$sp.Children.Add($bt) }
+    $mk = { param($T, $Tag) $bt = New-Button $T; $bt.HorizontalAlignment = 'Left'; $bt.Padding = New-Thickness 14 0 14 0; $bt.Margin = New-Thickness 0 2 0 8; $bt.Tag = @{ K = $Tag; P = $pk; N = $nm }; $bt.Add_Click({ param($s, $e) Invoke-SoftAdvancedAction $s.Tag $s }); [void]$sp.Children.Add($bt) }
     & $sec 'Terminer' 'Fermer immédiatement cette application et ses processus associés.'; & $mk 'Terminer' 'kill'
     & $sec 'Réinitialiser' 'Réparer : l''application est réinscrite si elle ne fonctionne pas correctement. Ses données ne sont pas touchées.'; & $mk 'Réparer' 'repair'
     $d2 = New-Text 'Réinitialiser si elle ne fonctionne toujours pas correctement : ses données sont supprimées.' 'Muted'; $d2.TextWrapping = 'Wrap'; $d2.Margin = New-Thickness 0 4 0 6; [void]$sp.Children.Add($d2); & $mk 'Réinitialiser' 'reset'

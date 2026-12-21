@@ -35,7 +35,6 @@ function New-SettingsPage {
     $bk.Content = [string][char]0xE72B
     $bk.ToolTip = 'Retour'
     $bk.Width = 32
-    $bk.Height = 30
     $bk.Add_Click({ Show-Page $Sync.LastPage })
     $tt = New-Text 'Paramètres'
     $tt.FontSize = 20
@@ -116,10 +115,10 @@ function New-SettingsPage {
     $c = New-Card 'Raccourcis' '' ([string][char]0xE71B)
     $t = New-Text 'Raccourcis vers la copie fixe de l''application (C:\ProgramData\Oliv_Maintenance), toujours valables après une mise à jour.' 'Muted'; $t.TextWrapping = 'Wrap'; $t.Margin = New-Thickness 46 0 18 0; [void]$c.Body.Children.Add($t)
     $lb = [Windows.Controls.WrapPanel]::new(); $lb.Margin = New-Thickness 46 4 10 14
-    $b1 = New-Button 'Épingler à la barre des tâches...'; $b1.Height = 30; $b1.Margin = New-Thickness 0 0 8 4; $b1.Add_Click({ Request-TaskbarPin })
-    $b3 = New-Button 'Raccourci sur le Bureau'; $b3.Height = 30; $b3.Margin = New-Thickness 0 0 8 4
+    $b1 = New-Button 'Épingler à la barre des tâches...'; $b1.Margin = New-Thickness 0 0 8 4; $b1.Add_Click({ Request-TaskbarPin })
+    $b3 = New-Button 'Raccourci sur le Bureau'; $b3.Margin = New-Thickness 0 0 8 4
     $b3.Add_Click({ try { $f = New-DesktopShortcut; Write-UiLog "Raccourci créé sur le Bureau : $f." 'OK'; Show-Toast 'Raccourci créé sur le Bureau' } catch { Write-UiLog "Raccourci sur le Bureau : $($_.Exception.Message)" 'ERROR'; Show-Info "Raccourci impossible.`n`n$($_.Exception.Message)" 'Error' } })
-    $b2 = New-Button 'Raccourci dans le menu Démarrer'; $b2.Height = 30; $b2.Margin = New-Thickness 0 0 8 4
+    $b2 = New-Button 'Raccourci dans le menu Démarrer'; $b2.Margin = New-Thickness 0 0 8 4
     $b2.Add_Click({ try { New-StartMenuShortcut; Write-UiLog "Raccourci du menu Démarrer créé : $StartLnk." 'OK'; Show-Info 'Raccourci Oliv_Maintenance ajouté au menu Démarrer (Toutes les applications).' 'Ok' } catch { Show-Info "Raccourci impossible.`n`n$($_.Exception.Message)" 'Error' } })
     [void]$lb.Children.Add($b3); [void]$lb.Children.Add($b2); [void]$lb.Children.Add($b1); [void]$c.Body.Children.Add($lb)
     [void]$p.Children.Add($c.Card)
@@ -162,8 +161,8 @@ function New-SettingsPage {
     $t = New-Text 'Exporter : réglages gérés par l''application, applications du catalogue installées, onglets et cartes masqués, dans un fichier. Importer sur un autre poste : récapitulatif des différences à valider, puis réglages appliqués (instantané des réglages actuels enregistré avant) et applications manquantes installées.' 'Muted'
     $t.Margin = New-Thickness 46 0 18 8; [void]$c.Body.Children.Add($t)
     $bar = [Windows.Controls.StackPanel]::new(); $bar.Orientation = 'Horizontal'; $bar.Margin = New-Thickness 46 0 18 14
-    $b = New-Button 'Exporter...' 'PrimaryBtn'; $b.Height = 30; $b.MinWidth = 96; $b.Margin = New-Thickness 0 0 8 0; $b.Add_Click({ try { Export-PcConfig } catch { Write-UiLog "Exportation de la configuration : $($_.Exception.Message)" 'ERROR' } }); [void]$bar.Children.Add($b)
-    $b = New-Button 'Importer...'; $b.Height = 30; $b.MinWidth = 96; $b.Add_Click({ try { Import-PcConfig } catch { Write-UiLog "Importation de la configuration : $($_.Exception.Message)" 'ERROR' } }); [void]$bar.Children.Add($b)
+    $b = New-Button 'Exporter...' 'PrimaryBtn'; $b.MinWidth = 96; $b.Margin = New-Thickness 0 0 8 0; $b.Add_Click({ try { Export-PcConfig } catch { Write-UiLog "Exportation de la configuration : $($_.Exception.Message)" 'ERROR' } }); [void]$bar.Children.Add($b)
+    $b = New-Button 'Importer...'; $b.MinWidth = 96; $b.Add_Click({ try { Import-PcConfig } catch { Write-UiLog "Importation de la configuration : $($_.Exception.Message)" 'ERROR' } }); [void]$bar.Children.Add($b)
     [void]$c.Body.Children.Add($bar)
     $c.Card.Margin = New-Thickness 0 0 0 12
     [void]$p.Children.Add($c.Card)
@@ -236,7 +235,7 @@ $SettingsSections = [ordered]@{
     Update  = @{ T = 'Mises à jour'; G = 0xE895; C = @('Mises à jour de l''application') }
     General = @{ T = 'Général'; G = 0xE713; C = @('Apparence', 'Démarrage', 'Fenêtre et zone de notification', 'Raccourcis'); Merge = $true }
     Tabs    = @{ T = 'Onglets et cartes'; G = 0xE8A9; C = @('Onglets et cartes affichés') }
-    Save    = @{ T = 'Sauvegarde et réinitialisation'; G = 0xE777; C = @('Configuration du poste', 'Restauration des réglages', 'Réinitialisation'); Merge = $true }
+    Save    = @{ T = 'Sauvegarde et réinitialisation'; N = 'Sauvegarde'; G = 0xE777; C = @('Configuration du poste', 'Restauration des réglages', 'Réinitialisation'); Merge = $true }
 }
 function Set-SettingsLayout($P, $Cols) {
     $cards = @{}
@@ -246,7 +245,7 @@ function Set-SettingsLayout($P, $Cols) {
     foreach ($el in $cards.Values) { [void]$el.Parent.Children.Remove($el); $el.Margin = New-Thickness 0 0 0 12; $el.HorizontalAlignment = 'Stretch' }
     [void]$P.Children.Remove($Cols)
     $g = [Windows.Controls.Grid]::new()
-    $c0 = [Windows.Controls.ColumnDefinition]::new(); $c0.Width = [Windows.GridLength]::new(250); [void]$g.ColumnDefinitions.Add($c0)
+    $c0 = [Windows.Controls.ColumnDefinition]::new(); $c0.Width = [Windows.GridLength]::new(220); [void]$g.ColumnDefinitions.Add($c0)
     [void]$g.ColumnDefinitions.Add([Windows.Controls.ColumnDefinition]::new())
     $nav = [Windows.Controls.StackPanel]::new(); $nav.Margin = New-Thickness 0 0 16 0; $nav.VerticalAlignment = 'Top'
     $nav.RenderTransform = [Windows.Media.TranslateTransform]::new()
@@ -258,10 +257,10 @@ function Set-SettingsLayout($P, $Cols) {
     # même champ que « Rechercher dans l'application » (en-tête) : arrondi, loupe bleue, contour bleu au focus, Échap pour effacer
     $sx = [xml]@'
 <Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Height="36" Margin="0,0,0,12" CornerRadius="18" Background="{DynamicResource BgBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1.5" Cursor="IBeam">
+        Height="32" Margin="0,0,0,12" CornerRadius="16" Background="{DynamicResource BgBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1.5" Cursor="IBeam">
   <Grid>
     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-    <TextBlock Text="&#xE721;" FontFamily="Segoe MDL2 Assets" FontSize="14" Foreground="{DynamicResource AccentBrush}" Margin="14,0,8,0" VerticalAlignment="Center"/>
+    <TextBlock Text="&#xE721;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" Foreground="{DynamicResource AccentBrush}" Margin="14,0,8,0" VerticalAlignment="Center"/>
     <TextBox x:Name="Find" Grid.Column="1" BorderThickness="0" Background="Transparent" Foreground="{DynamicResource FgBrush}" CaretBrush="{DynamicResource FgBrush}" VerticalAlignment="Center" VerticalContentAlignment="Center" Padding="0" FontSize="13">
       <TextBox.Template><ControlTemplate TargetType="TextBox"><ScrollViewer x:Name="PART_ContentHost" Focusable="False" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden" Background="Transparent"/></ControlTemplate></TextBox.Template>
     </TextBox>
@@ -273,7 +272,10 @@ function Set-SettingsLayout($P, $Cols) {
     $sb = [Windows.Markup.XamlReader]::Load([System.Xml.XmlNodeReader]::new($sx))
     $SetUI.Find = $sb.FindName('Find'); $SetUI.FindHint = $sb.FindName('Hint'); $SetUI.FindClear = $sb.FindName('Clear'); $SetUI.FindBox = $sb
     $sb.Add_MouseLeftButtonDown({ [void]$SetUI.Find.Focus() })
-    $SetUI.Find.Add_TextChanged({ Set-SettingsFilter $SetUI.Find.Text; $SetUI.FindClear.Visibility = $(if ($SetUI.Find.Text) { 'Visible' } else { 'Collapsed' }) })
+    # filtre appliqué 200 ms après la dernière frappe (comme les autres champs de recherche)
+    $SetUI.FindTimer = [Windows.Threading.DispatcherTimer]::new(); $SetUI.FindTimer.Interval = [TimeSpan]::FromMilliseconds(200)
+    $SetUI.FindTimer.Add_Tick({ $SetUI.FindTimer.Stop(); try { Set-SettingsFilter $SetUI.Find.Text } catch { Write-Ignored 'Recherche dans les Paramètres' $_ } })
+    $SetUI.Find.Add_TextChanged({ $SetUI.FindTimer.Stop(); $SetUI.FindTimer.Start(); $SetUI.FindClear.Visibility = $(if ($SetUI.Find.Text) { 'Visible' } else { 'Collapsed' }) })
     $SetUI.Find.Add_GotKeyboardFocus({ $SetUI.FindBox.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'AccentBrush') })
     $SetUI.Find.Add_LostKeyboardFocus({ $SetUI.FindBox.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'LineBrush') })
     $SetUI.Find.Add_PreviewKeyDown({ param($s, $e) if ($e.Key -eq 'Escape' -and $s.Text) { $s.Text = ''; $e.Handled = $true } })
@@ -282,11 +284,12 @@ function Set-SettingsLayout($P, $Cols) {
     $SetUI.FindNone = New-Text 'Aucun réglage ne correspond à la recherche.' 'Muted'; $SetUI.FindNone.Margin = New-Thickness 4 18 0 0; $SetUI.FindNone.Visibility = 'Collapsed'
     foreach ($k in $SettingsSections.Keys) {
         $sec = $SettingsSections[$k]
-        $b = [Windows.Controls.Button]::new(); $b.Style = $Window.FindResource('ActionBtn'); $b.Height = 42; $b.Margin = New-Thickness 0 0 0 6
+        $b = [Windows.Controls.Button]::new(); $b.Style = $Window.FindResource('TabBtn'); $b.Margin = New-Thickness 0 0 0 2
         $b.HorizontalContentAlignment = 'Left'; $b.Padding = New-Thickness 14 0 14 0; $b.DataContext = $k
         $sp = [Windows.Controls.StackPanel]::new(); $sp.Orientation = 'Horizontal'
-        $ic = New-Text ([string][char]$sec.G); $ic.FontFamily = [Windows.Media.FontFamily]::new('Segoe MDL2 Assets'); $ic.FontSize = 15; $ic.Margin = New-Thickness 0 0 12 0; $ic.VerticalAlignment = 'Center'
-        $tx = New-Text $sec.T; $tx.FontSize = 14; $tx.VerticalAlignment = 'Center'
+        $ic = New-Text ([string][char]$sec.G); $ic.FontFamily = [Windows.Media.FontFamily]::new('Segoe Fluent Icons, Segoe MDL2 Assets'); $ic.FontSize = 16; $ic.Margin = New-Thickness 0 0 12 0; $ic.VerticalAlignment = 'Center'
+        # libellé court dans la navigation (N), titre complet dans la page
+        $tx = New-Text $(if ($sec.N) { $sec.N } else { $sec.T }); $tx.VerticalAlignment = 'Center'; $tx.TextTrimming = 'CharacterEllipsis'; $tx.TextWrapping = 'NoWrap'
         [void]$sp.Children.Add($ic); [void]$sp.Children.Add($tx); $b.Content = $sp
         $b.Add_Click({ param($s, $e) Show-SettingsSection "$($s.DataContext)" })
         [void]$nav.Children.Add($b); $SetUI.SecBtns[$k] = $b
@@ -322,7 +325,8 @@ function Set-SettingsLayout($P, $Cols) {
     Set-SettingsNavOn 'Update'
 }
 # texte d'un élément d'interface (libellés, boutons) sans accents ni casse, pour la recherche dans les Paramètres
-function Get-PlainText([string]$S) { $d = $S.Normalize([Text.NormalizationForm]::FormD); (-join @($d.ToCharArray() | Where-Object { [Globalization.CharUnicodeInfo]::GetUnicodeCategory($_) -ne 'NonSpacingMark' })).ToLowerInvariant() }
+# (expression régulière : avant, chaque caractère passait dans un Where-Object, 0,3 à 1 s par lettre tapée)
+function Get-PlainText([string]$S) { [regex]::Replace($S.Normalize([Text.NormalizationForm]::FormD), '\p{Mn}', '').ToLowerInvariant() }
 # nom propre aux Paramètres : Get-UiText (85-recherche.ps1, avec accumulateur) le remplaçait, aucune carte ne correspondait
 function Get-SettingsText($El) {
     $sb = [Text.StringBuilder]::new()
@@ -340,17 +344,22 @@ function Get-UiByUid($El, [string]$Uid) {
 }
 function Set-SettingsFilter([string]$Q) {
     $q = Get-PlainText "$Q".Trim()
+    # textes des cartes et des choix lus une fois par recherche (avant : relus à chaque lettre) ; recherche effacée : relus à
+    # la suivante (valeurs affichées qui ont changé entre-temps)
+    if (-not $q -or -not $SetUI.TextCache) { $SetUI.TextCache = @{} }
+    $txt = { param($el) $v = $SetUI.TextCache[$el]; if ($null -eq $v) { $v = Get-SettingsText $el; $SetUI.TextCache[$el] = $v }; $v }
+    $uids = $SetUI.UidCache; if (-not $uids) { $uids = @{}; $SetUI.UidCache = $uids }
     $SetUI.FindHint.Visibility = $(if ($Q) { 'Collapsed' } else { 'Visible' })
     $any = $false
     foreach ($k in $SetUI.SecList.Keys) {
         $secVis = $false
         foreach ($c in $SetUI.SecList[$k]) {
-            $ch = @(Get-UiByUid $c 'setchoice')
+            $ch = $uids[$c]; if ($null -eq $ch) { $ch = @(Get-UiByUid $c 'setchoice'); $uids[$c] = $ch }
             if (-not $q) { foreach ($x in $ch) { $x.Visibility = 'Visible' }; $c.Visibility = 'Visible'; $secVis = $true; continue }
-            $hit = @($ch | Where-Object { (Get-SettingsText $_).Contains($q) })
+            $hit = @(foreach ($x in $ch) { if ((& $txt $x).Contains($q)) { $x } })
             # choix correspondants seuls ; correspondance ailleurs dans la carte (titre, texte, boutons) : carte entière
             if ($hit.Count) { foreach ($x in $ch) { $x.Visibility = $(if ($hit -contains $x) { 'Visible' } else { 'Collapsed' }) }; $c.Visibility = 'Visible'; $secVis = $true }
-            elseif ((Get-SettingsText $c).Contains($q)) { foreach ($x in $ch) { $x.Visibility = 'Visible' }; $c.Visibility = 'Visible'; $secVis = $true }
+            elseif ((& $txt $c).Contains($q)) { foreach ($x in $ch) { $x.Visibility = 'Visible' }; $c.Visibility = 'Visible'; $secVis = $true }
             else { $c.Visibility = 'Collapsed' }
         }
         $SetUI.SecFirst[$k].Visibility = $(if ($secVis) { 'Visible' } else { 'Collapsed' })
@@ -380,13 +389,24 @@ function Show-SettingsSection([string]$Key) {
     $y = $(if ($Key -eq @($SettingsSections.Keys)[0]) { 0 } else { (Get-SettingsTop $SetUI.SecFirst[$Key]) - 4 })
     if ($Ui.PageSettings -is [Windows.Controls.ScrollViewer]) { $Ui.PageSettings.ScrollToVerticalOffset([math]::Max([double]0, $y)) }
 }
+# instantané lu une seule fois tant que son fichier ne change pas (taille, date) : avant, tous les fichiers relus et
+# analysés à chaque ouverture des Paramètres et deux fois à chaque « Appliquer »
+$SnapCache = @{}
+function Read-SnapFile([IO.FileInfo]$Fi) {
+    $sig = '{0}|{1}' -f $Fi.Length, $Fi.LastWriteTimeUtc.Ticks
+    $c = $SnapCache[$Fi.FullName]
+    if ($c -and $c.Sig -eq $sig) { return $c.Obj }
+    $o = [IO.File]::ReadAllText($Fi.FullName, [Text.Encoding]::UTF8) | ConvertFrom-Json
+    $SnapCache[$Fi.FullName] = @{ Sig = $sig; Obj = $o }
+    $o
+}
 function Get-TweakSnapshot {
     if (-not (Test-Path -LiteralPath $SnapDir)) { return @() }
     @(Get-ChildItem -LiteralPath $SnapDir -Filter '*.json' -File -ErrorAction SilentlyContinue | Sort-Object Name -Descending | ForEach-Object {
         $sf = $_.Name
         try {
-            $o = Get-Content -LiteralPath $_.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
-            if ($o.Sid -eq $UserSid) { $o | Add-Member -NotePropertyName File -NotePropertyValue $_.FullName -PassThru }
+            $o = Read-SnapFile $_
+            if ($o.Sid -eq $UserSid) { $o | Add-Member -NotePropertyName File -NotePropertyValue $_.FullName -Force -PassThru }
         } catch {
             Write-Ignored "Instantané illisible ($sf)" $_
         }
@@ -409,10 +429,10 @@ function Save-TweakSnapshot([string]$Reason, [string[]]$Changes) {
         # 30 derniers instantanés gardés par compte (avant : tous comptes confondus, ceux d'un utilisateur disparaissaient
         # après 30 modifications faites pour un autre) ; fichier illisible jamais supprimé
         $all = @(Get-ChildItem -LiteralPath $SnapDir -Filter '*.json' -File | ForEach-Object {
-            $sid = try { "$((Get-Content -LiteralPath $_.FullName -Raw -Encoding UTF8 | ConvertFrom-Json).Sid)" } catch { $null }
+            $sid = try { "$((Read-SnapFile $_).Sid)" } catch { $null }
             [pscustomobject]@{ Name = $_.Name; Path = $_.FullName; Sid = $sid }
         })
-        foreach ($x in @(Get-SnapshotPurge $all 30)) { Remove-Item -LiteralPath $x.Path -Force -ErrorAction SilentlyContinue }
+        foreach ($x in @(Get-SnapshotPurge $all 30)) { Remove-Item -LiteralPath $x.Path -Force -ErrorAction SilentlyContinue; $SnapCache.Remove($x.Path) }
         Write-UiLog "Instantané des réglages enregistré : $Reason." 'APP'
     } catch { Write-UiLog "Instantané des réglages : $($_.Exception.Message)" 'WARN' }
     if ($SetUI.Built) { Update-SnapshotList }
@@ -427,8 +447,10 @@ function Get-SnapshotTime($Snap) {
 function Get-SnapshotDiff($Snap) {
     if (-not $Lazy.Done) { $Window.Cursor = [Windows.Input.Cursors]::Wait; try { New-DeferredPage } finally { $Window.Cursor = $null } }
     $diff = @()
+    # lignes par identifiant, une seule fois (avant : toutes les lignes parcourues pour chaque valeur de l'instantané)
+    $byId = @{}; foreach ($x in @($TweakRows)) { $k = "$($x.Tweak.Id)"; if ($k -and -not $byId.ContainsKey($k)) { $byId[$k] = $x } }
     foreach ($pr in $Snap.Values.PSObject.Properties) {
-        $r = $TweakRows | Where-Object { $_.Tweak.Id -eq $pr.Name } | Select-Object -First 1
+        $r = $byId["$($pr.Name)"]
         # valeur applicable sur ce poste seulement : option proposée (ni « Autre plan », ni « Réglage personnalisé », ni version
         # de Windows d'un autre PC), ou vrai / faux pour un interrupteur ; sinon la ligne restait bloquée « en cours » (DNS)
         if ($r -and $r.Tweak.Kind -eq 'Choice' -and -not @($r.Tweak.Options | Where-Object { -not $_.H -and "$($_.V)" -eq "$($pr.Value)" }).Count) { continue }
@@ -543,6 +565,7 @@ function Restore-TweakDefault {
     Save-TweakSnapshot 'Avant restauration d''usine' $lines
     Write-UiLog "Restauration d'usine des réglages ($($diff.Count) $(Get-Plural $diff.Count 'réglage' 'réglages'))."
     foreach ($d in $diff) { Invoke-TweakChange $d.R $d.V }
+    [void](Write-TweakBatchResult $diff 'Restauration d''usine des réglages')
     Update-ApplyButton
 }
 function Restore-TweakSnapshot($Snap) {
@@ -558,6 +581,7 @@ function Restore-TweakSnapshot($Snap) {
     Save-TweakSnapshot "Avant restauration de l'état du $when" $lines
     Write-UiLog "Restauration des réglages à l'état du $when ($($diff.Count) $(Get-Plural $diff.Count 'réglage' 'réglages'))."
     foreach ($d in $diff) { Invoke-TweakChange $d.R $d.V }
+    [void](Write-TweakBatchResult $diff "Restauration des réglages à l'état du $when")
     Update-ApplyButton
 }
 
@@ -678,6 +702,7 @@ function Import-PcConfig {
     if ($diff.Count) {
         Save-TweakSnapshot "Avant la configuration de $($o.Poste)" @($diff | ForEach-Object { $_.Line })
         foreach ($d in $diff) { Invoke-TweakChange $d.R $d.V }
+        [void](Write-TweakBatchResult $diff "Configuration de $($o.Poste)")
         Update-ApplyButton
     }
     if ($tabs.Count) { foreach ($x in $tabs) { [void]$HiddenTabs.Add($x) }; Save-HiddenTab; Update-TabVisibility }
@@ -700,33 +725,34 @@ function Import-PcConfig {
 
 # En-tête de Paramètres : logo sur fond blanc, nom, version et date, état de la mise à jour, bouton de recherche
 function New-SettingsHero {
+    # 2.0 : icône de l'application (48 px) au lieu du grand logo sur fond blanc (il prenait un tiers de la largeur et
+    # coupait le nom en deux) ; liens sur une ligne ; bouton à droite, sous le texte quand la page est étroite
     $b = [Windows.Controls.Border]::new(); $b.Style = $Window.FindResource('Panel'); $b.Padding = New-Thickness 20 18 20 18; $b.Margin = New-Thickness 0 0 0 4
     $g = [Windows.Controls.Grid]::new()
-    foreach ($w in 'Auto', '*', 'Auto') { $cd = [Windows.Controls.ColumnDefinition]::new(); $cd.Width = $(if ($w -eq '*') { [Windows.GridLength]::new(1, 'Star') } else { [Windows.GridLength]::Auto }); [void]$g.ColumnDefinitions.Add($cd) }
-    $logo = Get-EmbeddedImage $LogoFullB64
-    if ($logo) {
-        $li = [Windows.Controls.Image]::new(); $li.Source = $logo; $li.Width = 150; $li.Stretch = 'Uniform'; [Windows.Media.RenderOptions]::SetBitmapScalingMode($li, 'HighQuality')
-        $lb = [Windows.Controls.Border]::new(); $lb.Background = [Windows.Media.Brushes]::White; $lb.CornerRadius = [Windows.CornerRadius]::new(8); $lb.Padding = New-Thickness 10 6 10 6; $lb.Margin = New-Thickness 0 0 20 0; $lb.VerticalAlignment = 'Center'; $lb.Child = $li
-        [void]$g.Children.Add($lb)
+    foreach ($w in 'Auto', '*') { $cd = [Windows.Controls.ColumnDefinition]::new(); $cd.Width = $(if ($w -eq '*') { [Windows.GridLength]::new(1, 'Star') } else { [Windows.GridLength]::Auto }); [void]$g.ColumnDefinitions.Add($cd) }
+    if ($AppIcon) {
+        $li = [Windows.Controls.Image]::new(); $li.Source = $(if ($script:AppMark) { $script:AppMark } else { $AppIcon }); [Windows.Media.RenderOptions]::SetBitmapScalingMode($li, 'HighQuality'); $li.Width = 48; $li.Height = 48; $li.VerticalAlignment = 'Top'; $li.Margin = New-Thickness 0 2 16 0
+        [Windows.Media.RenderOptions]::SetBitmapScalingMode($li, 'HighQuality'); [void]$g.Children.Add($li)
     }
-    $sp = [Windows.Controls.StackPanel]::new(); $sp.VerticalAlignment = 'Center'; [Windows.Controls.Grid]::SetColumn($sp, 1)
-    $t1 = New-Text 'Oliv_Maintenance'; $t1.FontSize = 22; $t1.FontWeight = [Windows.FontWeights]::SemiBold; [void]$sp.Children.Add($t1)
+    $wp = [Windows.Controls.WrapPanel]::new(); $wp.VerticalAlignment = 'Center'; [Windows.Controls.Grid]::SetColumn($wp, 1)
+    $sp = [Windows.Controls.StackPanel]::new(); $sp.VerticalAlignment = 'Center'; $sp.Margin = New-Thickness 0 0 24 0
+    $t1 = New-Text 'Oliv_Maintenance'; $t1.FontSize = 20; $t1.FontWeight = [Windows.FontWeights]::SemiBold; $t1.TextWrapping = 'NoWrap'; [void]$sp.Children.Add($t1)
     $bd = $BuildDate; try { $bd = '{0:dd/MM/yyyy}' -f [DateTime]::ParseExact($BuildDate, 'yyyy-MM-dd HH:mm', [Globalization.CultureInfo]::InvariantCulture) } catch { $null = $_ }
-    $t2 = New-Text ('Version {0}  ·  {1}  ·  développé par Oliv' -f $AppVersion, $bd) 'Muted'; $t2.Margin = New-Thickness 0 2 0 2; [void]$sp.Children.Add($t2)
-    # page des versions publiées (GitHub), lien cliquable
-    $gl = New-Text ("github.com/$UpdRepo"); $gl.Cursor = [Windows.Input.Cursors]::Hand; $gl.TextDecorations = [Windows.TextDecorations]::Underline; $gl.Margin = New-Thickness 0 0 0 6; $gl.HorizontalAlignment = 'Left'
-    $gl.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'AccentBrush'); $gl.ToolTip = 'Ouvrir la page des versions publiées dans le navigateur'
-    $gl.Add_MouseLeftButtonUp({ try { Open-WebPage "https://github.com/$UpdRepo/releases" } catch { Write-UiLog "Ouverture de la page GitHub : $($_.Exception.Message)" 'ERROR' } })
-    [void]$sp.Children.Add($gl)
-    # rapport de problème à tout moment (avant : seulement possible en recopiant le journal à la main)
-    $rl = New-Text 'Signaler un problème'; $rl.Cursor = [Windows.Input.Cursors]::Hand; $rl.TextDecorations = [Windows.TextDecorations]::Underline; $rl.Margin = New-Thickness 0 0 0 6; $rl.HorizontalAlignment = 'Left'
-    $rl.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'AccentBrush'); $rl.ToolTip = 'Rapport anonymisé à copier ou à envoyer sur GitHub'
-    $rl.Add_MouseLeftButtonUp({ Show-ErrorReport '' })
-    [void]$sp.Children.Add($rl)
+    $t2 = New-Text ('Version {0}  ·  {1}  ·  développé par Oliv' -f $AppVersionLabel, $bd) 'Muted'; $t2.Margin = New-Thickness 0 2 0 6; [void]$sp.Children.Add($t2)
+    $lk = [Windows.Controls.WrapPanel]::new(); $lk.Margin = New-Thickness 0 0 0 4
+    $mkLink = { param([string]$Text, [string]$Tip, [scriptblock]$Click)
+        $l = New-Text $Text; $l.Cursor = [Windows.Input.Cursors]::Hand; $l.TextDecorations = [Windows.TextDecorations]::Underline; $l.Margin = New-Thickness 0 0 18 0
+        $l.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'AccentBrush'); $l.ToolTip = $Tip; $l.Add_MouseLeftButtonUp($Click); [void]$lk.Children.Add($l)
+    }
+    # page des versions publiées (GitHub) ; rapport de problème à tout moment
+    & $mkLink 'Versions publiées' "github.com/$UpdRepo/releases" { try { Open-WebPage "https://github.com/$UpdRepo/releases" } catch { Write-UiLog "Ouverture de la page GitHub : $($_.Exception.Message)" 'ERROR' } }
+    & $mkLink 'Signaler un problème' 'Rapport anonymisé à copier ou à envoyer sur GitHub' { Show-ErrorReport '' }
+    [void]$sp.Children.Add($lk)
     $SetUI.HeroStatus = New-Text '' 'Muted'; $SetUI.HeroStatus.TextWrapping = 'Wrap'; [void]$sp.Children.Add($SetUI.HeroStatus)
-    [void]$g.Children.Add($sp)
-    $bt = New-Button 'Rechercher une mise à jour' 'PrimaryBtn'; $bt.Height = 34; $bt.Padding = New-Thickness 16 0 16 0; $bt.VerticalAlignment = 'Center'; $bt.Margin = New-Thickness 16 0 0 0
-    $bt.Add_Click({ Start-UpdCheck $true }); [Windows.Controls.Grid]::SetColumn($bt, 2); [void]$g.Children.Add($bt)
+    [void]$wp.Children.Add($sp)
+    $bt = New-Button 'Rechercher une mise à jour' 'PrimaryBtn'; $bt.Padding = New-Thickness 16 0 16 0; $bt.VerticalAlignment = 'Center'; $bt.Margin = New-Thickness 0 8 0 0
+    $bt.Add_Click({ Start-UpdCheck $true }); [void]$wp.Children.Add($bt)
+    [void]$g.Children.Add($wp)
     $b.Child = $g
     $b
 }

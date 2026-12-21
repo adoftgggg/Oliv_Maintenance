@@ -35,6 +35,16 @@ public static class SafeFs {
     [StructLayout(LayoutKind.Sequential)] struct IOSB { public IntPtr Status, Information; }
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern SafeFileHandle CreateFileW(string n, uint a, uint s, IntPtr sa, uint c, uint f, IntPtr t);
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetFileInformationByHandle(SafeFileHandle h, out BHFI i);
+    [StructLayout(LayoutKind.Sequential)] struct FATI { public uint Attr, Tag; }
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetFileInformationByHandleEx(SafeFileHandle h, int cls, out FATI info, uint size);
+    // vrai lien (jonction, lien symbolique, point de montage : balise « name surrogate ») ; point d'analyse d'un autre type
+    // (dossier ou fichier OneDrive, déduplication) traité comme un élément ordinaire : avant, un Bureau dans OneDrive était
+    // refusé comme « jonction » (raccourci impossible). Balise illisible : considéré comme un lien.
+    static bool IsLink(SafeFileHandle h, uint attr) {
+        if ((attr & A_LINK) == 0) return false;
+        FATI f; if (!GetFileInformationByHandleEx(h, 9, out f, 8)) return true;
+        return (f.Tag & 0x20000000) != 0;
+    }
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern uint GetFinalPathNameByHandleW(SafeFileHandle h, StringBuilder b, uint n, uint f);
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetFileInformationByHandle(SafeFileHandle h, int cls, byte[] info, uint size);
     [DllImport("kernel32.dll", SetLastError = true, EntryPoint = "SetFileInformationByHandle")] static extern bool SetBasicInfo(SafeFileHandle h, int cls, ref FBI info, uint size);
@@ -96,7 +106,7 @@ public static class SafeFs {
         using (SafeFileHandle h = Open(r, READ_ATTR | SYNC)) {
             if (h.IsInvalid) { int e = Marshal.GetLastWin32Error(); if (e == 2 || e == 3) return null; throw new Win32Exception(e); }
             BHFI i; string f = Final(h);
-            if (!GetFileInformationByHandle(h, out i) || (i.Attr & A_LINK) != 0 || (i.Attr & A_DIR) == 0 || f == null || !f.Equals(r, StringComparison.OrdinalIgnoreCase))
+            if (!GetFileInformationByHandle(h, out i) || IsLink(h, i.Attr) || (i.Attr & A_DIR) == 0 || f == null || !f.Equals(r, StringComparison.OrdinalIgnoreCase))
                 throw new IOException(r + " passe par une jonction ou un lien : opération refusée");
         }
         return r;
@@ -205,20 +215,46 @@ public static class SafeFs {
         return c;
     }
     static void Del(string p, string r, bool keepTop, int[] c, int depth) {
+        long[] x = new long[5]; DelEx(p, r, keepTop, x, depth, 0);
+        c[0] += (int)x[0]; c[1] += (int)x[1]; c[2] += (int)x[2];
+    }
+    // Vidage d'un dossier de nettoyage (dossier lui-même gardé), mêmes contrôles que Remove. minAgeHours > 0 : fichiers créés
+    // ou modifiés depuis moins de minAgeHours heures gardés (Temp : installation en attente de redémarrage, pièce jointe
+    // ouverte, travail en cours d'une autre session ; même règle que le nettoyage de disque de Windows) et leurs dossiers.
+    // Renvoie [0] supprimés, [1] restants (ouverts, accès refusé), [2] hors du dossier (lien), [3] récents gardés,
+    // [4] octets libérés (tailles lues sur le handle de chaque fichier supprimé : plus de mesure avant et après).
+    public static long[] Empty(string path, int minAgeHours) {
+        long[] c = new long[5];
+        string why = Protected(path); if (why != null) throw new ArgumentException("suppression refusée, " + why);
+        string r = CheckRoot(path); if (r == null) return c;
+        long cutoff = minAgeHours > 0 ? DateTime.UtcNow.AddHours(-minAgeHours).ToFileTimeUtc() : 0;
+        DelEx(r, r, true, c, 0, cutoff);
+        return c;
+    }
+    // renvoie vrai si quelque chose est resté sous cet élément (dossier parent alors gardé sans être compté en échec)
+    static bool DelEx(string p, string r, bool keepTop, long[] c, int depth, long cutoff) {
         SafeFileHandle h = Open(p, keepTop ? (READ_ATTR | SYNC) : (DELETE | READ_ATTR | WRITE_ATTR | SYNC));
         if (h.IsInvalid && !keepTop && Marshal.GetLastWin32Error() == 5) { h.Dispose(); h = Open(p, DELETE | READ_ATTR | SYNC); }
         using (h) {
-            if (h.IsInvalid) { int e = Marshal.GetLastWin32Error(); if (e != 2 && e != 3) c[1]++; return; }
+            if (h.IsInvalid) { int e = Marshal.GetLastWin32Error(); if (e != 2 && e != 3) { c[1]++; return true; } return false; }
             string f = Final(h);
-            if (f == null || !Under(f, r)) { c[2]++; return; }
-            BHFI i; if (!GetFileInformationByHandle(h, out i)) { c[1]++; return; }
-            if ((i.Attr & A_DIR) != 0 && (i.Attr & A_LINK) == 0) {
-                if (depth > 200) { c[1]++; return; }
+            if (f == null || !Under(f, r)) { c[2]++; return true; }
+            BHFI i; if (!GetFileInformationByHandle(h, out i)) { c[1]++; return true; }
+            bool dir = (i.Attr & A_DIR) != 0 && !IsLink(h, i.Attr), kept = false;
+            if (dir) {
+                if (depth > 200) { c[1]++; return true; }
                 // contenu énuméré dans le chemin réel vérifié ; chaque élément est de nouveau contrôlé à son ouverture
-                foreach (WFD d in List(f)) Del(f + "\\" + d.Name, r, false, c, depth + 1);
+                foreach (WFD d in List(f)) { if (DelEx(f + "\\" + d.Name, r, false, c, depth + 1, cutoff)) kept = true; }
             }
-            if (keepTop) return;
-            if (Dispose(h, i.Attr)) c[0]++; else c[1]++;
+            if (keepTop) return kept;
+            if (dir && kept) return true;
+            if (!dir && cutoff > 0) {
+                long cr = ((long)i.C2 << 32) | i.C1, wr = ((long)i.W2 << 32) | i.W1;
+                if (Math.Max(cr, wr) >= cutoff) { c[3]++; return true; }
+            }
+            long size = dir ? 0 : (((long)i.SizeHi << 32) | i.SizeLo);
+            if (Dispose(h, i.Attr)) { c[0]++; c[4] += size; return false; }
+            c[1]++; return true;
         }
     }
 
@@ -244,7 +280,7 @@ public static class SafeFs {
     static SafeFileHandle SubDir(SafeFileHandle parent, string name) {
         SafeFileHandle h = NtOpen(parent, name, DIR_ACCESS, 3, 0x1);
         BHFI i;
-        if (!GetFileInformationByHandle(h, out i) || (i.Attr & A_LINK) != 0) { h.Dispose(); throw new IOException(name + " : jonction ou lien, copie refusée"); }
+        if (!GetFileInformationByHandle(h, out i) || IsLink(h, i.Attr)) { h.Dispose(); throw new IOException(name + " : jonction ou lien, copie refusée"); }
         return h;
     }
     // handle du dossier Dst (sous Root), dossiers manquants créés un à un depuis la racine vérifiée
@@ -256,7 +292,7 @@ public static class SafeFs {
         if (cur.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
         try {
             BHFI i; string f = Final(cur);
-            if (!GetFileInformationByHandle(cur, out i) || (i.Attr & A_LINK) != 0 || f == null || !f.Equals(r, StringComparison.OrdinalIgnoreCase)) throw new IOException(r + " passe par une jonction ou un lien : copie refusée");
+            if (!GetFileInformationByHandle(cur, out i) || IsLink(cur, i.Attr) || f == null || !f.Equals(r, StringComparison.OrdinalIgnoreCase)) throw new IOException(r + " passe par une jonction ou un lien : copie refusée");
             if (d.Length > r.Length) {
                 foreach (string part in d.Substring(r.Length + 1).Split('\\')) { SafeFileHandle nx = SubDir(cur, part); cur.Dispose(); cur = nx; }
             }

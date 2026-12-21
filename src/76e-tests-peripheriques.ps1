@@ -1,31 +1,43 @@
 # ---------- Onglet Périphériques, carte Tests : manettes, micro, webcam, clavier (fenêtres de l'application)
 $TestUI = @{}
 function New-TestCard {
-    $c = New-Card 'Tests' '' ([string][char]0xE9D5)
-    $wp = [Windows.Controls.WrapPanel]::new(); $wp.Margin = New-Thickness 38 0 10 10; [void]$c.Body.Children.Add($wp)
+    $c = New-Card 'Tester un périphérique' 'Vérifier qu''un appareil marche, avant d''appeler le support' ([string][char]0xE9D5)
+    # 2.0 b12 : une tuile par test (icône au-dessus du nom), 4 par ligne, 2 dans une colonne étroite
+    $wp = [Windows.Controls.Primitives.UniformGrid]::new(); $wp.Columns = 4; $wp.Margin = New-Thickness 18 0 10 12; [void]$c.Body.Children.Add($wp)
+    $wp.Add_SizeChanged({ param($s, $e) $n = $(if ($e.NewSize.Width -lt 360) { 2 } else { 4 }); if ($s.Columns -ne $n) { $s.Columns = $n } })
     foreach ($t in @(@('Manettes', 0xE7FC, { Show-PadTest }, 'Schéma de la manette branchée (Xbox, PlayStation, Switch Pro ou autre) : boutons, sticks et gâchettes en direct, à leur place'),
                      @('Micro', 0xE720, { Show-MicTest }, 'Niveau du micro en direct'),
                      @('Webcam', 0xE714, { Show-CamTest }, 'Caméras détectées, autorisation, applications qui l''ont utilisée, aperçu'),
                      @('Clavier', 0xE765, { Show-KeyTest }, 'Touches appuyées sur un clavier AZERTY affiché'))) {
-        $b = New-Button ''; $b.Height = 34; $b.Padding = New-Thickness 12 0 14 0; $b.Margin = New-Thickness 0 0 8 6; $b.ToolTip = $t[3]
-        $sp = [Windows.Controls.StackPanel]::new(); $sp.Orientation = 'Horizontal'
-        $ic = [Windows.Controls.TextBlock]::new(); $ic.Text = [string][char]$t[1]; $ic.FontFamily = [Windows.Media.FontFamily]::new('Segoe Fluent Icons, Segoe MDL2 Assets'); $ic.Margin = New-Thickness 0 1 8 0; $ic.VerticalAlignment = 'Center'
-        $tx = [Windows.Controls.TextBlock]::new(); $tx.Text = $t[0]; $tx.VerticalAlignment = 'Center'
+        $b = New-Button ''; $b.Height = 76; $b.Padding = New-Thickness 8 0 8 0; $b.Margin = New-Thickness 0 0 8 8; $b.ToolTip = $t[3]; $b.HorizontalAlignment = 'Stretch'
+        $sp = [Windows.Controls.StackPanel]::new()
+        $ic = [Windows.Controls.TextBlock]::new(); $ic.Text = [string][char]$t[1]; $ic.FontFamily = [Windows.Media.FontFamily]::new('Segoe Fluent Icons, Segoe MDL2 Assets'); $ic.FontSize = 22; $ic.Margin = New-Thickness 0 0 0 6; $ic.HorizontalAlignment = 'Center'
+        $ic.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'HeadBrush')
+        $tx = [Windows.Controls.TextBlock]::new(); $tx.Text = $t[0]; $tx.HorizontalAlignment = 'Center'
         [void]$sp.Children.Add($ic); [void]$sp.Children.Add($tx); $b.Content = $sp; $b.Tag = $t[2]
         $b.Add_Click({ param($s, $e) try { & $s.Tag } catch { Write-UiLog "Test : $($_.Exception.Message)" 'ERROR'; Show-Info "Test impossible : $($_.Exception.Message)" 'Error' } })
         [void]$wp.Children.Add($b)
     }
-    # colonne de gauche, sous la carte Écrans
-    $c.Card.Margin = New-Thickness 0 14 0 0; [void]$Ui.HwLeft.Children.Add($c.Card)
+    # colonne de droite, sous Souris et Clavier
+    [void]$Ui.HwRight.Children.Add($c.Card)
 }
 # périphérique absent : même message pour tous les tests (manette, micro, webcam), fenêtre de test non ouverte
 function Show-NoDevice([string]$Text) { Write-UiLog ($Text -replace '\.$', '') 'INFO'; Show-Info $Text 'Info' }
 # fenêtre de test : titre, corps, fermeture qui arrête le minuteur et appelle OnClose
+$TestDesc = @{
+    'Test des manettes' = 'Chaque bouton, gâchette et stick s''allume à sa place quand on l''actionne, encadré en vert une fois testé.'
+    'Test du micro'     = 'Niveau du son capté en direct : parler ou taper près du micro.'
+    'Test de la webcam' = 'Image de la caméra en direct, sans rien enregistrer.'
+    'Test du clavier'   = 'Chaque touche appuyée s''allume, puis reste en vert une fois testée.'
+}
 function New-TestWindow([string]$Title, [int]$Width, [scriptblock]$OnClose) {
     $w = [Windows.Window]::new(); $w.Title = "Oliv_Maintenance - $Title"; $w.Width = $Width; $w.SizeToContent = 'Height'; $w.ResizeMode = 'NoResize'
     $w.Resources.MergedDictionaries.Add($Window.Resources); $w.SetResourceReference([Windows.Window]::BackgroundProperty, 'BgBrush'); $w.SetResourceReference([Windows.Window]::ForegroundProperty, 'FgBrush')
     $w.FontFamily = [Windows.Media.FontFamily]::new('Segoe UI'); $w.FontSize = 13; if ($AppIcon) { $w.Icon = $AppIcon }
-    $sp = [Windows.Controls.StackPanel]::new(); $sp.Margin = New-Thickness 18 14 18 18; $w.Content = $sp
+    # 2.0 b21 : en-tête comme les pages (titre, rôle) au-dessus du contenu du test
+    $root = [Windows.Controls.StackPanel]::new(); $root.Margin = New-Thickness 18 14 18 18; $w.Content = $root
+    [void]$root.Children.Add((New-WinHeader $Title $TestDesc[$Title]))
+    $sp = [Windows.Controls.StackPanel]::new(); [void]$root.Children.Add($sp)
     Set-ChildWindow $w ''
     $tm = [Windows.Threading.DispatcherTimer]::new(); $w.Tag = @{ Timer = $tm; OnClose = $OnClose }
     $w.Add_Closed({ param($s) $s.Tag.Timer.Stop(); if ($s.Tag.OnClose) { try { & $s.Tag.OnClose } catch { Write-Ignored 'Test' $_ } } })
@@ -198,17 +210,28 @@ function Update-PadTest {
                 # gâchette analogique : valeur prise en compte une fois vue au repos (axe winmm absent sinon lu à 50 %) ; XInput : toujours
                 $v = $(if ($on) { 100 } else { 0 })
                 if ($e.Ax -ge 0 -and $e.Ax -lt $p.Ax.Count) { $a = $p.Ax[$e.Ax]; if ($a -le 5 -or $p.Src -eq 'X') { $x.AxOk = $true }; if ($x.AxOk) { $v = [math]::Max([double]$v, [double]$a) } }
-                $x.F.Width = [double]$e.W * $v / 100
+                if ($x.LastV -ne $v) { $x.F.Width = [double]$e.W * $v / 100; $x.LastV = $v }
                 if ($v -ge 80) { $x.Seen = $true }
-                $x.B.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, $(if ($x.Seen) { 'OkFgBrush' } else { 'LineBrush' }))
-                $x.B.BorderThickness = $(if ($x.Seen) { New-Thickness 2 2 2 2 } else { New-Thickness 1 1 1 1 })
+                # apparence retouchée seulement quand l'état change (avant : 3 à 4 pinceaux et une épaisseur par commande,
+                # 25 fois par seconde, même sans aucune touche appuyée)
+                if ($x.LastSeen -ne [bool]$x.Seen) {
+                    $x.LastSeen = [bool]$x.Seen
+                    $x.B.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, $(if ($x.Seen) { 'OkFgBrush' } else { 'LineBrush' }))
+                    $x.B.BorderThickness = $(if ($x.Seen) { New-Thickness 2 2 2 2 } else { New-Thickness 1 1 1 1 })
+                }
             } else {
                 if ($on) { $x.Seen = $true }
-                $tgt = $(if ($e.T -eq 's') { $x.K } else { $x.B })
-                $tgt.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, $(if ($on) { 'AccentBrush' } elseif ($e.T -eq 's') { 'PanelBrush' } else { 'BgBrush' }))
-                $x.T.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $(if ($on) { 'OnAccentBrush' } else { 'FgBrush' }))
-                $x.B.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, $(if ($x.Seen) { 'OkFgBrush' } else { 'LineBrush' }))
-                $x.B.BorderThickness = $(if ($x.Seen) { New-Thickness 2 2 2 2 } else { New-Thickness 1 1 1 1 })
+                if ($x.LastOn -ne $on) {
+                    $x.LastOn = $on
+                    $tgt = $(if ($e.T -eq 's') { $x.K } else { $x.B })
+                    $tgt.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, $(if ($on) { 'AccentBrush' } elseif ($e.T -eq 's') { 'PanelBrush' } else { 'BgBrush' }))
+                    $x.T.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $(if ($on) { 'OnAccentBrush' } else { 'FgBrush' }))
+                }
+                if ($x.LastSeen -ne [bool]$x.Seen) {
+                    $x.LastSeen = [bool]$x.Seen
+                    $x.B.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, $(if ($x.Seen) { 'OkFgBrush' } else { 'LineBrush' }))
+                    $x.B.BorderThickness = $(if ($x.Seen) { New-Thickness 2 2 2 2 } else { New-Thickness 1 1 1 1 })
+                }
                 if ($e.T -eq 's' -and $e.AxX -lt $p.Ax.Count -and $e.AxY -lt $p.Ax.Count) {
                     $r = [double]$e.W / 2 - 13
                     [Windows.Controls.Canvas]::SetLeft($x.K, $e.X - 13 + $r * ($p.Ax[$e.AxX] - 50) / 50)
@@ -218,6 +241,8 @@ function Update-PadTest {
             if ($x.Seen) { $seen++ }
         }
         $tot = $w.Els.Count
+        if ($w.LastSeen -eq $seen) { continue }
+        $w.LastSeen = $seen
         if ($seen -ge $tot) { $w.Info.Text = 'Manette entièrement testée : toutes les commandes répondent.'; $w.Info.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'OkFgBrush') }
         else { $w.Info.Text = '{0} / {1} commandes testées' -f $seen, $tot; $w.Info.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush') }
     }

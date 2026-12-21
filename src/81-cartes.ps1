@@ -9,10 +9,18 @@ try { foreach ($x in @((Get-RegValue $CardRegKey 'CartesMasquees'))) { if ($x) {
 # cartes renommées ou déplacées d'onglet : choix enregistrés (carte masquée ; ordre, même onglet seulement) repris sous la
 # nouvelle clé. 1.21.38 : « Configuration du poste » renommée « Configuration réseau ». 1.21.50 : onglet Outils réparti
 # dans les onglets de son sujet, Langues dans Périphériques, cartes Système et Réseau de l'Accueil renommées.
+# 2.0 : cartes Mises à jour Windows et constructeur de l'Accueil réunies en une carte « Mises à jour » ; b10 : cartes Réparation
+# et Dépannage de Maintenance renommées.
 $CardRenames = @(
     @{ Old = 'Net|Configuration du poste'; New = 'Net|Configuration réseau' }
     @{ Old = 'Info|Système'; New = 'Info|Ce PC' }
     @{ Old = 'Info|Réseau'; New = 'Info|Connexion' }
+    @{ Old = 'Info|Mises à jour Windows'; New = 'Info|Mises à jour' }
+    @{ Old = 'Maint|Réparation'; New = 'Maint|Réparation de Windows' }
+    @{ Old = 'Maint|Dépannage'; New = 'Maint|Dépannage express' }
+    @{ Old = 'Hw|Tests'; New = 'Hw|Tester un périphérique' }
+    @{ Old = 'Net|Configuration réseau'; New = 'Net|Configuration et outils' }
+    @{ Old = 'Net|Dépannage de la connexion'; New = 'Net|Connexion' }
     @{ Old = 'Perso|Langues'; New = 'Hw|Langues' }
     @{ Old = 'Tools|Licence Windows'; New = 'Perf|Licence Windows' }
     @{ Old = 'Tools|Variables d''environnement'; New = 'Perf|Variables d''environnement' }
@@ -39,9 +47,12 @@ function Save-HiddenCard {
     # index de recherche à refaire (avant : carte masquée encore proposée par la recherche pendant 30 s)
     if ($SearchUI) { $SearchUI.Dirty = $true }
 }
-# cartes d'une page : bordures « card:Titre » (New-Card) ou de style Panel (titre = premier texte), sans descendre dedans
+# cartes d'une page : bordures « card:Titre » (New-Card) ou de style Panel (titre = premier texte), sans descendre dedans.
+# Blocs marqués « nocard » (en-tête de l'Accueil : fiche du poste et verdict, moniteur d'activité, entretien du poste)
+# ignorés : ni cartes à masquer ou déplacer, ni colonnes (les numéros de colonne des ordres enregistrés restent valables)
 function Get-PageCard($Root, [string]$Page, $List) {
     if ($null -eq $Root -or $Root -isnot [Windows.DependencyObject]) { return }
+    if ($Root -is [Windows.FrameworkElement] -and "$($Root.Tag)" -eq 'nocard') { return }
     if ($Root -is [Windows.Controls.Border]) {
         $tag = "$($Root.Tag)"; $t = $null
         if ($tag -like 'card:*') { $t = $tag.Substring(5) }
@@ -92,6 +103,8 @@ function Update-CardVisibility([string]$Page) {
             Enable-CardMove $c
         }
     }
+    # 2.0 b39 : PC sans Bluetooth (Update-BtCard) : carte Bluetooth gardée masquée, même réaffichée dans la personnalisation
+    if ($Page -eq 'Hw' -and $PeriUI.BtNone -and $PeriUI.BtCard) { $PeriUI.BtCard.Visibility = 'Collapsed' }
     Restore-CardOrder $Page
 }
 
@@ -294,8 +307,8 @@ function Show-CardToast($C) {
         $fx = [Windows.Media.Effects.DropShadowEffect]::new(); $fx.BlurRadius = 16; $fx.ShadowDepth = 2; $fx.Opacity = 0.3; $fx.Direction = 270; $bd.Effect = $fx
         $sp = [Windows.Controls.StackPanel]::new(); $sp.Orientation = 'Horizontal'
         $ToolsUI.UndoText = New-Text ''; $ToolsUI.UndoText.VerticalAlignment = 'Center'; $ToolsUI.UndoText.Margin = New-Thickness 0 0 14 0
-        $ub = New-Button 'Annuler'; $ub.Height = 30; $ub.MinWidth = 80; $ub.Margin = New-Thickness 0 0 6 0; $ub.Add_Click({ Undo-CardHide })
-        $gb = New-Button 'Choisir les cartes'; $gb.Height = 30; $gb.MinWidth = 80; $gb.Margin = New-Thickness 0 0 0 0; $gb.Add_Click({ $ToolsUI.UndoPop.IsOpen = $false; Show-CardPicker })
+        $ub = New-Button 'Annuler'; $ub.MinWidth = 80; $ub.Margin = New-Thickness 0 0 6 0; $ub.Add_Click({ Undo-CardHide })
+        $gb = New-Button 'Choisir les cartes'; $gb.MinWidth = 80; $gb.Margin = New-Thickness 0 0 0 0; $gb.Add_Click({ $ToolsUI.UndoPop.IsOpen = $false; Show-CardPicker })
         [void]$sp.Children.Add($ToolsUI.UndoText); [void]$sp.Children.Add($ub); [void]$sp.Children.Add($gb); $bd.Child = $sp; $pp.Child = $bd
         $ToolsUI.UndoPop = $pp
         $ToolsUI.UndoTimer = [Windows.Threading.DispatcherTimer]::new(); $ToolsUI.UndoTimer.Interval = [TimeSpan]::FromSeconds(10)
@@ -318,8 +331,8 @@ function Update-CardSetting {
     $b = $SetUI.CardsBody; if (-not $b) { return }
     $b.Children.Clear()
     $bar = [Windows.Controls.WrapPanel]::new(); $bar.Margin = New-Thickness 46 4 10 14
-    $pk = New-Button 'Personnaliser les onglets et les cartes...' 'PrimaryBtn'; $pk.Height = 30; $pk.Margin = New-Thickness 0 0 8 0; $pk.Add_Click({ Show-CardPicker })
-    $all = New-Button 'Tout réafficher'; $all.Height = 30; $all.Margin = New-Thickness 0 0 8 0; $all.Add_Click({ Show-AllCard })
+    $pk = New-Button 'Personnaliser les onglets et les cartes...' 'PrimaryBtn'; $pk.Margin = New-Thickness 0 0 8 0; $pk.Add_Click({ Show-CardPicker })
+    $all = New-Button 'Tout réafficher'; $all.Margin = New-Thickness 0 0 8 0; $all.Add_Click({ Show-AllCard })
     $SetUI.CardsCount = New-Text '' 'Muted'; $SetUI.CardsCount.VerticalAlignment = 'Center'; $SetUI.CardsCount.Margin = New-Thickness 6 0 0 0
     [void]$bar.Children.Add($pk); [void]$bar.Children.Add($all); [void]$bar.Children.Add($SetUI.CardsCount)
     [void]$b.Children.Add($bar)
@@ -414,7 +427,7 @@ function Update-CardPickerList {
             $row.Tag = @{ C = $c; Movable = $movable }; $row.AllowDrop = $true
             $g = [Windows.Controls.Grid]::new()
             foreach ($w in 'Auto', '*') { $cd = [Windows.Controls.ColumnDefinition]::new(); $cd.Width = $(if ($w -eq '*') { [Windows.GridLength]::new(1, 'Star') } else { [Windows.GridLength]::Auto }); [void]$g.ColumnDefinitions.Add($cd) }
-            $gr = New-Text ([string][char]$(if ($movable) { 0xE76F } else { 0xE72E })); $gr.FontFamily = [Windows.Media.FontFamily]::new('Segoe MDL2 Assets'); $gr.FontSize = 12
+            $gr = New-Text ([string][char]$(if ($movable) { 0xE76F } else { 0xE72E })); $gr.FontFamily = [Windows.Media.FontFamily]::new('Segoe Fluent Icons, Segoe MDL2 Assets'); $gr.FontSize = 12
             $gr.VerticalAlignment = 'Center'; $gr.Margin = New-Thickness 6 0 2 0; $gr.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush')
             [void]$g.Children.Add($gr)
             $hc = [Windows.Controls.Grid]::new(); [Windows.Controls.Grid]::SetColumn($hc, 1); [void]$g.Children.Add($hc)

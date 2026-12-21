@@ -67,40 +67,43 @@ $EnvXaml = @'
         Background="{DynamicResource BgBrush}" Foreground="{DynamicResource FgBrush}" FontFamily="Segoe UI" FontSize="13">
   <Grid Margin="16,12,16,12">
     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-    <!-- haut : 2 portées sur toute la largeur (moitié chacune, texte raccourci si besoin), puis filtre et ajout -->
+    <!-- 2.0 b21 : en-tête comme les pages (titre, rôle, ajout à droite), portées en boutons segmentés à côté de la recherche -->
     <StackPanel Margin="0,0,0,10">
-      <Grid>
-        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="8"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-        <Button x:Name="ScopeU" Style="{DynamicResource ActionBtn}" Height="36" Padding="14,0" MinWidth="0" HorizontalContentAlignment="Left" Tag="on">
-          <DockPanel><TextBlock Text="&#xE77B;" FontFamily="Segoe MDL2 Assets" FontSize="13" VerticalAlignment="Center" Margin="0,0,8,0"/><TextBlock x:Name="ScopeUTxt" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/></DockPanel>
-        </Button>
-        <Button x:Name="ScopeS" Grid.Column="2" Style="{DynamicResource ActionBtn}" Height="36" Padding="14,0" MinWidth="0" HorizontalContentAlignment="Left">
-          <DockPanel><TextBlock Text="&#xE7F4;" FontFamily="Segoe MDL2 Assets" FontSize="13" VerticalAlignment="Center" Margin="0,0,8,0"/><TextBlock x:Name="ScopeSTxt" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/></DockPanel>
-        </Button>
-      </Grid>
-      <Grid Margin="0,8,0,0">
-        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-        <Border x:Name="FindBox" Height="34" CornerRadius="17" Background="{DynamicResource BgBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1.5" VerticalAlignment="Center" Cursor="IBeam">
+      <DockPanel>
+        <Button x:Name="Add" DockPanel.Dock="Right" Style="{DynamicResource PrimaryBtn}" Padding="14,0" VerticalAlignment="Center" Content="Ajouter une variable"/>
+        <StackPanel>
+          <TextBlock Text="Variables d'environnement" FontSize="20" FontWeight="SemiBold"/>
+          <TextBlock Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="0,2,0,0" Text="Chemins et réglages lus par les programmes au lancement : PATH, dossiers temporaires, outils de développement."/>
+        </StackPanel>
+      </DockPanel>
+      <Grid Margin="0,12,0,0">
+        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+        <Border Style="{DynamicResource SegBox}" HorizontalAlignment="Left" Margin="0,0,12,0">
+          <StackPanel Orientation="Horizontal">
+            <Button x:Name="ScopeU" Style="{DynamicResource SegBtn}" Tag="on"><DockPanel><TextBlock Text="&#xE77B;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="13" VerticalAlignment="Center" Margin="0,0,8,0"/><TextBlock x:Name="ScopeUTxt" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/></DockPanel></Button>
+            <Button x:Name="ScopeS" Style="{DynamicResource SegBtn}"><DockPanel><TextBlock Text="&#xE7F4;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="13" VerticalAlignment="Center" Margin="0,0,8,0"/><TextBlock x:Name="ScopeSTxt" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/></DockPanel></Button>
+          </StackPanel>
+        </Border>
+        <Border x:Name="FindBox" Grid.Column="1" Height="32" CornerRadius="16" Background="{DynamicResource BgBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1.5" VerticalAlignment="Center" Cursor="IBeam">
           <Grid>
             <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-            <TextBlock Text="&#xE721;" FontFamily="Segoe MDL2 Assets" FontSize="12" Foreground="{DynamicResource AccentBrush}" Margin="12,0,8,0" VerticalAlignment="Center"/>
+            <TextBlock Text="&#xE721;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" Foreground="{DynamicResource AccentBrush}" Margin="12,0,8,0" VerticalAlignment="Center"/>
             <TextBox x:Name="Find" Grid.Column="1" BorderThickness="0" Background="Transparent" Foreground="{DynamicResource FgBrush}" CaretBrush="{DynamicResource FgBrush}" VerticalAlignment="Center" Margin="0,0,12,0">
               <TextBox.Template><ControlTemplate TargetType="TextBox"><ScrollViewer x:Name="PART_ContentHost" Focusable="False" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden" Background="Transparent"/></ControlTemplate></TextBox.Template>
             </TextBox>
             <TextBlock x:Name="FindHint" Grid.Column="1" Text="Rechercher (nom ou valeur)" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" IsHitTestVisible="False" TextTrimming="CharacterEllipsis"/>
           </Grid>
         </Border>
-        <Button x:Name="Add" Grid.Column="1" Style="{DynamicResource PrimaryBtn}" Height="34" Padding="14,0" Margin="8,0,0,0" Content="Ajouter une variable"/>
       </Grid>
     </StackPanel>
     <!-- portée affichée : bandeau de couleur différente pour l'utilisateur et pour l'ordinateur -->
-    <Border x:Name="Info" Grid.Row="1" Margin="0,0,0,10" Padding="14,8" CornerRadius="6" BorderThickness="4,0,0,0" Background="{DynamicResource PanelBrush}">
+    <Border x:Name="Info" Grid.Row="1" Margin="0,0,0,10" Padding="14,8" CornerRadius="8" BorderThickness="4,0,0,0" Background="{DynamicResource PanelBrush}">
       <StackPanel>
         <TextBlock x:Name="InfoHead" FontWeight="SemiBold" FontSize="14"/>
         <TextBlock x:Name="InfoText" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="0,2,0,0"/>
       </StackPanel>
     </Border>
-    <Border Grid.Row="2" Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="6">
+    <Border Grid.Row="2" Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="10">
       <Grid>
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
         <Grid x:Name="Head" Margin="14,8,28,6">
@@ -175,7 +178,7 @@ function Update-EnvList {
             # dossiers introuvables (souvent laissés par une désinstallation) : retrait en un clic, avec récapitulatif
             $miss = @($v.Value -split ';' | Where-Object { $_ -and $v.Name -ne 'PATHEXT' -and -not (Test-EnvDir $_) })
             if ($miss.Count) {
-                $cl = New-Button ('Retirer les dossiers introuvables ({0})' -f $miss.Count); $cl.Height = 30; $cl.MinWidth = 0; $cl.Padding = New-Thickness 10 0 10 0; $cl.Margin = New-Thickness 0 6 0 2; $cl.HorizontalAlignment = 'Left'
+                $cl = New-Button ('Retirer les dossiers introuvables ({0})' -f $miss.Count); $cl.MinWidth = 0; $cl.Padding = New-Thickness 10 0 10 0; $cl.Margin = New-Thickness 0 6 0 2; $cl.HorizontalAlignment = 'Left'
                 $cl.Tag = @{ P = $path; V = $v }; $cl.Add_Click({ param($s, $e) Remove-EnvMissingDir $s.Tag.P $s.Tag.V }); [void]$vp.Children.Add($cl)
             }
         } else { $t = New-Text $v.Value; $t.TextWrapping = 'Wrap'; $t.FontFamily = [Windows.Media.FontFamily]::new('Consolas'); [void]$vp.Children.Add($t) }

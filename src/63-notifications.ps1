@@ -45,7 +45,7 @@ function Initialize-AppNotifier {
 # moniteur ou la fenêtre Logiciels)
 function Test-AppForeground {
     if ($Window.IsActive -and $Window.WindowState -ne 'Minimized') { return $true }
-    foreach ($w in @($TreeUI.Win, $SoftUI.Win, $EnvUI.Win, $MonUI.Win)) { if ($w -and $w.IsActive -and $w.WindowState -ne 'Minimized') { return $true } }
+    foreach ($w in @($TreeUI.Win, $SoftUI.Win, $EnvUI.Win, $MonUI.Win, $DupUI.Win, $LeftUI.Win, $AvUI.Win)) { if ($w -and $w.IsActive -and $w.WindowState -ne 'Minimized') { return $true } }
     foreach ($o in @($Window.OwnedWindows)) { if ($o.IsActive) { return $true } }
     $false
 }
@@ -74,7 +74,7 @@ $Ui.AutoReboot.Add_Click({ param($s, $e)
 })
 # Alertes du poste en notification Windows (application réduite ou dans la zone de notification) : redémarrage en
 # attente, mises à jour Windows, mises à jour de logiciels, disque presque plein, disque usé ou chaud. Une notification par alerte nouvelle
-# (rien de répété tant que l'alerte reste la même), contrôle toutes les 60 s. Réglage : Paramètres > Fenêtre et notifications.
+# (rien de répété tant que l'alerte reste la même), contrôle toutes les 60 s. Réglage : Paramètres > Général > Fenêtre et zone de notification.
 $AlertSeen = @{}
 function Watch-PcAlert {
     if (-not (Get-AlertOn)) { return }
@@ -122,8 +122,14 @@ function Update-PowerPlanRow {
 }
 function Update-TrayPowerMenu($Item) {
     $Item.DropDownItems.Clear()
-    $out = & "$env:windir\System32\powercfg.exe" /list 2>$null
-    $plans = @(foreach ($l in @($out)) { if ("$l" -match '([0-9a-fA-F-]{36})\s+\((.+?)\)(\s*\*)?') { @{ G = $Matches[1].ToLower(); N = $Matches[2]; On = [bool]$Matches[3] } } })
+    # plans lus par l'API d'alimentation (avant : powercfg /list lancé à chaque ouverture du sous-menu, sur le fil de
+    # l'interface) ; powercfg en secours si le code natif ne répond pas
+    $plans = @()
+    try { $plans = @(foreach ($l in [_OlivM.Alim]::Plans()) { $x = "$l" -split '\|'; if ($x.Count -ge 3) { @{ G = $x[0].ToLower(); N = $x[1]; On = $x[2] -eq '1' } } }) } catch { Write-Ignored 'Plans d''alimentation' $_ }
+    if (-not $plans.Count) {
+        $out = & "$env:windir\System32\powercfg.exe" /list 2>$null
+        $plans = @(foreach ($l in @($out)) { if ("$l" -match '([0-9a-fA-F-]{36})\s+\((.+?)\)(\s*\*)?') { @{ G = $Matches[1].ToLower(); N = $Matches[2]; On = [bool]$Matches[3] } } })
+    }
     $h = $Item.DropDownItems.Add('Plan'); $h.Enabled = $false
     foreach ($p in $plans) {
         $mi = [System.Windows.Forms.ToolStripMenuItem]::new($p.N); $mi.Checked = $p.On; $mi.Tag = $p

@@ -8,6 +8,9 @@ $Ui.SpaceBtn.Add_Click({
 $Ui.DupBtn.Add_Click({
     try { Show-DupFinder } catch { Write-UiLog "Fichiers en double : $($_.Exception.Message)" 'ERROR'; Show-Info "Ouverture de la recherche de doublons impossible.`n`n$($_.Exception.Message)" 'Error' }
 })
+$Ui.LeftBtn.Add_Click({
+    try { Show-LeftFinder $null } catch { Write-UiLog "Restes de logiciels : $($_.Exception.Message)" 'ERROR'; Show-Info "Ouverture de la recherche des restes impossible.`n`n$($_.Exception.Message)" 'Error' }
+})
 $Ui.PersoRestore.Add_Click({ Request-Task 'RestorePoint' })
 # redémarrage de l'Explorateur : arrêt puis attente de sa relance par Windows (AutoRestartShell), vérifiée toutes les
 # 250 ms pendant 6 s au plus par un minuteur (l'interface reste utilisable, fin dès que l'Explorateur est revenu)
@@ -105,9 +108,8 @@ $AbortClick = {
         $Sync.Cancel = $true
         $Sync.Status = 'Arrêt après la tâche en cours...'
     }
-    $Ui.AbortBtn.IsEnabled = $false; $Ui.StopBtn.IsEnabled = $false
+    $Ui.StopBtn.IsEnabled = $false
 }
 $Ui.StopBtn.Add_Click($AbortClick)
 $Ui.FooterClose.Add_Click({ $Sync.FooterKeep = $false; Update-Footer })
-$Ui.AbortBtn.Add_Click($AbortClick)
 

@@ -8,7 +8,7 @@ function New-ScreenCard {
     $ScreenUI.Body = [Windows.Controls.StackPanel]::new(); $ScreenUI.Body.Margin = New-Thickness 38 0 10 10
     [void]$c.Body.Children.Add($ScreenUI.Body)
     [void](Add-CardIcon $c 0xE72C 'Actualiser' { Update-ScreenCard })
-    [void]$Ui.HwLeft.Children.Add($c.Card)
+    $Ui.HwWide.Child = $c.Card
     Update-ScreenCard
 }
 # nom lu par WMI (WmiMonitorID) gardé pour la session par identifiant d'écran (un nom ne change pas) : requête faite au
@@ -61,7 +61,7 @@ function Update-ScreenCard {
         $tp = [Windows.Controls.StackPanel]::new(); $tp.Orientation = 'Horizontal'; $tp.Margin = New-Thickness 0 0 0 8
         $tl = New-Text 'Plusieurs écrans' 'Muted'; $tl.VerticalAlignment = 'Center'; $tl.Margin = New-Thickness 0 0 12 0; [void]$tp.Children.Add($tl)
         foreach ($o in @(@($false, 'Étendre'), @($true, 'Dupliquer'))) {
-            $tb = New-Button $o[1]; $tb.Height = 30; $tb.Padding = New-Thickness 14 0 14 0; $tb.Margin = New-Thickness 0 0 6 0; $tb.Tag = @{ Clone = $o[0]; Cur = $o[0] -eq $clone }
+            $tb = New-Button $o[1]; $tb.Padding = New-Thickness 14 0 14 0; $tb.Margin = New-Thickness 0 0 6 0; $tb.Tag = @{ Clone = $o[0]; Cur = $o[0] -eq $clone }
             if ($o[0] -eq $clone) { $tb.Style = $Window.FindResource('PrimaryBtn'); $tb.ToolTip = 'Mode actuel' }
             # mode déjà en place : rien d'appliqué (avant : appliqué, puis « retour » au mode opposé sans confirmation)
             $tb.Add_Click({ param($b, $e) if ($b.Tag.Cur) { Show-Toast ('Écrans : mode « {0} » déjà en place.' -f $b.Content) } else { Set-ScreenTopology ([bool]$b.Tag.Clone) } })
@@ -69,33 +69,53 @@ function Update-ScreenCard {
         }
         [void]$b.Children.Add($tp)
     }
+    # 2.0 b12 : disposition à gauche, réglages de l'écran choisi à droite (l'un sous l'autre sous 720 px)
+    $split = [Windows.Controls.Grid]::new()
+    foreach ($w in 1, 24, 1) { $cd = [Windows.Controls.ColumnDefinition]::new(); $cd.Width = $(if ($w -eq 24) { [Windows.GridLength]::new(24) } else { [Windows.GridLength]::new(1, 'Star') }); [void]$split.ColumnDefinitions.Add($cd) }
+    foreach ($i in 0, 1) { $rd = [Windows.Controls.RowDefinition]::new(); $rd.Height = [Windows.GridLength]::Auto; [void]$split.RowDefinitions.Add($rd) }
+    $lp = [Windows.Controls.StackPanel]::new(); $rp = [Windows.Controls.StackPanel]::new()
+    [void]$split.Children.Add($lp); [void]$split.Children.Add($rp)
+    $split.Add_SizeChanged({ param($s, $e) Set-ScreenSplit $s ($e.NewSize.Width -lt 720) })
+    Set-ScreenSplit $split $false
+    [void]$b.Children.Add($split); $b = $lp
     # zone de disposition
-    $bd = [Windows.Controls.Border]::new(); $bd.CornerRadius = [Windows.CornerRadius]::new(8); $bd.Height = 220; $bd.Margin = New-Thickness 0 2 0 8; $bd.BorderThickness = New-Thickness 1 1 1 1
+    # 2.0 : un seul écran, rien à disposer : zone basse (130 px au lieu de 220) et consigne sans glisser-déposer
+    $bd = [Windows.Controls.Border]::new(); $bd.CornerRadius = [Windows.CornerRadius]::new(8); $bd.Height = $(if (@($ScreenUI.Cur).Count -gt 1) { 220 } else { 170 }); $bd.Margin = New-Thickness 0 2 0 8; $bd.BorderThickness = New-Thickness 1 1 1 1
     $bd.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'BgBrush'); $bd.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'LineBrush')
     $cv = [Windows.Controls.Canvas]::new(); $cv.ClipToBounds = $true; $bd.Child = $cv; $ScreenUI.Canvas = $cv
     $cv.Add_SizeChanged({ Show-ScreenLayout })
     [void]$b.Children.Add($bd)
-    $hint = New-Text 'Glisser un écran pour changer sa place, cliquer dessus pour le régler, clic droit pour dupliquer ou déconnecter.' 'Muted'; $hint.Margin = New-Thickness 2 0 0 8
+    $hint = New-Text $(if (@($ScreenUI.Cur).Count -gt 1) { 'Glisser un écran pour changer sa place, cliquer dessus pour le régler, clic droit pour dupliquer ou déconnecter.' } else { 'Un seul écran branché : ses réglages sont à côté (en dessous si la fenêtre est étroite).' }) 'Muted'; $hint.Margin = New-Thickness 2 0 0 8
     [void]$b.Children.Add($hint)
-    # réglages de l'écran sélectionné
+    # réglages de l'écran sélectionné (colonne de droite)
+    $b = $rp
     $ScreenUI.Detail = [Windows.Controls.StackPanel]::new(); [void]$b.Children.Add($ScreenUI.Detail)
     $bar = [Windows.Controls.StackPanel]::new(); $bar.Orientation = 'Horizontal'; $bar.Margin = New-Thickness 0 10 0 0
-    $ScreenUI.Apply = New-Button 'Appliquer'; $ScreenUI.Apply.Style = $Window.FindResource('PrimaryBtn'); $ScreenUI.Apply.Height = 30; $ScreenUI.Apply.Padding = New-Thickness 14 0 14 0
+    $ScreenUI.Apply = New-Button 'Appliquer'; $ScreenUI.Apply.Style = $Window.FindResource('PrimaryBtn'); $ScreenUI.Apply.Padding = New-Thickness 14 0 14 0
     $ScreenUI.Apply.Add_Click({ Invoke-ScreenApply }); [void]$bar.Children.Add($ScreenUI.Apply)
-    $idb = New-Button 'Identifier'; $idb.Height = 30; $idb.Padding = New-Thickness 12 0 12 0; $idb.Margin = New-Thickness 0 0 6 0
+    $idb = New-Button 'Identifier'; $idb.Padding = New-Thickness 12 0 12 0; $idb.Margin = New-Thickness 0 0 6 0
     $idb.ToolTip = 'Affiche le numéro de chaque écran en grand sur l''écran lui-même, 3 secondes.'
     $idb.Add_Click({ Show-ScreenIdentify }); $ScreenUI.Apply.Margin = New-Thickness 0 0 0 0; [void]$bar.Children.Insert(0, $idb)
-    $ScreenUI.Undo = New-Button 'Annuler les changements'; $ScreenUI.Undo.Height = 30; $ScreenUI.Undo.Padding = New-Thickness 12 0 12 0; $ScreenUI.Undo.Margin = New-Thickness 6 0 0 0
+    $ScreenUI.Undo = New-Button 'Annuler les changements'; $ScreenUI.Undo.Padding = New-Thickness 12 0 12 0; $ScreenUI.Undo.Margin = New-Thickness 6 0 0 0
     $ScreenUI.Undo.Add_Click({ Update-ScreenCard }); [void]$bar.Children.Add($ScreenUI.Undo)
     [void]$b.Children.Add($bar)
     # éclairage nocturne : fenêtre de l'application (76d-eclairage-nocturne.ps1)
     $nl = [Windows.Controls.StackPanel]::new(); $nl.Orientation = 'Horizontal'; $nl.Margin = New-Thickness 0 12 0 0
     $nt = New-Text 'Éclairage nocturne (activation, intensité, horaires)' 'Muted'; $nt.VerticalAlignment = 'Center'; $nt.Margin = New-Thickness 0 0 12 0; [void]$nl.Children.Add($nt)
-    $nb = New-Button 'Régler l''éclairage'; $nb.Height = 30; $nb.Padding = New-Thickness 12 0 12 0; $nb.ToolTip = 'Activation, intensité et horaires de l''éclairage nocturne'
+    $nb = New-Button 'Régler l''éclairage'; $nb.Padding = New-Thickness 12 0 12 0; $nb.ToolTip = 'Activation, intensité et horaires de l''éclairage nocturne'
     $nb.Add_Click({ Show-NightLightWindow }); [void]$nl.Children.Add($nb)
     [void]$b.Children.Add($nl)
     Show-ScreenLayout; Show-ScreenDetail; Update-ScreenDirty
     Start-ScreenBrightRead
+}
+# Écrans : 2 colonnes (disposition | réglages) ou l'une sous l'autre
+function Set-ScreenSplit($G, [bool]$Stack) {
+    if ($G.Tag -eq $Stack) { return }; $G.Tag = $Stack
+    $G.ColumnDefinitions[1].Width = [Windows.GridLength]::new($(if ($Stack) { 0 } else { 24 }))
+    $G.ColumnDefinitions[2].Width = $(if ($Stack) { [Windows.GridLength]::new(0) } else { [Windows.GridLength]::new(1, 'Star') })
+    $r = $G.Children[1]
+    [Windows.Controls.Grid]::SetColumn($r, $(if ($Stack) { 0 } else { 2 })); [Windows.Controls.Grid]::SetRow($r, $(if ($Stack) { 1 } else { 0 }))
+    $r.Margin = New-Thickness 0 $(if ($Stack) { 8 } else { 0 }) 0 0
 }
 # rectangles à l'échelle de l'ensemble des écrans, centrés dans la zone
 function Show-ScreenLayout {
@@ -132,8 +152,12 @@ function Show-ScreenLayout {
             $d = $ScreenUI.Drag; if (-not $d -or $d.El -ne $o) { return }
             $p = $e.GetPosition($ScreenUI.Canvas); $dx = $p.X - $d.P0.X; $dy = $p.Y - $d.P0.Y
             if ([math]::Abs($dx) + [math]::Abs($dy) -gt 3) { $d.Moved = $true }
-            [Windows.Controls.Canvas]::SetLeft($o, $d.L0 + $dx); [Windows.Controls.Canvas]::SetTop($o, $d.T0 + $dy)
             $k = $ScreenUI.K; $S = $d.S
+            # 2.0 b13 : aimant : bord ou milieu aligné sur celui d'un autre écran à moins de 10 px affichés, repère tracé
+            $fx = ($d.L0 + $dx - 2 - $ScreenUI.OX) / $k; $fy = ($d.T0 + $dy - 2 - $ScreenUI.OY) / $k
+            $m = Get-ScreenMagnet $fx $fy $S.W $S.H @($ScreenUI.Cur | Where-Object { $_.Dev -ne $S.Dev }) (10 / $k)
+            [Windows.Controls.Canvas]::SetLeft($o, $ScreenUI.OX + $m.X * $k + 2); [Windows.Controls.Canvas]::SetTop($o, $ScreenUI.OY + $m.Y * $k + 2)
+            Show-ScreenGuide $m
             $cx = ([Windows.Controls.Canvas]::GetLeft($o) - 2 - $ScreenUI.OX) / $k + $S.W / 2; $cy = ([Windows.Controls.Canvas]::GetTop($o) - 2 - $ScreenUI.OY) / $k + $S.H / 2
             foreach ($x in @($ScreenUI.Cur | Where-Object { $_.Dev -ne $S.Dev })) {
                 if ($cx -ge $x.X -and $cx -lt $x.X + $x.W -and $cy -ge $x.Y -and $cy -lt $x.Y + $x.H) {
@@ -146,6 +170,7 @@ function Show-ScreenLayout {
             } })
         $r.Add_MouseLeftButtonUp({ param($o, $e)
             $d = $ScreenUI.Drag; $ScreenUI.Drag = $null; $o.ReleaseMouseCapture(); if (-not $d) { return }
+            Show-ScreenGuide $null
             if ($d.Moved -and @($ScreenUI.Cur).Count -gt 1) {
                 $k = $ScreenUI.K
                 $x = [int][math]::Round(([Windows.Controls.Canvas]::GetLeft($o) - 2 - $ScreenUI.OX) / $k); $y = [int][math]::Round(([Windows.Controls.Canvas]::GetTop($o) - 2 - $ScreenUI.OY) / $k)
@@ -169,6 +194,40 @@ function Show-ScreenLayout {
 # droite, au-dessus ou en dessous de chaque autre écran, décalage le long du bord gardé (aligné s'il est à moins de 1 %
 # de la taille de l'écran), écarté si elle chevauche un autre écran. Comme Windows : jamais un écran sur un autre, jamais
 # un écran détaché des autres
+# aimant (2.0 b13) : sur chaque axe, bord gauche / milieu / bord droit de l'écran déplacé comparés aux bords et au milieu
+# des autres écrans ; le plus proche à moins de $T (pixels du bureau) l'emporte. Renvoie X, Y et la ligne d'alignement
+# (GX, GY : coordonnée du repère, $null si rien n'est aligné sur cet axe).
+function Get-ScreenMagnet([double]$X, [double]$Y, [double]$W, [double]$H, $Others, [double]$T) {
+    $r = @{ X = $X; Y = $Y; GX = $null; GY = $null }
+    foreach ($ax in 'X', 'Y') {
+        $p = $(if ($ax -eq 'X') { $X } else { $Y }); $sz = $(if ($ax -eq 'X') { $W } else { $H }); $best = $T + 1
+        foreach ($o in @($Others)) {
+            $op = [double]$(if ($ax -eq 'X') { $o.X } else { $o.Y }); $os = [double]$(if ($ax -eq 'X') { $o.W } else { $o.H })
+            foreach ($tg in @($op, ($op + $os / 2), ($op + $os))) {
+                foreach ($off in @(0, ($sz / 2), $sz)) {
+                    $dd = [math]::Abs(($p + $off) - $tg)
+                    if ($dd -le $T -and $dd -lt $best) { $best = $dd; $r[$ax] = $tg - $off; $r["G$ax"] = $tg }
+                }
+            }
+        }
+    }
+    $r
+}
+# repères d'alignement de l'aimant : une ligne verticale et une horizontale sur la zone, masquées sans alignement
+function Show-ScreenGuide($M) {
+    $cv = $ScreenUI.Canvas; if (-not $cv) { return }
+    if (-not $ScreenUI.Guide -or -not $cv.Children.Contains($ScreenUI.Guide.V)) {
+        $ScreenUI.Guide = @{}
+        foreach ($n in 'V', 'H') {
+            $ln = [Windows.Shapes.Rectangle]::new(); $ln.IsHitTestVisible = $false; $ln.Visibility = 'Collapsed'; $ln.SetResourceReference([Windows.Shapes.Shape]::FillProperty, 'HeadBrush')
+            if ($n -eq 'V') { $ln.Width = 1.5; $ln.Height = $cv.ActualHeight } else { $ln.Height = 1.5; $ln.Width = $cv.ActualWidth }
+            [Windows.Controls.Panel]::SetZIndex($ln, 20); [void]$cv.Children.Add($ln); $ScreenUI.Guide[$n] = $ln
+        }
+    }
+    $g = $ScreenUI.Guide; $k = $ScreenUI.K
+    if ($M -and $null -ne $M.GX) { [Windows.Controls.Canvas]::SetLeft($g.V, $ScreenUI.OX + $M.GX * $k); [Windows.Controls.Canvas]::SetTop($g.V, 0); $g.V.Visibility = 'Visible' } else { $g.V.Visibility = 'Collapsed' }
+    if ($M -and $null -ne $M.GY) { [Windows.Controls.Canvas]::SetTop($g.H, $ScreenUI.OY + $M.GY * $k); [Windows.Controls.Canvas]::SetLeft($g.H, 0); $g.H.Visibility = 'Visible' } else { $g.H.Visibility = 'Collapsed' }
+}
 # écrans tous sur une même rangée (chacun partage une bande verticale avec les autres) : remis côte à côte dans l'ordre
 # de gauche à droite, sans trou ni chevauchement, à partir du plus à gauche
 function Compress-ScreenRow {
@@ -209,8 +268,8 @@ function Set-ScreenSnap($S) {
     $x0 = $S.X; $y0 = $S.Y; $best = $null; $bd = [double]::MaxValue
     foreach ($o in $others) {
         # décalage le long du bord : borné pour garder au moins 1 pixel de bord commun, aligné si proche
-        $yy = [int][math]::Max($o.Y - $S.H + 1, [math]::Min($o.Y + $o.H - 1, $y0)); if ([math]::Abs($yy - $o.Y) -lt $S.H * 0.01) { $yy = $o.Y }
-        $xx = [int][math]::Max($o.X - $S.W + 1, [math]::Min($o.X + $o.W - 1, $x0)); if ([math]::Abs($xx - $o.X) -lt $S.W * 0.01) { $xx = $o.X }
+        $yy = [int][math]::Max($o.Y - $S.H + 1, [math]::Min($o.Y + $o.H - 1, $y0)); if ([math]::Abs($yy - $o.Y) -lt $S.H * 0.05) { $yy = $o.Y } elseif ([math]::Abs(($yy + $S.H) - ($o.Y + $o.H)) -lt $S.H * 0.05) { $yy = $o.Y + $o.H - $S.H }
+        $xx = [int][math]::Max($o.X - $S.W + 1, [math]::Min($o.X + $o.W - 1, $x0)); if ([math]::Abs($xx - $o.X) -lt $S.W * 0.05) { $xx = $o.X } elseif ([math]::Abs(($xx + $S.W) - ($o.X + $o.W)) -lt $S.W * 0.05) { $xx = $o.X + $o.W - $S.W }
         $cands = @(@(($o.X + $o.W), $yy), @(($o.X - $S.W), $yy), @($xx, ($o.Y + $o.H)), @($xx, ($o.Y - $S.H)),
                    @(($o.X + $o.W), $o.Y), @(($o.X - $S.W), $o.Y), @($o.X, ($o.Y + $o.H)), @($o.X, ($o.Y - $S.H)))
         foreach ($c in $cands) {
@@ -265,7 +324,14 @@ function Show-ScreenDetail {
         $ht.ToolTip = 'Couleurs et luminosité étendues (jeux, vidéos HDR). Peut ternir le Bureau sur un écran peu lumineux.'
         $ht.Add_Click({ param($o, $e) $rc = -1; try { $rc = [_OlivM.Ecrans]::SetHdr($o.Tag.Dev, [bool]$o.IsChecked) } catch { Write-Ignored 'HDR' $_ }
             if ($rc -eq 0) { Write-UiLog ('Écran {0} : HDR {1}.' -f $o.Tag.Num, $(if ($o.IsChecked) { 'activé' } else { 'désactivé' })) 'OK' } else { Write-UiLog "Écran $($o.Tag.Num) : HDR refusé (code $rc)." 'ERROR'; Show-Info "Windows a refusé de changer le HDR (code $rc)." 'Error' }
-            Show-ScreenDetail })
+            # état relu (avant : fiche en cache redessinée, interrupteur revenu à l'ancien état) ; Windows applique le HDR
+            # avec un léger retard : nouvelle lecture 800 ms après
+            $dev = $o.Tag.Dev
+            if ($ScreenUI.Info.ContainsKey($dev)) { $ScreenUI.Info.Remove($dev) }
+            Show-ScreenDetail
+            $ht2 = [Windows.Threading.DispatcherTimer]::new(); $ht2.Interval = [TimeSpan]::FromMilliseconds(800); $ht2.Tag = $dev
+            $ht2.Add_Tick({ param($s, $e) $s.Stop(); try { if ($ScreenUI.Info.ContainsKey($s.Tag)) { $ScreenUI.Info.Remove($s.Tag) }; Show-ScreenDetail } catch { Write-Ignored 'HDR (état relu)' $_ } })
+            $ht2.Start() })
         [Windows.Controls.Grid]::SetRow($ht, 5); [Windows.Controls.Grid]::SetColumn($ht, 1); [void]$g.Children.Add($ht)
     }
     # luminosité : écran externe par DDC/CI, écran intégré (portable) par WMI ; ligne absente si l'écran ne la donne pas
@@ -276,10 +342,17 @@ function Show-ScreenDetail {
         $sl = [Windows.Controls.Slider]::new(); $sl.Minimum = 0; $sl.Maximum = 100; $sl.Value = $br; $sl.Width = 240; $sl.HorizontalAlignment = 'Left'; $sl.Margin = New-Thickness 0 5 0 5
         $sl.IsSnapToTickEnabled = $true; $sl.TickFrequency = 5; $sl.IsMoveToPointEnabled = $true; $sl.Tag = @{ S = $s; Int = $int }
         $sl.ToolTip = $(if ($int) { 'Luminosité de l''écran intégré.' } else { 'Luminosité réglée dans l''écran par son câble (DDC/CI) : à activer dans le menu de l''écran si rien ne change.' })
-        # appliquée au relâchement (DDC/CI lent : une commande par cran figeait la fenêtre)
-        $sl.Add_PreviewMouseLeftButtonUp({ param($o, $e) Set-ScreenBrightness $o.Tag ([int]$o.Value) })
-        $sl.Add_KeyUp({ param($o, $e) Set-ScreenBrightness $o.Tag ([int]$o.Value) })
-        [Windows.Controls.Grid]::SetRow($sl, 6); [Windows.Controls.Grid]::SetColumn($sl, 1); [void]$g.Children.Add($sl)
+        # 2.0 b21 : appliquée en suivant le curseur (souris, clavier, clic sur la piste), 300 ms après le dernier mouvement
+        # (DDC/CI lent : pas une commande par cran) ; valeur en % à côté, confirmation à l'application (avant : au relâchement
+        # seulement, sans retour)
+        $sp = [Windows.Controls.StackPanel]::new(); $sp.Orientation = 'Horizontal'
+        $pc = New-Text ('{0} %' -f [int]$br); $pc.VerticalAlignment = 'Center'; $pc.Margin = New-Thickness 12 0 0 0; $pc.MinWidth = 44
+        $tm = [Windows.Threading.DispatcherTimer]::new(); $tm.Interval = [TimeSpan]::FromMilliseconds(300)
+        $sl.Tag.Pc = $pc; $sl.Tag.Tm = $tm; $tm.Tag = $sl
+        $tm.Add_Tick({ param($s, $e) $s.Stop(); $o = $s.Tag; Set-ScreenBrightness $o.Tag ([int]$o.Value) })
+        $sl.Add_ValueChanged({ param($o, $e) $o.Tag.Pc.Text = '{0} %' -f [int]$o.Value; if ($o.IsLoaded) { $o.Tag.Tm.Stop(); $o.Tag.Tm.Start() } })
+        [void]$sp.Children.Add($sl); [void]$sp.Children.Add($pc)
+        [Windows.Controls.Grid]::SetRow($sp, 6); [Windows.Controls.Grid]::SetColumn($sp, 1); [void]$g.Children.Add($sp)
     }
     $max = @($modes | Sort-Object { $_.W * $_.H } -Descending)[0]
     # dimensions en paysage de l'écran (largeur et hauteur permutées en portrait) pour les comparer aux modes de l'écran
@@ -336,8 +409,8 @@ function Confirm-ScreenKeep {
     $h = New-Text 'Conserver ces paramètres d''affichage ?'; $h.FontSize = 16; $h.FontWeight = [Windows.FontWeights]::SemiBold; [void]$sp.Children.Add($h)
     $t = New-Text '' 'Muted'; $t.Margin = New-Thickness 0 8 0 14; [void]$sp.Children.Add($t)
     $bp = [Windows.Controls.StackPanel]::new(); $bp.Orientation = 'Horizontal'; $bp.HorizontalAlignment = 'Right'; [void]$sp.Children.Add($bp)
-    $k = New-Button 'Conserver'; $k.Style = $Window.FindResource('PrimaryBtn'); $k.Height = 30; $k.Padding = New-Thickness 14 0 14 0; $k.Add_Click({ param($o, $e) [Windows.Window]::GetWindow($o).DialogResult = $true })
-    $r = New-Button 'Rétablir'; $r.Height = 30; $r.Padding = New-Thickness 14 0 14 0; $r.Margin = New-Thickness 8 0 0 0; $r.IsCancel = $true; $r.Add_Click({ param($o, $e) [Windows.Window]::GetWindow($o).DialogResult = $false })
+    $k = New-Button 'Conserver'; $k.Style = $Window.FindResource('PrimaryBtn'); $k.Padding = New-Thickness 14 0 14 0; $k.Add_Click({ param($o, $e) [Windows.Window]::GetWindow($o).DialogResult = $true })
+    $r = New-Button 'Rétablir'; $r.Padding = New-Thickness 14 0 14 0; $r.Margin = New-Thickness 8 0 0 0; $r.IsCancel = $true; $r.Add_Click({ param($o, $e) [Windows.Window]::GetWindow($o).DialogResult = $false })
     [void]$bp.Children.Add($k); [void]$bp.Children.Add($r)
     $st = @{ N = 15; T = $t; W = $w }
     $t.Text = "Retour aux anciens paramètres dans $($st.N) s."
@@ -428,10 +501,16 @@ function Invoke-ScreenAction($A) {
 function Set-ScreenBrightness($T, [int]$V) {
     $ok = $false
     try {
-        if ($T.Int) { Invoke-CimMethod -Namespace root\wmi -ClassName WmiMonitorBrightnessMethods -MethodName WmiSetBrightness -Arguments @{ Timeout = [uint32]1; Brightness = [byte]$V } -ErrorAction Stop | Out-Null; $ok = $true }
+        # écran intégré : méthode de l'instance de l'écran (2.0 b21 ; avant : appelée sur la classe, refusée par Windows
+        # « Paramètre(s) de méthode non valide » : la luminosité d'un portable ne changeait jamais)
+        if ($T.Int) {
+            $m = @(Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorBrightnessMethods -ErrorAction Stop | Where-Object { $_.Active })
+            if (-not $m.Count) { $m = @(Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorBrightnessMethods -ErrorAction Stop) }
+            foreach ($x in $m) { Invoke-CimMethod -InputObject $x -MethodName WmiSetBrightness -Arguments @{ Timeout = [uint32]1; Brightness = [byte]$V } -ErrorAction Stop | Out-Null; $ok = $true }
+        }
         else { $ok = [_OlivM.Ecrans]::SetBrightness($T.S.Dev, $V) }
     } catch { Write-Ignored 'Luminosité' $_ }
-    if ($ok) { if ($ScreenUI.Bright[$T.S.Dev]) { $ScreenUI.Bright[$T.S.Dev].V = $V }; Write-UiLog ('Écran {0} : luminosité {1} %.' -f $T.S.Num, $V) 'OK' } else { Write-UiLog "Écran $($T.S.Num) : luminosité refusée par l'écran." 'WARN' }
+    if ($ok) { if ($ScreenUI.Bright[$T.S.Dev]) { $ScreenUI.Bright[$T.S.Dev].V = $V }; Write-UiLog ('Écran {0} : luminosité {1} %.' -f $T.S.Num, $V) 'OK'; Show-Toast ('Luminosité : {0} %' -f $V) } else { Show-Toast 'Luminosité refusée par l''écran' $false; Write-UiLog "Écran $($T.S.Num) : luminosité refusée par l'écran." 'WARN' }
 }
 
 function Get-ScreenInfo($S) {

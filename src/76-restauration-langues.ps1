@@ -97,7 +97,7 @@ function New-LangCard {
     $c = New-Card 'Langues' 'Langues, dispositions de clavier et formats' ([string][char]0xE775)
     $LangUI.Body = [Windows.Controls.StackPanel]::new(); $LangUI.Body.Margin = New-Thickness 38 0 10 8
     [void]$c.Body.Children.Add($LangUI.Body)
-    [void]$Ui.HwRight.Children.Add($c.Card)
+    [void]$Ui.HwLeft.Children.Add($c.Card)
     Update-LangCard
 }
 function Update-LangCard {
@@ -127,21 +127,21 @@ function Update-LangCard {
         if ($i -eq 0) {
             # ajout d'un clavier : sur la ligne de la langue principale, à côté de ses claviers
             $bp0 = [Windows.Controls.StackPanel]::new(); $bp0.Orientation = 'Horizontal'
-            $al = New-Button 'Ajouter une langue'; $al.Height = 30; $al.Padding = New-Thickness 10 0 10 0; $al.Margin = New-Thickness 0 0 6 0
+            $al = New-Button 'Ajouter une langue'; $al.Padding = New-Thickness 10 0 10 0; $al.Margin = New-Thickness 0 0 6 0
             $al.Add_Click({ param($s, $e) Show-AddLanguageMenu $s }); [void]$bp0.Children.Add($al)
-            $ab = New-Button 'Ajouter un clavier'; $ab.Height = 30; $ab.Padding = New-Thickness 10 0 10 0
+            $ab = New-Button 'Ajouter un clavier'; $ab.Padding = New-Thickness 10 0 10 0
             $ab.Add_Click({ param($s, $e) Show-AddKeyboardMenu $s }); [void]$bp0.Children.Add($ab)
             [Windows.Controls.Grid]::SetColumn($bp0, 1); [void]$g.Children.Add($bp0)
         }
         if ($i -gt 0) {
-            $rb = New-Button 'Retirer la langue'; $rb.Height = 30; $rb.Padding = New-Thickness 10 0 10 0; $rb.Tag = "$($l.LanguageTag)"
+            $rb = New-Button 'Retirer la langue'; $rb.Padding = New-Thickness 10 0 10 0; $rb.Tag = "$($l.LanguageTag)"
             $rb.ToolTip = 'Retire cette langue et ses claviers de la liste des langues du compte (Paramètres > Langue et région) : elle n''apparaît plus dans le sélecteur de clavier (Win + Espace). Les applications ne sont pas touchées.'
             $rb.Add_Click({ param($s, $e) Remove-UserLanguage "$($s.Tag)" $null })
             $rb.Resources['Hl'] = $blk
             $rb.Add_MouseEnter({ param($s, $e) $s.Resources['Hl'].SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'HoverBrush') })
             $rb.Add_MouseLeave({ param($s, $e) $s.Resources['Hl'].Background = $null })
             $bp1 = [Windows.Controls.StackPanel]::new(); $bp1.Orientation = 'Horizontal'
-            $pb = New-Button 'Mettre en principale'; $pb.Height = 30; $pb.Padding = New-Thickness 10 0 10 0; $pb.Margin = New-Thickness 0 0 6 0; $pb.Tag = "$($l.LanguageTag)"
+            $pb = New-Button 'Mettre en principale'; $pb.Padding = New-Thickness 10 0 10 0; $pb.Margin = New-Thickness 0 0 6 0; $pb.Tag = "$($l.LanguageTag)"
             $pb.ToolTip = 'Place cette langue en tête : langue préférée des applications et, si son pack d''affichage est installé, langue de Windows à la prochaine ouverture de session.'
             $pb.Add_Click({ param($s, $e) Set-PrimaryUserLanguage "$($s.Tag)" }); [void]$bp1.Children.Add($pb)
             $pb.Resources['Hl'] = $blk
@@ -238,7 +238,7 @@ function Add-OfficeLangSection($B) {
     $langs = Get-OfficeLang; if (-not $langs.Count) { return }
     $ui = Get-OfficeUiLang $langs
     $hg = New-LangRow $B 'Office' $true; $hg.Margin = New-Thickness 8 14 8 2
-    $oa = New-Button $(if ($LangUI.OffBusy -and $Sync.OffLangReq.Mode -eq 'Add') { 'Ajout en cours...' } else { 'Ajouter une langue à Office' }); $oa.Height = 30; $oa.Padding = New-Thickness 10 0 10 0; $oa.IsEnabled = -not $LangUI.OffBusy
+    $oa = New-Button $(if ($LangUI.OffBusy -and $Sync.OffLangReq.Mode -eq 'Add') { 'Ajout en cours...' } else { 'Ajouter une langue à Office' }); $oa.Padding = New-Thickness 10 0 10 0; $oa.IsEnabled = -not $LangUI.OffBusy
     $oa.Tag = @($langs.Keys); $oa.ToolTip = 'Pack de langue Office (interface, aide, vérification) téléchargé chez Microsoft et ajouté à tous les produits Office installés, même version.'
     $oa.Add_Click({ param($s, $e) Show-LangPickMenu $s @($s.Tag) { param($T) Add-OfficeLang $T } })
     [Windows.Controls.Grid]::SetColumn($oa, 1); [void]$hg.Children.Add($oa)
@@ -255,10 +255,10 @@ function Add-OfficeLangSection($B) {
         if (-not $isUi) {
             # autre langue : passage en langue d'affichage, ou retrait (jamais la langue d'affichage en cours)
             $bp = [Windows.Controls.StackPanel]::new(); $bp.Orientation = 'Horizontal'
-            $db = New-Button ('Afficher Office en ' + ((Get-CultureName $l) -replace '\s*\(.*$', '')); $db.Height = 30; $db.Padding = New-Thickness 10 0 10 0; $db.Tag = $l; $db.IsEnabled = -not $LangUI.OffBusy
+            $db = New-Button ('Afficher Office en ' + ((Get-CultureName $l) -replace '\s*\(.*$', '')); $db.Padding = New-Thickness 10 0 10 0; $db.Tag = $l; $db.IsEnabled = -not $LangUI.OffBusy
             $db.Add_Click({ param($s, $e) Set-OfficeUiLang "$($s.Tag)" })
             [void]$bp.Children.Add($db)
-            $rb = New-Button $(if ($LangUI.OffBusy -eq $l) { 'Retrait en cours...' } else { 'Retirer cette langue' }); $rb.Height = 30; $rb.Padding = New-Thickness 10 0 10 0; $rb.Margin = New-Thickness 0 0 0 0
+            $rb = New-Button $(if ($LangUI.OffBusy -eq $l) { 'Retrait en cours...' } else { 'Retirer cette langue' }); $rb.Padding = New-Thickness 10 0 10 0; $rb.Margin = New-Thickness 0 0 0 0
             $rb.Tag = @{ L = $l; P = @($langs[$l]) }; $rb.IsEnabled = -not $LangUI.OffBusy
             $rb.Add_Click({ param($s, $e) Remove-OfficeLang $s.Tag.L $s.Tag.P })
             [void]$bp.Children.Add($rb)
@@ -530,7 +530,7 @@ function Add-WinLangSection($B, $List) {
     $r.Children[0].ToolTip = 'Langue des menus et fenêtres de Windows. Un changement prend effet à la prochaine ouverture de session.'
     # installation proposée seulement une fois les packs lus (pas sur la valeur provisoire)
     if ($read -and $first -and -not (Test-WinLangPack $first) -and (Get-Command Install-Language -ErrorAction SilentlyContinue)) {
-        $ib = New-Button $(if ($BgJobs.ContainsKey('WinLang')) { 'Installation en cours...' } else { "Installer le pack d'affichage ($first)" }); $ib.Height = 30; $ib.Padding = New-Thickness 10 0 10 0
+        $ib = New-Button $(if ($BgJobs.ContainsKey('WinLang')) { 'Installation en cours...' } else { "Installer le pack d'affichage ($first)" }); $ib.Padding = New-Thickness 10 0 10 0
         $ib.IsEnabled = -not $BgJobs.ContainsKey('WinLang'); $ib.Tag = $first
         $ib.ToolTip = 'Télécharge le pack d''affichage de la langue principale chez Microsoft (Windows Update) et en fait la langue de Windows à la prochaine ouverture de session. Plusieurs minutes.'
         $ib.Add_Click({ param($s, $e) Install-WinLangPack "$($s.Tag)" })
@@ -540,14 +540,14 @@ function Add-WinLangSection($B, $List) {
     $c = Get-Culture; $now = [DateTime]::Now
     $r = New-LangRow $B ('Format régional : {0}  ·  {1}  {2}  ·  {3}' -f $c.NativeName, $now.ToString('d', $c), $now.ToString('t', $c), (1234.56).ToString('N2', $c))
     $r.Children[0].ToolTip = 'Format des dates, heures, nombres et monnaies du compte (Paramètres > Heure et langue > Langue et région > Format régional).'
-    $fb = New-Button 'Changer le format'; $fb.Height = 30; $fb.Padding = New-Thickness 10 0 10 0; $fb.Tag = "$($c.Name)"
+    $fb = New-Button 'Changer le format'; $fb.Padding = New-Thickness 10 0 10 0; $fb.Tag = "$($c.Name)"
     $fb.Add_Click({ param($s, $e) Show-LangPickMenu $s @("$($s.Tag)") { param($T) Set-UserFormat $T } })
     [Windows.Controls.Grid]::SetColumn($fb, 1); [void]$r.Children.Add($fb)
     # raccourci de changement de langue (Toggle : 1 = Alt gauche + Maj, 2 = Ctrl + Maj, 3 = aucun ; défaut 1 / 1 / 2)
     $off = "$(Get-RegValue 'HKCU\Keyboard Layout\Toggle' 'Language Hotkey')" -eq '3'
     $r = New-LangRow $B ('Changement de clavier par Alt + Maj et Ctrl + Maj : ' + $(if ($off) { 'désactivé (Win + Espace reste disponible)' } else { 'activé' }))
     $r.Children[0].ToolTip = 'Raccourcis qui changent de langue ou de clavier par erreur (passage en QWERTY). Win + Espace n''est pas concerné. Effet à la prochaine ouverture de session.'
-    $hb = New-Button $(if ($off) { 'Réactiver' } else { 'Désactiver' }); $hb.Height = 30; $hb.Padding = New-Thickness 10 0 10 0; $hb.Tag = $off
+    $hb = New-Button $(if ($off) { 'Réactiver' } else { 'Désactiver' }); $hb.Padding = New-Thickness 10 0 10 0; $hb.Tag = $off
     $hb.Add_Click({ param($s, $e) Set-LangHotkey ([bool]$s.Tag) })
     [Windows.Controls.Grid]::SetColumn($hb, 1); [void]$r.Children.Add($hb)
 }
@@ -588,10 +588,18 @@ function Install-WinLangPack([string]$Tag) {
 $BgJobDone['WinLang'] = {
     $r = $Sync.WinLang; $LangUI.Packs = $null
     if ($r -and $r.Ok) {
-        try { Set-WinUILanguageOverride -Language $r.Tag -ErrorAction Stop } catch { Write-Ignored 'Langue d''affichage' $_ }
-        Write-UiLog "Windows : pack d'affichage $($r.Tag) installé, actif à la prochaine ouverture de session." 'OK'
+        # langue d'affichage posée : sinon le pack est installé mais rien ne change à la reconnexion (annoncé comme actif
+        # avant, alors que l'échec n'allait qu'au fichier journal)
+        $set = $true; try { Set-WinUILanguageOverride -Language $r.Tag -ErrorAction Stop } catch { $set = $false; Write-Ignored 'Langue d''affichage' $_ }
         Add-SessionEvent 'Réglages' 'Pack d''affichage' "$($r.Tag) installé" 'ok'
-        Invoke-OutOfTick { param($a) Show-Info $a.M 'Ok' } @{ M = "Pack d'affichage $($r.Tag) installé : Windows passe dans cette langue à la prochaine ouverture de session." }
+        if ($set) {
+            Write-UiLog "Windows : pack d'affichage $($r.Tag) installé, actif à la prochaine ouverture de session." 'OK'
+            Invoke-OutOfTick { param($a) Show-Info $a.M 'Ok' } @{ M = "Pack d'affichage $($r.Tag) installé : Windows passe dans cette langue à la prochaine ouverture de session." }
+        } else {
+            Write-UiLog "Windows : pack d'affichage $($r.Tag) installé, mais la langue d'affichage n'a pas pu être choisie : la choisir dans Paramètres > Heure et langue > Langue." 'WARN'
+            try { Start-Process 'ms-settings:regionlanguage' } catch { Write-Ignored 'Paramètres de langue' $_ }
+            Invoke-OutOfTick { param($a) Show-Info $a.M 'Warn' } @{ M = "Pack d'affichage $($r.Tag) installé, mais Windows n'a pas accepté de le choisir comme langue d'affichage.`n`nLe choisir dans Paramètres > Heure et langue > Langue (fenêtre ouverte), puis fermer et rouvrir la session." }
+        }
     } else {
         $m = $(if ($r -and $r.Msg) { $r.Msg } else { 'tâche interrompue' })
         Write-UiLog "Windows : pack d'affichage $($r.Tag) en échec - $m" 'ERROR'; Add-SessionEvent 'Réglages' 'Pack d''affichage' "échec : $m" 'error'

@@ -3,7 +3,7 @@
 #   ReduireZoneNotification = 1 : réduire masque la fenêtre, icône dans la zone de notification
 #   FermerReduit            = 1 : le bouton Fermer réduit dans la zone de notification ; Quitter (clic droit sur l'icône) ferme
 #                             absente : choix demandé au premier clic sur la croix (Request-CloseChoice), modifiable ensuite
-#                             dans Paramètres > Démarrage
+#                             dans Paramètres > Général > Démarrage
 # Fenêtre masquée par Hide() : boucle de messages Dispatcher.Run (99-demarrage), pas ShowDialog.
 $TrayKey = 'HKCU\Software\Oliv_Maintenance\Maintenance'
 $Tray = @{ StartMin = $false; Min = $false; Close = $false; CloseSet = $false; Quit = $false; Hidden = $false; Tip = $false; LastState = 'Normal' }
@@ -50,7 +50,7 @@ function Hide-MainWindow {
 # Premier clic sur la croix (choix jamais fait pour ce compte) : réduire dans la zone de notification ou fermer,
 # choix enregistré puis appliqué ; Annuler = rien. Appelé hors de l'événement Closing (Hide / Close interdits dedans).
 function Request-CloseChoice {
-    $msg = "Que faire quand vous cliquez sur la croix ?`n`nRéduire : Oliv_Maintenance reste ouvert dans la zone de notification, près de l'horloge (clic droit sur l'icône > Quitter pour le fermer).`n`nChoix modifiable ensuite dans Paramètres > Démarrage > Bouton Fermer."
+    $msg = "Que faire quand vous cliquez sur la croix ?`n`nRéduire : Oliv_Maintenance reste ouvert dans la zone de notification, près de l'horloge (clic droit sur l'icône > Quitter pour le fermer).`n`nChoix modifiable ensuite dans Paramètres > Général > Fenêtre et zone de notification > Bouton Fermer."
     $v = Show-Dialog $msg 'Question' @(@{ T = 'Annuler'; V = 'Cancel'; C = $true }, @{ T = 'Réduire dans la zone de notification'; V = 'Tray' }, @{ T = 'Fermer l''application'; V = 'Close'; S = 'PrimaryBtn'; D = $true })
     if ($v -notin 'Tray', 'Close') { return }
     $Tray.Close = $v -eq 'Tray'; $Tray.CloseSet = $true
@@ -96,6 +96,13 @@ function Test-StableReplace([string]$Cur, [string]$Stable) {
 function Get-FileSha256([string]$Path) {
     $fs = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete)
     try { $h = [Security.Cryptography.SHA256]::Create(); try { [BitConverter]::ToString($h.ComputeHash($fs)) -replace '-', '' } finally { $h.Dispose() } } finally { $fs.Dispose() }
+}
+# exe lancé (variable du lanceur) seulement s'il est encore identique à celui que le lanceur a vérifié : remplacé depuis
+# (dossier modifiable par l'utilisateur), il serait copié sur une clé de déploiement ou dans une sauvegarde. Sinon : exe stable
+function Get-SelfExe {
+    $e = "$env:_OLIVM_EXE"
+    try { if ($e -and $env:_OLIVM_EXE_SHA256 -and [IO.File]::Exists($e) -and (Get-FileSha256 $e) -eq $env:_OLIVM_EXE_SHA256) { return $e } } catch { Write-Ignored 'Exe de l''application (empreinte)' $_ }
+    $(if ([IO.File]::Exists($StableExe)) { $StableExe } else { '' })
 }
 function Sync-StableExe {
     $cur = "$env:_OLIVM_EXE"; $want = "$env:_OLIVM_EXE_SHA256"
@@ -150,7 +157,7 @@ function Set-AutoStart([bool]$On) {
     $mem = Get-AdminGroupMember
     if ($null -ne $mem -and $false -eq (Test-AdminMember $aSid $mem)) { throw "le compte $acct est un compte standard : Windows ne peut pas ouvrir l'application à l'ouverture de session sans demander l'autorisation d'un administrateur. Utiliser le raccourci du Bureau ou du menu Démarrer." }
     $td = $svc.NewTask(0)
-    $td.RegistrationInfo.Description = 'Ouvre Oliv_Maintenance à l''ouverture de session (réglage Paramètres > Démarrage et raccourcis).'
+    $td.RegistrationInfo.Description = 'Ouvre Oliv_Maintenance à l''ouverture de session (réglage Paramètres > Général > Démarrage).'
     $td.Settings.ExecutionTimeLimit = 'PT0S'; $td.Settings.DisallowStartIfOnBatteries = $false; $td.Settings.StopIfGoingOnBatteries = $false; $td.Settings.MultipleInstances = 2
     # priorité normale (4 à 6) ; 7 par défaut : processus, E/S et mémoire en priorité basse, démarrage 4 à 10 fois plus lent
     $td.Settings.Priority = 4
@@ -171,17 +178,33 @@ function Get-UserDesktop {
     $dk = "$(Get-RegValue 'HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders' 'Desktop')"
     [Environment]::ExpandEnvironmentVariables($(if ($dk) { $dk -replace '(?i)%USERPROFILE%', $UserProfilePath } else { Join-Path $UserProfilePath 'Desktop' }))
 }
+# Raccourci vers l'exe stable écrit en administrateur dans un dossier du profil (Bureau, menu Démarrer) : préparé dans le
+# dossier protégé de l'application, puis copié par handle sous le profil (aucun lien suivi, dossiers créés un à un). Avant :
+# écrit par nom, une jonction posée sur le Bureau (chemin lu dans le registre de l'utilisateur) faisait écraser un fichier
+# système. Emplacement hors du profil : refusé.
+function Save-AppShortcut([string]$Dest) {
+    $prof = "$UserProfilePath".TrimEnd('\')
+    if (-not $prof -or -not [_OlivM.SafeFs]::Under([_OlivM.SafeFs]::Norm($Dest), [_OlivM.SafeFs]::Norm($prof))) { throw "emplacement hors du profil de l'utilisateur ($Dest)" }
+    $tmp = Join-Path (Get-LogPath 'Etat') ('raccourci-{0}.lnk' -f [guid]::NewGuid().ToString('N'))
+    $ws = New-Object -ComObject WScript.Shell
+    try {
+        $l = $ws.CreateShortcut($tmp)
+        $l.TargetPath = $StableExe; $l.WorkingDirectory = Split-Path $StableExe; $l.IconLocation = "$StableExe,0"; $l.Description = 'Oliv_Maintenance : maintenance et réglages de Windows'; $l.Save()
+        try { [_OlivM.SafeFs]::CopyFile($tmp, $Dest, $prof) } catch [Management.Automation.MethodInvocationException] { throw $_.Exception.InnerException }
+    } finally {
+        [void][Runtime.InteropServices.Marshal]::ReleaseComObject($ws)
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+    }
+}
 function New-DesktopShortcut {
     if (-not (Sync-StableExe)) { throw 'exe de l''application introuvable (lancement par le fichier .cmd : utiliser l''exe)' }
     $f = Join-Path (Get-UserDesktop) 'Oliv_Maintenance.lnk'
-    $ws = New-Object -ComObject WScript.Shell; $l = $ws.CreateShortcut($f)
-    $l.TargetPath = $StableExe; $l.WorkingDirectory = Split-Path $StableExe; $l.IconLocation = "$StableExe,0"; $l.Description = 'Oliv_Maintenance : maintenance et réglages de Windows'; $l.Save()
-    [void][Runtime.InteropServices.Marshal]::ReleaseComObject($ws)
+    Save-AppShortcut $f
     if (-not (Test-Path -LiteralPath $f)) { throw "raccourci non créé ($f)" }
     $f
 }
 # 1er lancement sur ce poste : raccourci sur le Bureau et mode de démarrage, modifiables ensuite dans Paramètres >
-# Démarrage et raccourcis
+# Général (Démarrage, Raccourcis)
 function Show-FirstRun {
     $sp = [Windows.Controls.StackPanel]::new()
     # case et boutons radio aux styles de l'application (avant : aspect Windows d'origine, blanc en thème sombre)
@@ -190,7 +213,7 @@ function Show-FirstRun {
     $r1 = New-RadioButton 'Fenêtre affichée' 'FrStart' $true
     $r2 = New-RadioButton 'Réduite dans la zone de notification (près de l''horloge)' 'FrStart' $false
     foreach ($r in $r1, $r2) { [void]$sp.Children.Add($r) }
-    $v = Show-Dialog "Bienvenue dans Oliv_Maintenance`n`nDeux choix avant de commencer, modifiables à tout moment dans Paramètres > Démarrage et raccourcis." 'Question' @(@{ T = 'Valider'; V = 'ok'; S = 'PrimaryBtn'; D = $true }) $null $null 560 $sp
+    $v = Show-Dialog "Bienvenue dans Oliv_Maintenance`n`nDeux choix avant de commencer, modifiables à tout moment dans Paramètres > Général." 'Question' @(@{ T = 'Valider'; V = 'ok'; S = 'PrimaryBtn'; D = $true }) $null $null 560 $sp
     if ($sp.Parent) { $sp.Parent.Content = $null }
     if ($v -ne 'ok') { return }
     $msg = @()
@@ -205,9 +228,7 @@ function Show-FirstRun {
 }
 function New-StartMenuShortcut {
     if (-not (Sync-StableExe)) { throw 'exe de l''application introuvable (lancement par le fichier .cmd : utiliser l''exe)' }
-    [void][IO.Directory]::CreateDirectory((Split-Path $StartLnk))
-    $ws = New-Object -ComObject WScript.Shell; $l = $ws.CreateShortcut($StartLnk)
-    $l.TargetPath = $StableExe; $l.WorkingDirectory = Split-Path $StableExe; $l.IconLocation = "$StableExe,0"; $l.Description = 'Oliv_Maintenance : maintenance et réglages de Windows'; $l.Save()
+    Save-AppShortcut $StartLnk
 }
 # épinglage : Windows ne permet à aucun programme de s'épingler lui-même ; raccourci du menu Démarrer créé, puis
 # affiché dans l'Explorateur avec la marche à suivre (clic droit > Épingler à la barre des tâches)
@@ -225,7 +246,7 @@ function Start-MainWindow {
     # ce moment par Initialize-AppNotifier)
     if ($Tray.StartMin -and -not $FirstRun) { [void](Initialize-AppNotifier) }
     elseif ($Tray.Min -or $Tray.Close -or $Tray.StartMin) { [void]$Window.Dispatcher.BeginInvoke([Action]{ try { [void](Initialize-AppNotifier) } catch { Write-Ignored 'Zone de notification' $_ } }, [Windows.Threading.DispatcherPriority]::ApplicationIdle) }
-    # démarrage réduit (Paramètres > Démarrage et raccourcis) : fenêtre construite puis aussitôt rangée dans la zone de
+    # démarrage réduit (Paramètres > Général > Démarrage) : fenêtre construite puis aussitôt rangée dans la zone de
     # notification (barre des tâches si l'icône est indisponible), sans bulle d'explication ; jamais au 1er lancement
     if ($Tray.StartMin -and -not $FirstRun) {
         $Tray.Tip = $true; $Window.Show()
@@ -237,8 +258,8 @@ function Start-MainWindow {
     [void]$Window.Dispatcher.BeginInvoke([Action]{ try { Update-AutoStart } catch { Write-Ignored 'Lancement à l''ouverture de session' $_ } }, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
 }
 
-# Lancement à l'ouverture de session, activé / désactivé depuis n'importe quel endroit (Paramètres, Applications au
-# démarrage, clic droit sur l'icône de la zone de notification) : même réglage partout, affichages remis à jour.
+# Lancement à l'ouverture de session, activé / désactivé depuis n'importe quel endroit (Paramètres > Général,
+# clic droit sur l'icône de la zone de notification) : même réglage partout, affichages remis à jour.
 # Windows (Gestionnaire des tâches > Démarrage, Paramètres > Applications > Démarrage) ne liste pas les tâches planifiées :
 # la tâche qui ouvre l'application sans demande d'autorisation n'y apparaît donc pas.
 function Switch-AutoStart([bool]$On) {
@@ -246,8 +267,6 @@ function Switch-AutoStart([bool]$On) {
     Write-UiLog $(if ($On) { "Lancement à l'ouverture de session activé (tâche \Oliv_Maintenance\$AutoTaskName, exe $StableExe)." } else { 'Lancement à l''ouverture de session désactivé.' }) 'APP'
     Show-Toast $(if ($On) { 'Oliv_Maintenance s''ouvrira à l''ouverture de session' } else { 'Oliv_Maintenance ne s''ouvrira plus à l''ouverture de session' })
     if ($SetUI.AutoStart) { foreach ($b in $SetUI.AutoStart) { $b.Tag = $(if (($b.DataContext -eq 'On') -eq $On) { 'on' } else { '' }) } }
-    if ($AutoRowUI.Toggle) { $AutoRowUI.Toggle.IsChecked = $On }
     if ($script:NotifAuto) { $script:NotifAuto.Checked = $On }
     $true
 }
-$AutoRowUI = @{ Toggle = $null }

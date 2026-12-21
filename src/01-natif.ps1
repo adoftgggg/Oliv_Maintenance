@@ -35,6 +35,9 @@ $NativeErr = $null; try { Import-NativeDll } catch { $NativeErr = $_ }
 # droits du dossier de l'application (00-entree.ps1) : mise en conformité par le code natif, donc après son chargement
 $AppDirState = try { Protect-AppDir (Join-Path $env:ProgramData 'Oliv_Maintenance') } catch { "unsafe : $($_.Exception.Message)" }
 $AppDirSafe  = $AppDirState -in 'ok', 'fixed'
+# outils écrits par l'application (portables en préparation, configuration déployée) : droits d'écriture réservés aux
+# administrateurs, hors du dossier vidé à chaque nouvelle version
+$AppToolsDir = Join-Path $env:ProgramData 'Oliv_Maintenance\Outils'
 # AppUserModelID propre au processus, posé avant toute fenêtre : la barre des tâches ne regroupe plus l'outil
 # avec PowerShell et affiche l'icône de la fenêtre (logo Oliv_Maintenance) au lieu de celle de powershell.exe
 try { [void][_OlivM.Shell]::SetCurrentProcessExplicitAppUserModelID('Oliv.Maintenance') } catch {}

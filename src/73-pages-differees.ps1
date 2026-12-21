@@ -2,20 +2,16 @@ $Lazy = @{ Done = $false; Steps = $null; Clock = $null }
 $StartupSort = 'Nom'
 function New-StartupCard {
     $script:su = New-Card 'Applications au démarrage' "Utilisateur : $UserName" ([string][char]0xE768)
-    # barre : dossier Démarrage à gauche (aligné sur les noms), tri à droite (aligné sur la colonne des interrupteurs)
-    $script:suBar = [Windows.Controls.DockPanel]::new()
-    $suBar.Margin = New-Thickness 50 0 16 10; $suBar.LastChildFill = $false
-    $script:suFolder  = New-Button 'Ouvrir le dossier Démarrage'
-    [void]$suBar.Children.Add($suFolder)
-    $sortBox = [Windows.Controls.StackPanel]::new(); $sortBox.Orientation = 'Horizontal'; [Windows.Controls.DockPanel]::SetDock($sortBox, 'Right')
+    # 2.0 b13 : dossier Démarrage en icône de l'en-tête (avant : gros bouton + tri qui débordaient de la carte), tri en
+    # bouton segmenté sous le titre
+    [void](Add-CardIcon $su 0xE838 'Ouvrir le dossier Démarrage' { Start-Process explorer.exe -ArgumentList ('"{0}"' -f (Join-Path $UserProfilePath 'AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup')); Show-Toast 'Dossier Démarrage ouvert' })
     [void](Add-CardIcon $su 0xE72C 'Actualiser' { Update-StartupList; Update-PendingBar; Write-FileLog 'Applications au démarrage relues (modifications non appliquées conservées).' 'APP'; Show-Toast 'Applications au démarrage relues' })
-    $sl = New-Text 'Trier :' 'Muted'; $sl.FontSize = 13; $sl.VerticalAlignment = 'Center'; $sl.Margin = New-Thickness 12 0 8 0
-    [void]$sortBox.Children.Add($sl)
-    $script:suSortName  = New-Button 'Nom'
-    $script:suSortState = New-Button 'Actives d''abord'
-    $suSortName.MinWidth = 70; $suSortName.Tag = 'Nom'; $suSortState.Tag = ''
-    $suSortState.Margin = New-Thickness 0 0 0 0
-    [void]$sortBox.Children.Add($suSortName); [void]$sortBox.Children.Add($suSortState); [void]$suBar.Children.Add($sortBox)
+    $script:suBar = [Windows.Controls.StackPanel]::new(); $suBar.Orientation = 'Horizontal'; $suBar.Margin = New-Thickness 50 0 16 10
+    $box = [Windows.Controls.Border]::new(); $box.Style = $Window.FindResource('SegBox'); $seg = [Windows.Controls.StackPanel]::new(); $seg.Orientation = 'Horizontal'; $box.Child = $seg
+    $script:suSortName  = [Windows.Controls.Button]::new(); $suSortName.Style = $Window.FindResource('SegBtn'); $suSortName.Content = 'Par nom'
+    $script:suSortState = [Windows.Controls.Button]::new(); $suSortState.Style = $Window.FindResource('SegBtn'); $suSortState.Content = 'Actives d''abord'
+    $suSortName.Tag = 'on'; $suSortState.Tag = ''
+    [void]$seg.Children.Add($suSortName); [void]$seg.Children.Add($suSortState); [void]$suBar.Children.Add($box)
     [void]$su.Body.Children.Add($suBar)
     $script:StartupList = [Windows.Controls.StackPanel]::new()
     [void]$su.Body.Children.Add($StartupList)
@@ -31,26 +27,7 @@ function New-StartupCard {
         Update-StartupList
     }
     $suSortName.Add_Click($sortClick); $suSortState.Add_Click($sortClick)
-    $suSortName.Tag = 'on'
-    $suFolder.Add_Click({ Start-Process explorer.exe -ArgumentList ('"{0}"' -f (Join-Path $UserProfilePath 'AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup')) })
-}
-function New-DebloatCard {
-    $script:dx = New-Card 'Applications préinstallées' '' ([string][char]0xE74D)
-    # liste lue en arrière-plan dès la construction de la carte ; icône Actualiser pour la relire (désinstallation : bandeau du bas)
-    $script:dxRefresh = Add-CardIcon $dx 0xE72C 'Actualiser' { Update-AppxList }
-    $script:AppxList = [Windows.Controls.StackPanel]::new()
-    $AppxList.Margin = New-Thickness 50 0 16 12
-    [void]$dx.Body.Children.Add($AppxList)
-    # onglet Applications, mode « Préinstallées »
-    [void]$Ui.AppsPreList.Children.Add($dx.Card)
-    # lecture lancée au démarrage (fin de ce fichier) : résultat affiché s'il est arrivé, sinon à son arrivée (minuteur)
-    if ($Sync.AppxScan) { Show-AppxList }
-    elseif ($Sync.AppxRunning) {
-        $t = New-Text 'Lecture des applications installées...' 'Muted'
-        $t.Margin = New-Thickness 8 4 0 4
-        [void]$AppxList.Children.Add($t)
-    }
-    else { Update-AppxList }
+
 }
 function Initialize-LazyStep {
     $q = [System.Collections.Queue]::new()
@@ -58,8 +35,6 @@ function Initialize-LazyStep {
     foreach ($g in @($Tweaks | Where-Object { $_.Page -eq 'Perf' } | ForEach-Object { $_.Group } | Select-Object -Unique)) {
         $q.Enqueue(@{ K = 'T'; Page = 'Perf'; Group = $g })
     }
-    # mode jeu sous les réglages de Système (usage rare, avant : première carte de l'onglet)
-    $q.Enqueue(@{ K = 'GameMode' })
     foreach ($g in @($Tweaks | Where-Object { $_.Page -eq 'Secu' } | ForEach-Object { $_.Group } | Select-Object -Unique)) {
         $q.Enqueue(@{ K = 'T'; Page = 'Secu'; Group = $g })
     }
@@ -104,12 +79,7 @@ function Invoke-LazyStepCore($s) {
             }
             else { Add-TweakCard 'Perso' $Ui.PersoLeft $Ui.PersoRight @('Explorateur, souris et presse-papiers', 'Intelligence artificielle') $s.Group }
         }
-        'GameMode' { New-GameCard }
         'Startup' { New-StartupCard }
-        'Lang' {
-            try { New-LangCard } catch { Write-Ignored 'Langues et claviers' $_ }
-        }
-        'Debloat' { New-DebloatCard }
         'End' {
             $Lazy.Done = $true
             Write-PerfIdle 'lazy-end'
@@ -179,10 +149,6 @@ function Hide-LazyWait {
     try { Update-CardVisibility "$($Sync.ShownPage)" } catch { Write-Ignored 'Cartes masquées' $_ }
 }
 
-function Get-AppxRow { if (-not $AppxList) { return @() }; @($AppxList.Children) + @($AppxList.Children | Where-Object { $_ -is [Windows.Controls.StackPanel] } | ForEach-Object { $_.Children }) | Where-Object { $_ -is [Windows.Controls.Border] -and $_.Tag.Check } }
-function Get-AppxChecked { @(Get-AppxRow | Where-Object { $_.Tag.Check.IsChecked }) }
-function Update-AppxRemoveBtn { Update-ApplyButton }
-$AppxAfter = { Update-AppxRemoveBtn }
 # Lecture des applications installées et provisionnées en arrière-plan (Get-AppxPackage -AllUsers prend plusieurs secondes)
 $AppxScanScript = @'
 $r = @{ Inst = @(); Prov = @(); Error = $null }
@@ -194,47 +160,5 @@ $r.Stamp = [DateTime]::Now
 $Sync.AppxScan = $r
 $Sync.AppxRunning = $false
 '@
-function Update-AppxList {
-    if (-not $AppxList) { return }
-    Close-BgJob
-    if ($Sync.AppxRunning -or $BgJobs.ContainsKey('Appx')) { return }
-    $Sync.AppxRunning = $true
-    $AppxList.Children.Clear()
-    $t = New-Text 'Lecture des applications installées...' 'Muted'; $t.Margin = New-Thickness 8 4 0 4; [void]$AppxList.Children.Add($t)
-    Update-AppxRemoveBtn
-    Start-BgJob 'Appx' $AppxScanScript
-}
-function Show-AppxList {
-    $r = $Sync.AppxScan; if (-not $r -or -not $AppxList) { return }
-    # résultat affiché une seule fois (carte construite après l'arrivée du résultat : pas de 2e rendu par le minuteur)
-    $script:AppxShown = $r.Stamp
-    $AppxList.Children.Clear()
-    $inst = @($r.Inst); $prov = @($r.Prov)
-    $count = 0
-    foreach ($a in (Get-SortedByLabel $AppxCatalog 'L')) {
-        if (($inst -contains $a.N) -or ($prov -contains $a.N)) {
-            # liste complète affichée (plus de repli « Afficher tout »)
-            $cb = New-HoverCheck $AppxList ('{0}  ({1})' -f $a.L, $a.N) $(if ($a.C) { 'Application souvent utilisée (assistance, messagerie, jeux) : ne la supprimer que si elle ne sert pas sur ce poste.' } else { '' }) $AppxAfter
-            $cb.Uid = '{0}  ({1})' -f $a.L, $a.N
-            if ($a.C) {
-                $sp = [Windows.Controls.StackPanel]::new(); $sp.Orientation = 'Horizontal'
-                [void]$sp.Children.Add((New-Text $cb.Uid))
-                $tg = New-Text 'à conserver si utilisée'
-                $tg.FontSize = 11
-                $tg.Margin = New-Thickness 10 1 0 0
-                $tg.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'WarnFgBrush')
-                [void]$sp.Children.Add($tg); $cb.Content = $sp
-            }
-            $cb.Tag = $a.N; $count++
-        }
-    }
-    if ($count -eq 0) {
-        $t = New-Text $(if ($r.Error) { "Lecture impossible : $($r.Error)" } else { 'Aucune application de la liste n''est installée.' }) 'Muted'
-        $t.Margin = New-Thickness 8 4 0 4
-        [void]$AppxList.Children.Add($t)
-    }
-    Update-AppxRemoveBtn
-    Write-UiLog $(if ($r.Error) { "Applications préinstallées : $($r.Error)" } else { "Applications préinstallées : $count de la liste $(Get-Plural $count 'présente' 'présentes')." }) $(if ($r.Error) { 'WARN' } else { 'APP' })
-}
 # applications installées lues dès le chargement (partagées avec les détections des réglages : une seule lecture Appx)
 $Sync.AppxRunning = $true; Start-BgJob 'Appx' $AppxScanScript

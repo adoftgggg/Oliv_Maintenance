@@ -23,27 +23,31 @@ $MonXaml = @'
         Title="Oliv_Maintenance - Moniteur de ressources" Width="1040" Height="760" MinWidth="760" MinHeight="460" WindowStartupLocation="Manual"
         Background="{DynamicResource BgBrush}" Foreground="{DynamicResource FgBrush}" FontFamily="Segoe UI" FontSize="13">
   <Grid Margin="16,14,16,12">
-    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
     <DockPanel Margin="0,0,0,10">
-      <Border x:Name="FindBox" DockPanel.Dock="Right" Width="240" Height="30" CornerRadius="15" Background="{DynamicResource BgBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1.5" VerticalAlignment="Center" Cursor="IBeam">
+      <Border x:Name="FindBox" DockPanel.Dock="Right" Width="240" Height="32" CornerRadius="16" Background="{DynamicResource BgBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1.5" VerticalAlignment="Center" Cursor="IBeam">
         <Grid>
           <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-          <TextBlock Text="&#xE721;" FontFamily="Segoe MDL2 Assets" FontSize="12" Foreground="{DynamicResource AccentBrush}" Margin="12,0,8,0" VerticalAlignment="Center"/>
+          <TextBlock Text="&#xE721;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" Foreground="{DynamicResource AccentBrush}" Margin="12,0,8,0" VerticalAlignment="Center"/>
           <TextBox x:Name="Find" Grid.Column="1" BorderThickness="0" Background="Transparent" Foreground="{DynamicResource FgBrush}" CaretBrush="{DynamicResource FgBrush}" VerticalAlignment="Center" Margin="0,0,12,0" FontSize="13"/>
           <TextBlock x:Name="FindHint" Grid.Column="1" Text="Rechercher un processus" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" IsHitTestVisible="False"/>
         </Grid>
       </Border>
-      <Button x:Name="EndTask" DockPanel.Dock="Right" Content="Terminer la tâche" Style="{DynamicResource ActionBtn}" Height="30" Padding="14,0" Margin="0,0,10,0" IsEnabled="False"/>
-      <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-        <TextBlock Text="Processus" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
-        <TextBlock x:Name="Count" FontSize="16" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" Margin="10,0,0,0"/>
-        <!-- vitesse d'actualisation (comme le Gestionnaire des tâches), mémorisée -->
-        <Button x:Name="RateBtn" Style="{DynamicResource ActionBtn}" Height="30" Padding="12,0" Margin="16,0,0,0" VerticalAlignment="Center"/>
-        <!-- températures (processeur, carte graphique) quand le matériel les fournit -->
-        <TextBlock x:Name="Temps" FontSize="13" VerticalAlignment="Center" Margin="16,0,0,0"/>
+      <Button x:Name="EndTask" DockPanel.Dock="Right" Content="Terminer la tâche" Style="{DynamicResource ActionBtn}" Height="32" Padding="14,0" Margin="0,0,10,0" IsEnabled="False"/>
+      <!-- 2.0 b14 : en-tête comme les pages ; vitesse d'actualisation en bouton segmenté (avant : menu) -->
+      <StackPanel VerticalAlignment="Center">
+        <StackPanel Orientation="Horizontal">
+          <TextBlock Text="Moniteur de ressources" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center"/>
+          <Border Style="{DynamicResource SegBox}" Margin="18,0,0,0" VerticalAlignment="Center" ToolTip="Vitesse d'actualisation des relevés (mémorisée)"><StackPanel x:Name="Rates" Orientation="Horizontal"/></Border>
+        </StackPanel>
+        <TextBlock Foreground="{DynamicResource MutedBrush}" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"><Run x:Name="Count"/> processus · clic sur un titre de colonne pour trier · clic droit sur une ligne : terminer, afficher le fichier</TextBlock>
+        <!-- températures (processeur, carte graphique) quand le matériel les fournit ; sous le titre (avant : coupées par la recherche) -->
+        <TextBlock x:Name="Temps" FontSize="13" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
       </StackPanel>
     </DockPanel>
-    <Border Grid.Row="1" Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="6">
+    <!-- 2.0 b14 : 4 tuiles (processeur, mémoire, disque, réseau) : valeur, détail et courbe de la dernière minute ; clic = tri -->
+    <UniformGrid x:Name="Perf" Grid.Row="1" Columns="4" Margin="-5,0,-5,10"/>
+    <Border Grid.Row="2" Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="6">
       <Grid>
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
         <Grid x:Name="Head" Margin="5,0,22,0"/>
@@ -52,8 +56,8 @@ $MonXaml = @'
         <TextBlock x:Name="Hint" Grid.Row="1" Foreground="{DynamicResource MutedBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" Margin="20"/>
       </Grid>
     </Border>
-    <DockPanel Grid.Row="2" Margin="0,10,0,0" LastChildFill="False">
-      <Border DockPanel.Dock="Left" Height="30" Padding="2,0" Margin="0,0,12,0" CornerRadius="6" Background="{DynamicResource BgBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" VerticalAlignment="Center"
+    <DockPanel Grid.Row="3" Margin="0,10,0,0" LastChildFill="False">
+      <Border DockPanel.Dock="Left" Height="32" Padding="2,0" Margin="0,0,12,0" CornerRadius="6" Background="{DynamicResource BgBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" VerticalAlignment="Center"
               ToolTip="Taille du texte de la liste (80 à 150 %) : Ctrl + molette ou Ctrl + / Ctrl -, clic sur le pourcentage ou Ctrl + 0 pour revenir à 100 %">
         <StackPanel Orientation="Horizontal">
           <Button x:Name="ZoomOut" Style="{DynamicResource IconBtn}" Width="28" Height="26" FontSize="12" Content="&#xE71F;" ToolTip="Réduire le texte"/>
@@ -109,7 +113,7 @@ function Get-MonIcon([string]$Path) {
 }
 function Show-ResourceMonitor([string]$Tab = 'Cpu') {
     Write-PerfMark 'win' 'Monitor'; Write-PerfIdle 'win-idle' 'Monitor'
-    $MonUI.Sort = $(switch ($Tab) { 'Mem' { 'Mem' } 'Net' { 'Net' } default { 'Cpu' } }); $MonUI.Desc = $true
+    $MonUI.Sort = $(switch ($Tab) { 'Mem' { 'Mem' } 'Disk' { 'Disk' } 'Net' { 'Net' } default { 'Cpu' } }); $MonUI.Desc = $true
     if ($MonUI.Win) {
         if ($MonUI.Win.WindowState -eq 'Minimized') { $MonUI.Win.WindowState = 'Normal' }
         $MonUI.Win.Activate(); Update-MonHead; Update-MonList; return
@@ -119,7 +123,8 @@ function Show-ResourceMonitor([string]$Tab = 'Cpu') {
     Set-ChildWindow $w 'Moniteur'
     Initialize-ChildZoom $w
     if ($AppIcon) { $w.Icon = $AppIcon }
-    foreach ($n in 'FindBox', 'Find', 'FindHint', 'EndTask', 'Head', 'Scroll', 'List', 'Hint', 'Count', 'RateBtn', 'Temps') { $MonUI[$n] = $w.FindName($n) }
+    foreach ($n in 'FindBox', 'Find', 'FindHint', 'EndTask', 'Head', 'Scroll', 'List', 'Hint', 'Count', 'Rates', 'Perf', 'Temps') { $MonUI[$n] = $w.FindName($n) }
+    New-MonPerfStrip
     $MonUI.Win = $w; $MonUI.Groups = @{}; $MonUI.Kids = @{}; $MonUI.Sel = $null; $MonUI.NetPrev = $null; $MonUI.Order = ''; $MonUI.Data = $null
     # filtre appliqué 200 ms après la dernière frappe (avant : liste entière refaite à chaque touche)
     $MonUI.FindTimer = [Windows.Threading.DispatcherTimer]::new(); $MonUI.FindTimer.Interval = [TimeSpan]::FromMilliseconds(200)
@@ -137,13 +142,16 @@ function Show-ResourceMonitor([string]$Tab = 'Cpu') {
     $w.Add_Closed({
             $MonUI.Timer.Stop(); $MonUI.FindTimer.Stop(); if ($MonUI.TempTimer) { $MonUI.TempTimer.Stop() } $MonUI.Win = $null; $MonUI.Groups = @{}; $MonUI.Kids = @{}; $MonUI.Data = $null; $MonUI.Sel = $null
             try { [_OlivM.ProcMon]::Reset(); [_OlivM.DiskMon]::Close() } catch { Write-Ignored 'Moniteur de ressources (arrêt)' $_ }
+            # éléments de la fenêtre fermée libérés (liste, icônes, courbes : plusieurs Mo gardés jusqu'à la réouverture) ;
+            # préférences (tri, fréquence, groupes dépliés, icônes en cache) gardées
+            foreach ($k in @($MonUI.Keys)) { if ($MonUI[$k] -is [Windows.DependencyObject] -or $k -in 'Tiles', 'HeadCells', 'RateBtns', 'TempRows', 'PerfCells') { $MonUI[$k] = $null } }
         })
     try { [_OlivM.ProcMon]::Reset() } catch { Write-Ignored 'Moniteur de ressources' $_ }
-    # premier relevé (le plus long : icônes, descriptions) fait avant l'affichage : interface libre dès l'ouverture, premier
-    # rendu immédiat et complet (processeur, disque et réseau au relevé suivant)
+    # fenêtre affichée d'abord, premier relevé juste après son rendu (avant : relevé complet, icônes comprises, avant
+    # l'affichage, interface principale figée pendant ce temps) ; icônes complétées au fil des relevés
     New-MonRateBar
-    Update-MonData
     $w.Show()
+    [void]$w.Dispatcher.BeginInvoke([Windows.Threading.DispatcherPriority]::Background, [Action]{ if ($MonUI.Win) { Invoke-TickStep 'moniteur de ressources' { Update-MonData } } })
     if ($MonUI.Rate -gt 0) { $tm.Start() }
     # températures : relevé demandé toutes les 3 s au fil permanent des capteurs (Request-TempReading), relevé arrivé
     # affiché au contrôle suivant (toutes les 500 ms)
@@ -250,10 +258,17 @@ if ($null -eq $r.Cpu) {
                     # nombre de puces invraisemblable (autant que de cœurs) : registres vides lus comme des puces, écartés
                     if ($nc -gt 1 -and $Sync.CpuCores -and $nc -ge $Sync.CpuCores) { $r.Ccd = @() }
                     foreach ($x in $r.Ccd) { $x.N = 'Puce de cœurs {0} (CCD)' -f $x.I; $j++ }
-                    # par cœur : table PM du SMU (Zen 3), module RyzenSMU.bin de la même release (empreinte vérifiée)
+                    # par cœur : table PM du SMU, module RyzenSMU.bin de la même release (empreinte vérifiée). Tables connues (Zen 3
+                    # de bureau) ; autres Ryzen : emplacement des températures cherché dans la table (CpuTemp.Find), d'après le
+                    # nombre de cœurs et Tctl
                     if ($null -eq $Sync.SmuMod) { try { $Sync.SmuMod = Get-PawnModule 'RyzenSMU.bin' '301D9CA397108E09F31BFBD5AC4C9BB4F352A5DE68532C32DB3BA7DDCDE93450' } catch { $Sync.SmuMod = [byte[]]@(); $r.SmuDiag = "$($_.Exception.Message)" } }
                     if ($Sync.SmuMod.Length) {
-                        $co = [_OlivM.CpuTemp]::ReadCores($Sync.SmuMod); $r.SmuDiag = "$([_OlivM.CpuTemp]::SmuDiag)"
+                        $co = [_OlivM.CpuTemp]::ReadCores($Sync.SmuMod, [int]$Sync.CpuCores, [double]$t); $r.SmuDiag = "$([_OlivM.CpuTemp]::SmuDiag)"
+                        # températures non trouvées : table brute enregistrée une fois (dossier d'état) pour ajouter ce modèle
+                        if (-not $co -and $r.SmuDiag -match 'non trouvées' -and -not $Sync.PmDumped) {
+                            $Sync.PmDumped = $true
+                            try { $dp = [_OlivM.CpuTemp]::Dump($Sync.SmuMod); if ($dp) { [IO.File]::WriteAllText((Join-Path $Sync.LogRoot ('_etat\table-pm-{0}.txt' -f ($dp -split ';')[0])), ("$($Sync.CpuName)`r`ncœurs $($Sync.CpuCores), Tctl $t`r`n" + $dp), [Text.UTF8Encoding]::new($false)) } } catch { Write-Ignored 'Table PM (copie)' $_ }
+                        }
                         if ($co) { $k = 0; $r.Cores = @(foreach ($v in $co) { $k++; if (-not [double]::IsNaN($v)) { @{ N = $(if ($Sync.CoreNames.Count -ge $k) { "$($Sync.CoreNames[$k - 1])" } else { "Cœur $k" }); T = [int][math]::Round($v); L = $(if ($r.Loads.Count -ge $k) { [int][math]::Round($r.Loads[$k - 1]) } else { $null }) } } }) }
                     }
                 }
@@ -384,6 +399,7 @@ function Show-TempReading {
     $script:TempShown = $r.Seq
     # 1er relevé de la session : résultat au journal (diagnostic quand rien ne s'affiche)
     if (-not $script:TempLogged) { $script:TempLogged = $true; Write-FileLog ('Températures : processeur {0}, carte graphique {1} (nvidia-smi : {2}).' -f $(if ($null -ne $r.Cpu) { "$($r.Cpu) °C" } else { 'non fournie' }), $(if (@($r.Gpu).Count) { (@($r.Gpu | ForEach-Object { "$($_.N) $($_.T) °C" }) -join ', ') } else { 'non fournie' }), $(if ($r.Smi) { $r.Smi } elseif ($r.NvDiag -eq 'pas de pilote NVIDIA') { 'sans objet' } else { 'non lancé' })) 'APP'; Write-FileLog ('Températures, détail : processeur {2}, par cœur {3} ; NVAPI {0} ; pilote graphique {1}.' -f $r.NvDiag, $r.KmtDiag, $(if ($r.CpuSrc) { "$($r.CpuSrc) ($($r.CpuDiag))" } elseif ($r.CpuDiag) { $r.CpuDiag } else { 'ACPI' }), $(if ($r.SmuDiag) { $r.SmuDiag } else { 'non lu' })) 'APP'}
+    if ($r.SmuDiag -and -not $script:SmuLogged) { $script:SmuLogged = $true; Write-FileLog ('Températures par cœur : {0} ({1}).' -f $r.SmuDiag, $Sync.CpuName) }
     # Accueil : carte Températures (actuel, min, max de la session)
     try {
         Update-TempCard $r
@@ -440,23 +456,17 @@ try {
     if (Test-Path -LiteralPath $MonRateFile) { $v = [int][IO.File]::ReadAllText($MonRateFile).Trim(); if ($MonRates.Contains($v)) { $MonUI.Rate = $v } }
 } catch { Write-Ignored 'Moniteur de ressources (actualisation mémorisée)' $_ }
 function New-MonRateBar {
-    $MonUI.RateBtn.ToolTip = 'Vitesse d''actualisation des relevés'
-    $MonUI.RateBtn.Add_Click({
-            param($s, $e)
-            $m = [Windows.Controls.ContextMenu]::new(); $m.PlacementTarget = $s; $m.Placement = 'Bottom'
-            foreach ($k in $MonRates.Keys) {
-                $mi = [Windows.Controls.MenuItem]::new(); $mi.Header = $MonRates[[object]$k]; $mi.Tag = [int]$k
-                $mi.IsCheckable = $true; $mi.IsChecked = ([int]$k -eq $MonUI.Rate)
-                $mi.Add_Click({ param($s2, $e2) Set-MonRate ([int]$s2.Tag) })
-                [void]$m.Items.Add($mi)
-            }
-            $m.IsOpen = $true
-        })
+    $MonUI.RateBtns = @()
+    foreach ($k in $MonRates.Keys) {
+        $b = [Windows.Controls.Button]::new(); $b.Style = $Window.FindResource('SegBtn'); $b.DataContext = [int]$k
+        $b.Content = $(switch ([int]$k) { 500 { '0,5 s' } 1000 { '1 s' } 3000 { '3 s' } default { 'Pause' } }); $b.ToolTip = $MonRates[[object]$k]
+        $b.Add_Click({ param($s, $e) Set-MonRate ([int]$s.DataContext) }); [void]$MonUI.Rates.Children.Add($b); $MonUI.RateBtns += $b
+    }
     Set-MonRate $MonUI.Rate $false
 }
 function Set-MonRate([int]$Ms, [bool]$Save = $true) {
     $MonUI.Rate = $Ms
-    $MonUI.RateBtn.Content = 'Actualisation : {0}  {1}' -f $MonRates[[object]$Ms], [char]0x25BE
+    foreach ($b in @($MonUI.RateBtns)) { $b.Tag = $(if ([int]$b.DataContext -eq $Ms) { 'on' } else { '' }) }
     if ($MonUI.Timer) {
         $MonUI.Timer.Stop()
         if ($Ms -gt 0) { $MonUI.Timer.Interval = [TimeSpan]::FromMilliseconds($Ms); $MonUI.Timer.Start() }
@@ -519,6 +529,61 @@ function Get-MonSorted($Items, [string]$Num, [string]$Name, [bool]$Desc) {
     , $out
 }
 # relevé : processus (classement, processeur, mémoire, E/S disque, débit TCP) et totaux du poste
+# 2.0 b14 : tuiles de performances du moniteur (courbe des 60 derniers relevés, même dessin que l'activité de l'Accueil)
+$MonPerfDef = [ordered]@{ Cpu = @('Processeur', 'AccentBrush'); Mem = @('Mémoire', 'MemChartBrush'); Disk = @('Disque', 'DiskChartBrush'); Net = @('Réseau', 'OkFgBrush') }
+function New-MonPerfStrip {
+    $MonUI.Perf.Children.Clear(); $MonUI.Tiles = @{}
+    $MonUI.Perf.Add_SizeChanged({ param($s, $e) $n = $(if ($e.NewSize.Width -lt 640) { 2 } else { 4 }); if ($s.Columns -ne $n) { $s.Columns = $n } })
+    foreach ($k in $MonPerfDef.Keys) {
+        $bd = [Windows.Controls.Border]::new(); $bd.CornerRadius = [Windows.CornerRadius]::new(10); $bd.BorderThickness = New-Thickness 1 1 1 1; $bd.Padding = New-Thickness 14 10 14 8; $bd.Margin = New-Thickness 5 0 5 0
+        $bd.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'PanelBrush'); $bd.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'LineBrush')
+        $bd.Cursor = [Windows.Input.Cursors]::Hand; $bd.Tag = $k; $bd.ToolTip = 'Trier la liste sur cette colonne'
+        $bd.Add_MouseLeftButtonUp({ param($s, $e) $MonUI.Sort = "$($s.Tag)"; $MonUI.Desc = $true; Update-MonHead; Update-MonList })
+        $sp = [Windows.Controls.StackPanel]::new(); $bd.Child = $sp
+        $top = [Windows.Controls.DockPanel]::new(); [void]$sp.Children.Add($top)
+        $lab = New-Text $MonPerfDef[$k][0] 'Muted'; [Windows.Controls.DockPanel]::SetDock($lab, 'Left'); [void]$top.Children.Add($lab)
+        $det = New-Text '' 'Muted'; $det.TextAlignment = 'Right'; $det.TextTrimming = 'CharacterEllipsis'; $det.Margin = New-Thickness 8 0 0 0; [void]$top.Children.Add($det)
+        $val = New-Text '...'; $val.FontSize = 22; $val.FontWeight = [Windows.FontWeights]::SemiBold; [void]$sp.Children.Add($val)
+        $cv = [Windows.Controls.Canvas]::new(); $cv.Height = 30; $cv.ClipToBounds = $true; $cv.Margin = New-Thickness 0 4 0 0; [void]$sp.Children.Add($cv)
+        $fill = [Windows.Shapes.Polygon]::new(); $fill.SetResourceReference([Windows.Shapes.Shape]::FillProperty, $MonPerfDef[$k][1]); $fill.Opacity = 0.16
+        $line = [Windows.Shapes.Polyline]::new(); $line.SetResourceReference([Windows.Shapes.Shape]::StrokeProperty, $MonPerfDef[$k][1]); $line.StrokeThickness = 1.6; $line.StrokeLineJoin = 'Round'
+        [void]$cv.Children.Add($fill); [void]$cv.Children.Add($line)
+        $t = @{ Value = $val; Detail = $det; Canvas = $cv; Fill = $fill; Line = $line; H = [Collections.Generic.List[double]]::new(); Border = $bd }
+        $cv.Tag = $t; $cv.Add_SizeChanged({ param($s, $e) Update-MonGraph $s.Tag })
+        [void]$MonUI.Perf.Children.Add($bd); $MonUI.Tiles[$k] = $t
+    }
+}
+# points de la courbe : 60 relevés sur la largeur, valeur en % (0 en bas, 100 en haut) ; Close : polygone de remplissage
+function Get-MonGraphPoint($Hist, [double]$W, [double]$H, [int]$N, [bool]$Close) {
+    $pc = [Windows.Media.PointCollection]::new(); if ($N -lt 2 -or $W -le 0) { return , $pc }
+    $step = $W / ($N - 1); $c = @($Hist).Count; $x0 = ($N - $c) * $step
+    for ($i = 0; $i -lt $c; $i++) { [void]$pc.Add([Windows.Point]::new($x0 + $i * $step, $H - 1 - [math]::Min([double]1, [math]::Max([double]0, [double]$Hist[$i] / 100)) * ($H - 2))) }
+    if ($Close -and $c) { [void]$pc.Add([Windows.Point]::new($W, $H)); [void]$pc.Add([Windows.Point]::new($x0, $H)) }
+    , $pc
+}
+function Update-MonGraph($T) {
+    $w = $T.Canvas.ActualWidth; $h = $T.Canvas.ActualHeight; if ($w -le 0 -or $h -le 0) { return }
+    $T.Line.Points = Get-MonGraphPoint $T.H $w $h 60 $false; $T.Fill.Points = Get-MonGraphPoint $T.H $w $h 60 $true
+}
+function Update-MonPerf($Tot, $Mem, [double]$Bits, [double]$Speed) {
+    if (-not $MonUI.Tiles) { return }
+    foreach ($k in $MonPerfDef.Keys) {
+        $t = $MonUI.Tiles[$k]; $v = $Tot[$k]; if ($null -eq $v -or $v -lt 0) { continue }
+        $t.H.Add([double]$v); if ($t.H.Count -gt 60) { $t.H.RemoveAt(0) }
+        $big = $(switch ($k) {
+                'Mem' { if ($Mem) { '{0:N1} Go' -f (([double]$Mem[0] - [double]$Mem[1]) / 1GB) } else { '{0:N0} %' -f $v } }
+                'Net' { if ($Bits -ge 0) { if ($Bits -ge 1e6) { '{0:N1} Mbit/s' -f ($Bits / 1e6) } else { '{0:N0} kbit/s' -f ($Bits / 1e3) } } else { '{0:N0} %' -f $v } }
+                default { '{0:N0} %' -f $v } })
+        $det = $(switch ($k) {
+                'Mem' { if ($Mem) { 'sur {0:N1} Go  ·  {1:N0} %' -f ([double]$Mem[0] / 1GB), $v } else { '' } }
+                'Disk' { 'temps actif' }
+                'Net' { if ($Speed -gt 0) { '{0:N1} % de {1}' -f $v, $(if ($Speed -ge 1e9) { '{0:N0} Gbit/s' -f ($Speed / 1e9) } else { '{0:N0} Mbit/s' -f ($Speed / 1e6) }) } else { '' } }
+                default { 'tous les cœurs' } })
+        if ($t.Value.Text -ne $big) { $t.Value.Text = $big }; if ($t.Detail.Text -ne $det) { $t.Detail.Text = $det }
+        $t.Border.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, $(if ($MonUI.Sort -eq $k) { 'AccentBrush' } else { 'LineBrush' }))
+        Update-MonGraph $t
+    }
+}
 function Update-MonData {
     if (-not $MonUI.Win) { return }
     $procs = [_OlivM.ProcMon]::Sample()
@@ -534,6 +599,7 @@ function Update-MonData {
     $pv = $MonUI.NetPrev; $MonUI.NetPrev = @($now, $bytes)
     $tot.Net = $(if ($pv -and $speed -gt 0) { $dt = ($now - $pv[0]).TotalSeconds; $(if ($dt -gt 0.2) { [math]::Min([double]100, 100 * 8 * [math]::Max([double]0, $bytes - $pv[1]) / $dt / $speed) } else { -1 }) } else { -1 })
     $MonUI.Totals = $tot
+    try { Update-MonPerf $tot $m $(if ($pv -and ($now - $pv[0]).TotalSeconds -gt 0.2) { 8 * [math]::Max([double]0, $bytes - $pv[1]) / ($now - $pv[0]).TotalSeconds } else { -1 }) $speed } catch { Write-Ignored 'Moniteur de ressources (tuiles)' $_ }
     $MonUI.Data = @{ Groups = (Group-MonProc $procs); Count = @($procs).Count; Time = [DateTime]::Now }
     Update-MonHead; Update-MonList
     Set-MonText $MonUI.Count "$($MonUI.Data.Count)"
@@ -592,11 +658,15 @@ function Set-MonValue($R, $V) {
 function Set-MonText($T, [string]$Text) { if ($T.Text -ne $Text) { $T.Text = $Text } }
 function Set-MonIcon($R, [string]$Path) {
     if ($R.IconPath -eq $Path) { return }
+    # icônes pas encore lues : 12 au plus par relevé, les suivantes aux relevés d'après (avant : toutes lues d'un coup à
+    # l'ouverture, 0,5 à 2 s d'interface figée)
+    if ($Path -and -not $MonUI.Icons.ContainsKey($Path)) { if ([int]$MonUI.IconBudget -le 0) { return }; $MonUI.IconBudget = [int]$MonUI.IconBudget - 1 }
     $R.IconPath = $Path; $R.Icon.Source = Get-MonIcon $Path
 }
 # liste : sections, groupes triés, processus des groupes dépliés ; enfants réordonnés seulement si l'ordre change
 function Update-MonList {
     if (-not $MonUI.Win -or -not $MonUI.Data) { return }
+    $MonUI.IconBudget = 12
     $q = "$($MonUI.Find.Text)".Trim()
     # clé de tri des groupes (valeur, puis nom) et des processus d'un groupe déplié (valeur, ou PID pour le tri par nom)
     $gNum = $(if ($MonUI.Sort -eq 'Name') { $null } else { $MonUI.Sort })
@@ -649,7 +719,16 @@ function Update-MonList {
     $s = $sig.ToString()
     if ($s -ne $MonUI.Order) {
         $MonUI.Order = $s
-        $MonUI.List.Children.Clear(); foreach ($el in $order) { [void]$MonUI.List.Children.Add($el) }
+        # lignes déplacées à leur nouvelle place, disparues retirées (avant : liste vidée puis remplie, défilement et survol
+        # perdus à chaque relevé trié par processeur)
+        $ch = $MonUI.List.Children
+        for ($i = 0; $i -lt $order.Count; $i++) {
+            $el = $order[$i]
+            if ($i -lt $ch.Count -and [object]::ReferenceEquals($ch[$i], $el)) { continue }
+            $at = $ch.IndexOf($el); if ($at -ge 0) { $ch.RemoveAt($at) }
+            $ch.Insert($i, $el)
+        }
+        while ($ch.Count -gt $order.Count) { $ch.RemoveAt($ch.Count - 1) }
     }
     $MonUI.Hint.Text = $(if ($order.Count) { '' } elseif ($q) { 'Aucun processus pour ce filtre.' } else { 'Relevé en cours...' })
     $MonUI.Hint.Visibility = $(if ($MonUI.Hint.Text) { 'Visible' } else { 'Collapsed' })
@@ -745,6 +824,7 @@ function Stop-MonTarget($R, [bool]$Tree) {
 
 # PawnIO absent (processeur Intel ou AMD) : pastille sous la ligne Processeur de l'Accueil.
 # Installateur officiel 2.2.0 (namazso/PawnIO.Setup, empreinte du manifeste winget vérifiée), mode silencieux.
+function Test-PawnAutoDue([bool]$Missing, [bool]$Tried, [bool]$Busy) { $Missing -and -not $Tried -and -not $Busy }
 function Start-PawnIoInstall {
     if ($Sync.PawnBusy) { return }
     $Sync.PawnBusy = $true; $InfoUI.TempSig = ''; if ($Sync.MonTemp) { Update-TempCard $Sync.MonTemp }
@@ -779,6 +859,13 @@ $BgJobDone['PawnSetup'] = {
 # Carte Températures de l'Accueil : une section par composant, une ligne par capteur (nom, mini-courbe des 60 dernières
 # secondes, jauge, actuel, min, max). Lignes reconstruites seulement quand la liste des capteurs change.
 # Unités : °C (jauge = part de la limite du composant, couleurs de seuil), tr/min (jauge sur 3 000).
+# cœurs du relevé, ou à défaut charge de chaque cœur (température absente)
+function Get-TempCoreList($R, $Names) {
+    $c = @(@($R.Cores) | Where-Object { $_ })
+    if ($c.Count) { return $c }
+    $i = 0
+    foreach ($l in @($R.Loads)) { $i++; @{ N = $(if (@($Names).Count -ge $i) { "$(@($Names)[$i - 1])" } else { 'Cœur {0}' -f $i }); T = $null; L = [int][math]::Round([double]$l) } }
+}
 function Update-TempCard($R) {
     $p = $InfoUI.TempPanel; if (-not $p) { return }
     $sec = [Collections.Generic.List[object]]::new()
@@ -786,11 +873,20 @@ function Update-TempCard($R) {
     # processeur : ligne principale (température du boîtier ou Tctl, charge totale), détail par cœur (température si lue,
     # charge) ; sans PawnIO : charge seule et pastille d'installation du pilote (plus de zone thermique ACPI)
     $cpu = @(); if ($null -ne $R.Cpu -or $null -ne $R.Load) { $cpu += @{ N = $cn; T = $R.Cpu; L = $R.Load } }
+    # 2.0 b22 : cœurs listés même sans température par cœur (charge de chacun, température « - » : avant, rien que la ligne
+    # globale sur les processeurs dont la table n'est pas connue, Zen 5...) ; b23 : détail plié par défaut (chevron)
+    # 2.0 b22 : PawnIO absent (Intel, AMD Ryzen) : installé tout seul, sans confirmation, une fois par session (demande
+    # d'Olivier) ; en échec, la pastille reste pour réessayer
+    if (Test-PawnAutoDue ([bool]$R.PawnMissing) ([bool]$script:PawnAutoTried) ([bool]$Sync.PawnBusy)) {
+        $script:PawnAutoTried = $true; Write-UiLog 'Température du processeur : installation du pilote PawnIO...' 'APP'
+        Invoke-OutOfTick { Start-PawnIoInstall }
+    }
+    $cores = @(Get-TempCoreList $R $Sync.CoreNames)
     # puces de cœurs (CCD) seulement sans température par cœur (sinon doublon du détail par cœur)
     $coreT = @(@($R.Cores) | Where-Object { $_ -and $null -ne $_.T }).Count -gt 0
     if (-not $coreT) { foreach ($x in @($R.Ccd)) { if ($x) { $cpu += @{ N = "$($x.N)"; T = $x.T; Sub = $true } } } }
     # cœurs : charge transmise (avant : perdue, colonne Charge vide et courbe plate)
-    foreach ($x in @($R.Cores)) { if ($x) { $cpu += @{ N = "$($x.N)"; T = $x.T; L = $x.L; Sub = $true } } }
+    foreach ($x in $cores) { $cpu += @{ N = "$($x.N)"; T = $x.T; L = $x.L; Sub = $true } }
     if ($cpu.Count -or $R.PawnMissing) { $sec.Add(@{ H = 'Processeur'; L = $cpu; Pawn = [bool]$R.PawnMissing; Lim = 90 }) }
     $g = @(@($R.Gpu) | Where-Object { $_ }); if ($g.Count) { $sec.Add(@{ H = 'Carte graphique'; L = (Set-UniqueSensorName @($g | ForEach-Object { @{ N = $_.N; T = $_.T } })); Lim = 90 }) }
     $f = @(@($R.Fans) | Where-Object { $_ }); if ($f.Count) { $sec.Add(@{ H = 'Ventilateurs'; L = (Set-UniqueSensorName @($f | ForEach-Object { @{ N = $_.N; T = $_.V; U = 'tr/min' } })); Lim = 3000 }) }
@@ -875,26 +971,30 @@ function Update-TempCard($R) {
             }
             $w.Line.SetResourceReference([Windows.Shapes.Shape]::StrokeProperty, 'AccentBrush'); $w.Cv.ToolTip = 'Charge du cœur sur 60 s'
         }
-        if ($null -eq $x.T -and $s0.H -eq 'Processeur') { $w.Cur.Text = [string][char]0x2014; $w.Cur.ToolTip = $(if ($R.PawnMissing) { 'Température non lue : Windows ne la fournit pas, elle se lit par le pilote signé PawnIO (bouton « Afficher la température »).' } else { 'Ce cœur ne fournit pas de température.' }); $w.Cur.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush'); $w.Min.Text = ''; $w.Max.Text = ''; continue }
+        if ($null -eq $x.T -and $s0.H -eq 'Processeur') { $w.Cur.Text = [string][char]0x2014; $w.Cur.ToolTip = $(if ($R.PawnMissing) { 'Température non lue : Windows ne la fournit pas, elle se lit par le pilote signé PawnIO (bouton « Afficher la température »).' } else { $(if ($R.SmuDiag -match 'non prise en charge') { 'Température par cœur pas encore lue sur ce modèle de processeur (' + $R.SmuDiag + ') : charge seule.' } else { 'Ce cœur ne fournit pas de température.' }) }); $w.Cur.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush'); $w.Min.Text = ''; $w.Max.Text = ''; continue }
         if ($null -eq $x.T) { $w.Cur.Text = 'non fournie'; $w.Cur.ToolTip = 'Ce disque ne communique pas sa température à Windows.'; $w.Cur.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush'); $w.Min.Text = ''; $w.Max.Text = ''; continue }
         $w.Cur.ToolTip = $null
         $isC = $x.U -eq '°C'
         $br = $(if (-not $isC) { 'AccentBrush' } elseif ($x.T -ge $x.Lim) { 'ErrFgBrush' } elseif ($x.T -ge $x.Lim - 15) { 'WarnFgBrush' } else { 'OkFgBrush' })
-        $w.Cur.Text = "$($x.T) $($x.U)"; $w.Cur.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $(if ($isC) { $br } else { 'FgBrush' }))
+        # couleurs reposées seulement quand le seuil change (avant : 3 pinceaux par capteur à chaque relevé)
+        $chg = $w.LastBr -ne $br; $w.LastBr = $br
+        $w.Cur.Text = "$($x.T) $($x.U)"; if ($chg) { $w.Cur.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $(if ($isC) { $br } else { 'FgBrush' })) }
         $w.Min.Text = "$($InfoUI.TempMin[$k])"; $w.Max.Text = "$($InfoUI.TempMax[$k])"
         $w.Bg.ToolTip = $(if ($isC) { '{0} °C sur {1} °C, température à ne pas dépasser durablement ({2} %). Orange dès {3} °C, rouge dès {1} °C.' -f $x.T, $x.Lim, [int](100 * $x.T / $x.Lim), ($x.Lim - 15) } else { '{0} {1} (jauge sur {2} {1})' -f $x.T, $x.U, $x.Lim })
-        $w.Fill.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, $br)
+        if ($chg) { $w.Fill.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, $br) }
         $w.Fill.Tag = [double][math]::Min([double]1, [math]::Max([double]0, $x.T / [double]$x.Lim)); $w.Fill.Width = [math]::Max([double]4, $w.Bg.ActualWidth * $w.Fill.Tag)
         # courbe (cœurs : courbe de charge, tracée plus haut)
         if ($x.HL) { continue }
         $h = $InfoUI.TempHist[$k]; $cw = $w.Cv.ActualWidth; $chh = 18.0
         if ($h -and $h.Count -ge 2 -and $cw -gt 10) {
-            $mn = ($h | Measure-Object -Minimum).Minimum; $mx = ($h | Measure-Object -Maximum).Maximum; if ($mx - $mn -lt 4) { $mid = ($mx + $mn) / 2; $mn = $mid - 2; $mx = $mid + 2 }
+            # minimum et maximum en une boucle (Measure-Object : deux pipelines par capteur et par relevé)
+            $mn = [double]$h[0]; $mx = $mn; foreach ($v in $h) { if ($v -lt $mn) { $mn = [double]$v } elseif ($v -gt $mx) { $mx = [double]$v } }
+            if ($mx - $mn -lt 4) { $mid = ($mx + $mn) / 2; $mn = $mid - 2; $mx = $mid + 2 }
             $pc = [Windows.Media.PointCollection]::new(); $step = $cw / 29.0; $x0 = $cw - ($h.Count - 1) * $step
             for ($j = 0; $j -lt $h.Count; $j++) { $pc.Add([Windows.Point]::new($x0 + $j * $step, 1 + ($chh - 2) * (1 - ($h[$j] - $mn) / ($mx - $mn)))) }
             $w.Line.Points = $pc
         }
-        $w.Line.SetResourceReference([Windows.Shapes.Shape]::StrokeProperty, $br)
+        if ($chg) { $w.Line.SetResourceReference([Windows.Shapes.Shape]::StrokeProperty, $br) }
     } }
 }
 # deux capteurs de même nom (2 cartes graphiques identiques) : numérotés « (1) », « (2) » (avant : même clé, une ligne jamais
@@ -906,7 +1006,13 @@ function Set-UniqueSensorName([object[]]$List) {
 }
 function New-TempGrid {
     $g = [Windows.Controls.Grid]::new()
-    foreach ($wd in 160, 90, -1, 70, 50, 50, 64) { $cd = [Windows.Controls.ColumnDefinition]::new(); $cd.Width = $(if ($wd -lt 0) { [Windows.GridLength]::new(1, 'Star') } else { [Windows.GridLength]::new($wd) }); [void]$g.ColumnDefinitions.Add($cd) }
+    # valeurs (Actuel, Min, Max, Charge) toujours entières, à largeur fixe ; nom, courbe et jauge se partagent le reste et
+    # rétrécissent quand la fenêtre est étroite (avant : largeurs fixes, Max et Charge coupés à droite)
+    foreach ($c in @(@(3, 60, 160), @(1, 0, 90), @(2, 0, 100000), @(0, 70), @(0, 50), @(0, 50), @(0, 64))) {
+        $cd = [Windows.Controls.ColumnDefinition]::new()
+        if ($c[0]) { $cd.Width = [Windows.GridLength]::new($c[0], 'Star'); $cd.MinWidth = $c[1]; $cd.MaxWidth = $c[2] } else { $cd.Width = [Windows.GridLength]::new($c[1]) }
+        [void]$g.ColumnDefinitions.Add($cd)
+    }
     $g
 }
 # ---------- test de charge du processeur (5 min) : tous les processeurs logiques à 100 %, min/max remis à zéro au départ,

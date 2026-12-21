@@ -73,7 +73,7 @@ function Receive-LogQueue {
         # dernières lignes gardées pour le rapport d'erreur (95b-rapport-erreur)
         if ($ReportRing) { $ReportRing.Enqueue($line); if ($ReportRing.Count -gt $ReportMax) { [void]$ReportRing.Dequeue() } }
         # toute erreur (interface, tâches, recherches) rendue visible : bandeau rouge avec accès au journal
-        if ($line -match '^\S+ \[ERROR\] (.+)$') { try { Show-ErrorBanner $Matches[1] } catch { $null = $_ } }
+        if ($line -match '^\S+ \[ERROR\] (.+)$' -and -not $UiErrDialog.Remove($Matches[1])) { try { Show-ErrorBanner $Matches[1] } catch { $null = $_ } }
     }
     if ($sb.Length -gt 0) { Add-LogLine $sb.ToString() }
 }
@@ -87,15 +87,13 @@ function Update-BgResult {
     $slow = $Sync.InfoSlow
     if ($slow -and $slow.Stamp -ne $Sync.InfoShown) { $Sync.InfoShown = $slow.Stamp; Invoke-TickStep 'Accueil (collecte)' { Show-InfoSlow $slow } }
     if ($Sync.InfoBaseDone -and -not $script:BatteryCardDone) { Invoke-TickStep 'carte Disques et batterie' { Update-BatteryCard } }
-    if ($Sync.AppxScan -and $AppxList -and $Sync.AppxScan.Stamp -ne $script:AppxShown) {
-        $script:AppxShown = $Sync.AppxScan.Stamp
-        Invoke-TickStep 'applications préinstallées' { Show-AppxList }
-    }
+
 }
 
 # Windows Update : avancement de la recherche, puis événement de session et notification à la fin
 function Watch-WuSearch {
-    if ($Sync.WuSearching) { Update-WuProgress; $InfoUI.WuWasOnline = [bool]$Sync.WuOnline; return }
+    Update-WuProgress
+    if ($Sync.WuSearching) { $InfoUI.WuWasOnline = [bool]$Sync.WuOnline; return }
     if (-not ($InfoUI.WuWasOnline -and $Sync.WuStartT)) { return }
     $InfoUI.WuWasOnline = $false
     $wp = $Sync.WuPending
@@ -111,6 +109,7 @@ function Watch-WuSearch {
 
 # constructeur : fin de recherche, fin d'installation de l'outil, fin d'installation des mises à jour
 function Watch-Oem {
+    Update-OemScanActivity
     if ($Sync.OemRunning) { $InfoUI.OemWasScan = $true; $InfoUI.OemWasAuto = [bool]$Sync.OemAuto }
     elseif ($InfoUI.OemWasScan) {
         $InfoUI.OemWasScan = $false
@@ -150,6 +149,11 @@ function Watch-Oem {
         $its = @(); if ($Sync.OemRun) { $its = @($Sync.OemRun.Items.Values) }
         $nOk = @($its | Where-Object { $_.State -eq 'ok' }).Count; $nKo = @($its | Where-Object { $_.State -eq 'fail' }).Count
         Send-AppNotification 'Mises à jour constructeur installées' ('{0} {1}{2}' -f $nOk, (Get-Plural $nOk 'installée' 'installées'), $(if ($nKo) { ", $nKo en échec" } else { '' })) $(if ($nKo) { 'Error' } else { 'Info' }) ([DateTime]::Now - $Sync.OemStart)
+        # mises à jour installées retirées du dernier résultat : plus proposées même si la nouvelle recherche est annulée
+        if ($Sync.OemRun -and $Sync.OemResult -and $Sync.OemResult.Items) {
+            $okIds = @(foreach ($k in @($Sync.OemRun.Items.Keys)) { if ("$($Sync.OemRun.Items[$k].State)" -eq 'ok') { "$k" } })
+            if ($okIds.Count) { $Sync.OemResult.Items = @($Sync.OemResult.Items | Where-Object { $_ -and $okIds -notcontains "$($_.Id)" }) }
+        }
         Start-OemScan
         if ($Sync.OemReboot) {
             # question posée hors du passage du minuteur (Invoke-OutOfTick)
@@ -176,6 +180,8 @@ function Update-Periodic {
     # au repos, seul le passage multiple de 4 est traité : étape décalée sur lui (avant : jamais faite fenêtre réduite)
     if ($t % 4 -eq $(if ($idle) { 0 } else { 1 }) -and $GpRows.Count) { Invoke-TickStep 'stratégies de groupe' { Update-GpRow } }
     if ($t % 4 -eq 0 -and -not $min) { Invoke-TickStep 'points de restauration' { Update-RestoreLast } }
+    # anciennetés affichées (« à l'instant », « il y a 3 min ») recalculées chaque minute (avant : figées jusqu'à l'action suivante)
+    if ($t % 240 -eq 60 -and -not $min) { Invoke-TickStep 'anciennetés' { $Sync.RestoreShown = $null; Update-RestoreLast; Update-LastRun } }
     if ($t % 4 -eq 0) { Invoke-TickStep 'logiciels' { Update-SoftCard } }
     # alertes du poste en notification (toutes les 60 s ; minuteur à 250 ms)
     if ($t % 240 -eq 120) { Invoke-TickStep 'alertes' { Watch-PcAlert } }
@@ -188,7 +194,9 @@ function Update-Periodic {
     } }
     # onglet Applications pendant une installation : état de chaque application 2 fois par seconde
     if ($AppsUI.Built -and $t % 2 -eq 0 -and $Sync.Running -and $Sync.Selected -contains 'AppInstall') { Invoke-TickStep 'installation d''applications' { Update-AppsRunState } }
-    if ($Sync.ThemeMode -eq 'Systeme' -and $t % 8 -eq 0) { Invoke-TickStep 'thème' {
+    # thème du système relu fenêtre visible seulement (avant : aussi réduite ou dans la zone de notification, 1 800 lectures du
+    # registre par heure pour rien) ; relu au plus 2 s après la réapparition de la fenêtre
+    if ($Sync.ThemeMode -eq 'Systeme' -and $t % 8 -eq 0 -and -not $min) { Invoke-TickStep 'thème' {
         $th = Get-SystemTheme
         if ($th -ne $Sync.Theme) { Set-Theme $th }
     } }
@@ -223,20 +231,12 @@ function Update-RunProgress {
     $Ui.ProgressBar.IsIndeterminate = -not $known
     # barre du bas : ensemble de la chaîne (action en cours et actions en file d'attente), pas seulement l'action en cours
     $Ui.ProgressBar.Value = Get-ChainPct $(if ($known) { 100 * (($it - 1) + $pct / 100) / $nT } else { 100 * ($it - 1) / $nT })
-    $Ui.RunBar.IsIndeterminate = -not $known
-    $Ui.RunBar.Value = $(if ($known) { $pct } else { 0 })
     # « [1/1] » d'une action seule retiré : rang dans la chaîne en tête (Get-ChainPrefix)
     $stx = "$($Sync.Status)" -replace '^\[1/1\] ', ''; $pre = Get-ChainPrefix
-    $Ui.RunTitle.Text = $pre + $stx
-    $Ui.RunPct.Text = $(if ($known) { '{0:N0} %' -f [math]::Floor($pct) } else { '' })
-    if ($Sync.ChildKind -eq 'api' -and -not $known) { $Ui.RunBar.IsIndeterminate = $false; $Ui.RunPct.Text = '0 %' }
-    $el = [DateTime]::Now - $Sync.TaskStart; $tot = [DateTime]::Now - $Sync.RunStart
-    $Ui.RunInfo.Text = 'Tâche {0}/{1}  ·  écoulé {2:hh\:mm\:ss}  ·  total {3:hh\:mm\:ss}{4}' -f $it, $nT, $el, $tot, $(if ($Sync.ChildName) { "  ·  processus $($Sync.ChildName) (PID $($Sync.ChildPid))" } else { '' })
     # nettoyage : élément en cours et rang dans la sélection (avant : « [1/1] Nettoyage » seul pendant toute la tâche)
     $det = ''
     if ($cr -and -not $cr.Done -and $Sync.TaskRes -and $Sync.TaskRes.Id -eq 'Clean' -and $cr.Cur -and $cr.Items[$cr.Cur]) {
         $ord = @($cr.Order); $det = ' : {0} ({1}/{2})' -f $cr.Items[$cr.Cur].Label, ([array]::IndexOf($ord, $cr.Cur) + 1), $ord.Count
-        $Ui.RunTitle.Text = $pre + $stx + $det
     }
     $Ui.StatusText.Text = $pre + $stx + $det + $(if ($known) { ' - {0:N0} %' -f [math]::Floor($pct) } else { '' })
     $state = "$($Sync.PS.InvocationStateInfo.State)"
@@ -250,8 +250,12 @@ function Update-RunProgress {
 $Timer = [Windows.Threading.DispatcherTimer]::new()
 $Timer.Interval = [TimeSpan]::FromMilliseconds(250)
 $Timer.Add_Tick({
-    if ($PerfLog) { $sw = [Diagnostics.Stopwatch]::StartNew(); try { Invoke-MainTick } finally { $PerfTick.Ms += $sw.Elapsed.TotalMilliseconds; $PerfTick.N++; Write-PerfTick } }
-    else { Invoke-MainTick }
+    # passage en cours : un message (Show-Info) demandé par une suite de tâche de fond est ouvert après le passage
+    $script:InMainTick = $true
+    try {
+        if ($PerfLog) { $sw = [Diagnostics.Stopwatch]::StartNew(); try { Invoke-MainTick } finally { $PerfTick.Ms += $sw.Elapsed.TotalMilliseconds; $PerfTick.N++; Write-PerfTick } }
+        else { Invoke-MainTick }
+    } finally { $script:InMainTick = $false }
 })
 function Invoke-MainTick {
     # interface vivante (surveillance des blocages, 95-activites) : avant tout autre traitement

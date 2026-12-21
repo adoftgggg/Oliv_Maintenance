@@ -14,15 +14,45 @@ function Update-RepairButton {
             $Ui.RepairLast.ToolTip = 'Dernière exécution : {0:dd/MM/yyyy HH:mm:ss} - {1} : {2} - {3}' -f $t, $j.Mode, $j.Tools, $j.Status
         } catch { Write-Ignored 'Lecture de la dernière réparation' $_ }
     }
-    $Ui.RepairLast.Text = Format-LastStamp 'dernière exécution' $t $sfx
+    $Ui.RepairLast.Text = (Format-LastStamp 'Dernière exécution' $t $sfx).Replace("`n", ' le ')
     $Ui.RepairStatus.Text = $(if ($n) { "$n $(Get-Plural $n 'outil sélectionné' 'outils sélectionnés')" } else { 'Sélectionner au moins un outil' })
 }
 $RepairAfter = { Update-RepairButton }
 # ordre affiché = ordre d'exécution : DISM répare d'abord le magasin de composants, puis SFC s'en sert pour réparer
 # les fichiers système (ordre recommandé par Microsoft, KB929833), CHKDSK programmé en dernier
-$RepDism = New-HoverCheck $Ui.RepairList 'Image de Windows (DISM)' 'Maintenance de l''image Windows. Analyser : /ScanHealth. Réparer : /RestoreHealth (source Windows Update / WSUS). Exécuté en premier.' $RepairAfter
-$RepSfc  = New-HoverCheck $Ui.RepairList 'Fichiers système (SFC)' 'Vérificateur des fichiers système. Analyser : /verifyonly. Réparer : /scannow, après DISM (réparation à partir de l''image Windows remise en état).' $RepairAfter
-$RepChk  = New-HoverCheck $Ui.RepairList 'Disque système (CHKDSK)' 'Vérification du disque système. Analyser : état du volume sans analyse disque (bit dirty, événements NTFS 55 / 98, dernier résultat CHKDSK). Réparer : CHKDSK /F programmé au prochain démarrage.' $RepairAfter
+# 2.0 b10 : une tuile par outil (nom, rôle, durée), cochée = bordure et fond d'accent ; clic n'importe où sur la tuile
+function Set-RepairTileLook($B) {
+    $on = [bool]$B.Tag.Check.IsChecked
+    $B.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, $(if ($on) { 'AccentBrush' } else { 'LineBrush' }))
+    $B.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, $(if ($on) { 'AccentSoftBrush' } else { 'InputBrush' }))
+}
+$RepairTileLook = { param($s, $e) Set-RepairTileLook $s.Parent.Parent }
+function New-RepairTile($Parent, [string]$Label, [string]$Desc, [string]$Time, [string]$Tip, [scriptblock]$After) {
+    $b = [Windows.Controls.Border]::new(); $b.CornerRadius = [Windows.CornerRadius]::new(10); $b.BorderThickness = New-Thickness 1.5 1.5 1.5 1.5
+    $b.Padding = New-Thickness 12 10 10 10; $b.Margin = New-Thickness 0 0 8 0; $b.Cursor = [Windows.Input.Cursors]::Hand; $b.ToolTip = $Tip
+    [Windows.Controls.ToolTipService]::SetShowDuration($b, 30000)
+    $g = [Windows.Controls.Grid]::new()
+    foreach ($w in '*', 'Auto') { $cd = [Windows.Controls.ColumnDefinition]::new(); if ($w -eq 'Auto') { $cd.Width = [Windows.GridLength]::Auto }; [void]$g.ColumnDefinitions.Add($cd) }
+    foreach ($i in 0..2) { $rd = [Windows.Controls.RowDefinition]::new(); $rd.Height = [Windows.GridLength]::Auto; [void]$g.RowDefinitions.Add($rd) }
+    $n = New-Text $Label; $n.FontWeight = [Windows.FontWeights]::SemiBold; $n.TextWrapping = 'Wrap'; $n.VerticalAlignment = 'Center'
+    $cb = New-CheckBox $null $false $After; $cb.Margin = New-Thickness 8 0 0 0; $cb.VerticalAlignment = 'Top'
+    $d = New-Text $Desc 'Muted'; $d.TextWrapping = 'Wrap'; $d.Margin = New-Thickness 0 4 0 0
+    $tm = New-Text $Time 'Muted'; $tm.FontSize = 11.5; $tm.Margin = New-Thickness 0 4 0 0
+    [Windows.Controls.Grid]::SetColumn($cb, 1)
+    foreach ($x in $d, $tm) { [Windows.Controls.Grid]::SetColumnSpan($x, 2) }
+    [Windows.Controls.Grid]::SetRow($d, 1); [Windows.Controls.Grid]::SetRow($tm, 2)
+    foreach ($x in $n, $cb, $d, $tm) { [void]$g.Children.Add($x) }
+    $b.Child = $g
+    $b.Tag = @{ Check = $cb; After = $After }
+    $b.Add_MouseLeftButtonUp($HoverToggleUp)
+    $cb.Add_Checked($RepairTileLook); $cb.Add_Unchecked($RepairTileLook)
+    Set-RepairTileLook $b
+    [void]$Parent.Children.Add($b)
+    $cb
+}
+$RepDism = New-RepairTile $Ui.RepairList 'Image (DISM)' 'Répare la source des fichiers système' '10 à 20 min' 'Maintenance de l''image Windows. Analyser : /ScanHealth. Réparer : /RestoreHealth (source Windows Update / WSUS). Exécuté en premier.' $RepairAfter
+$RepSfc  = New-RepairTile $Ui.RepairList 'Fichiers (SFC)' 'Remplace les fichiers système abîmés' '5 à 15 min' 'Vérificateur des fichiers système. Analyser : /verifyonly. Réparer : /scannow, après DISM (réparation à partir de l''image Windows remise en état).' $RepairAfter
+$RepChk  = New-RepairTile $Ui.RepairList 'Disque (CHKDSK)' 'Corrige le système de fichiers' 'au prochain démarrage' 'Vérification du disque système. Analyser : état du volume sans analyse disque (bit dirty, événements NTFS 55 / 98, dernier résultat CHKDSK). Réparer : CHKDSK /F programmé au prochain démarrage.' $RepairAfter
 Update-RepairButton
 
 $LastRunFile = Join-Path (Get-LogPath 'Etat') 'dernieres-actions.json'
@@ -57,6 +87,12 @@ $LastRunTips = @{
     StoreReset = "Stop WinStore.App (session ciblée)`nDel <profil ciblé>\AppData\Local\Packages\Microsoft.WindowsStore_8wekyb3d8bbwe\LocalCache\*"
     GpuReset   = "Get-PnpDevice -Class Display -PresentOnly (PCI\*)`npnputil /restart-device <InstanceId> (Windows 10 2004+)"
 }
+# date de dernière exécution en pastille courte (2.0 b10) : « il y a 2 jours », « jamais lancé », suivie de l'état s'il
+# n'est pas « terminé » (« il y a 3 min · interrompu »)
+function Format-LastChip($Time, [string]$Suffix = '', [string]$None = 'jamais lancé') {
+    if ($null -eq $Time) { return $None }
+    (Format-OvAge $Time) + $(if ($Suffix) { " · $Suffix" } else { '' })
+}
 function Update-LastRun {
     $h = Get-LastRun
     foreach ($id in $LastRunIds.Keys) {
@@ -72,7 +108,8 @@ function Update-LastRun {
                 $st = "$($h[$id].Status)".ToLower()
             } catch {}
         }
-        $Ui["${id}Last"].Text = Format-LastStamp 'dernière exécution' $t $(if ($st -ne 'terminé') { $st } else { '' })
+        $Ui["${id}Last"].Text = Format-LastChip $t $(if ($st -ne 'terminé') { $st } else { '' })
+        $Ui["${id}Last"].ToolTip = $(if ($t) { 'Dernière exécution : {0:dd/MM/yyyy HH:mm}' -f $t } else { $null })
     }
 }
 Update-LastRun
@@ -83,7 +120,8 @@ function Update-ReportStatus {
         $f = Get-ChildItem -LiteralPath (Join-Path $LogDir $r.Dir) -Filter $r.Filter -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
         $r.Btn.IsEnabled = [bool]$f; $r.Btn.Visibility = $(if ($f) { 'Visible' } else { 'Collapsed' })
         $r.Btn.Tag = $(if ($f) { $f.FullName } else { $null })
-        $r.Last.Text = Format-LastStamp 'dernier rapport' $(if ($f) { $f.LastWriteTime } else { $null })
+        $r.Last.Text = Format-LastChip $(if ($f) { $f.LastWriteTime } else { $null }) '' 'aucun rapport'
+        $r.Last.ToolTip = $(if ($f) { 'Dernier rapport : {0:dd/MM/yyyy HH:mm}' -f $f.LastWriteTime } else { $null })
     }
 }
 Update-ReportStatus
@@ -122,7 +160,7 @@ function Remove-LogFile([int]$Days) {
 }
 $LogStart = Update-LogStatistic
 if ($LogStart.Old -gt 0) {
-    Write-UiLog ('{0} {1} de plus de 30 jours ({2}) : suppression proposée en haut de l''onglet Journal.' -f $LogStart.Old, (Get-Plural $LogStart.Old 'journal' 'journaux'), (Format-SizeUi $LogStart.OldSize)) 'APP'
+    Write-UiLog ('{0} {1} de plus de 30 jours ({2}) : suppression proposée dans l''onglet Journal (Supprimer les journaux de plus de 30 jours).' -f $LogStart.Old, (Get-Plural $LogStart.Old 'journal' 'journaux'), (Format-SizeUi $LogStart.OldSize)) 'APP'
 }
 $Ui.LogPurgeOld.Add_Click({ Remove-LogFile 30 })
 $Ui.LogPurgeAll.Add_Click({ Remove-LogFile 0 })

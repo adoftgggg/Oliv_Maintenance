@@ -1,7 +1,9 @@
 function Start-DiagCollector {
     Close-BgJob
-    if ($Sync.DiagRunning -or $BgJobs.ContainsKey('Diag')) { return }
-    $Sync.DiagRunning = $true
+    # analyse déjà en cours, commencée avant l'action qui la demande : relancée à sa fin (avant : demande ignorée, résultat
+    # d'avant l'action affiché)
+    if ($Sync.DiagRunning -or $BgJobs.ContainsKey('Diag')) { $Sync.DiagAgain = $true; return }
+    $Sync.DiagRunning = $true; $Sync.DiagAgain = $false
     Start-BgJob 'Diag' $DiagScript
 }
 # Ancienneté affichée : « à l'instant », « il y a N min », puis l'heure précise au-delà d'une heure
@@ -58,17 +60,42 @@ function Update-DiagAge {
     $InfoUI.DiagAge.Text = Format-Age $d.Stamp
     $InfoUI.DiagAge.ToolTip = 'Dernière actualisation : {0:dd/MM/yyyy HH:mm:ss}' -f $d.Stamp
 }
+# 2.0 b13 : alertes ignorées (BitLocker désactivé voulu, par exemple) : clé « libellé|état », gardée dans le registre du
+# compte ; l'alerte revient seule si l'état change (BitLocker suspendu au lieu de désactivé). Ligne grisée « ignoré »,
+# plus comptée dans la vue d'ensemble ni dans le verdict.
+function Get-DiagIgnore { @("$(Get-RegValue $CardRegKey 'AlertesIgnorees')" -split ';' | Where-Object { $_ }) }
+function Get-DiagIgnoreKey($It) { '{0}|{1}' -f $It.K, $(if ($It.X) { $It.X } else { $It.V }) }
+function Set-DiagIgnoreList($Items, [string[]]$Ignored) {
+    foreach ($it in @($Items)) {
+        if (-not $it) { continue }
+        if ($it.ContainsKey('OB')) { $it.B = $it.OB; $it.V = $it.OV; $it.Remove('OB'); $it.Remove('OV') }
+        if ($Ignored -contains (Get-DiagIgnoreKey $it) -and "$($it.B)" -in 'WarnFgBrush', 'ErrFgBrush') {
+            $it.OB = $it.B; $it.OV = $it.V; $it.B = 'MutedBrush'; $it.V = "$($it.V)  ·  ignoré"
+        }
+    }
+}
+function Switch-DiagIgnore([string]$Key, [bool]$On) {
+    $l = [Collections.Generic.List[string]]::new(); foreach ($x in Get-DiagIgnore) { if ($x -ne $Key) { $l.Add($x) } }
+    if ($On) { $l.Add($Key) }
+    Set-RegValue $CardRegKey 'AlertesIgnorees' ($l -join ';') 'String'
+    $what = ($Key -split '\|')[0]
+    Write-UiLog $(if ($On) { "$what : alerte ignorée (elle revient si l'état change)." } else { "$what : alerte de nouveau signalée." }) 'APP'
+    Show-Toast $(if ($On) { "$what : alerte ignorée" } else { "$what : alerte rétablie" })
+    if ($Sync.Diag) { Show-DiagResult $Sync.Diag }
+    try { Update-Overview } catch { Write-Ignored 'Vue d''ensemble' $_ }
+}
 function Show-DiagResult($D) {
     $InfoUI.DiagPanel.Children.Clear()
+    Set-DiagIgnoreList $D.Items (Get-DiagIgnore)
     # historique Windows Update (dernière installée / en échec) : affiché dans la carte Mises à jour Windows
     $InfoUI.WuHist = @($D.Items | Where-Object { "$($_.K)" -like 'Dernière mise à jour*' })
     try { if ($InfoUI.WuPanel) { Show-WuPending } } catch { Write-Ignored 'Carte Mises à jour Windows' $_ }
     foreach ($it in @($D.Items | Where-Object { "$($_.K)" -notlike 'Dernière mise à jour*' })) {
         if ($it.K -eq 'Clé de récupération' -and $it.V -match '^\d{6}(-\d{6}){7}$') { Add-RecoveryKeyRow $it.V }
         else {
-            $v = Add-KV $InfoUI.DiagPanel $it.K $it.V $it.B; if ($it.T) { $v.ToolTip = $it.T }
-            if ("$($it.X)" -like 'av:*') { Add-AvScanMenu $v "$($it.X)".Substring(3) }
-            elseif ($it.X) { Add-BitLockerMenu $v "$($it.X)" }
+            $v = Add-TileKV $InfoUI.DiagPanel $it.K $it.V $it.B -Inline; if ($it.T) { $v.ToolTip = $it.T }
+            if ("$($it.X)" -like 'av:*') { Add-AvScanMenu $v "$($it.X)".Substring(3) ([int]$it.TN) ([int]$it.TA) }
+            elseif ($it.X) { Add-BitLockerMenu $v "$($it.X)" (Get-DiagIgnoreKey $it) ([bool]$it.OB) ("$($it.B)" -in 'WarnFgBrush', 'ErrFgBrush') }
         }
     }
     Update-DiagAge
@@ -85,7 +112,7 @@ function Add-RecoveryKeyRow([string]$Key) {
 # Désactiver : déchiffrement complet en arrière-plan, après confirmation. Reprendre : protection suspendue (mise à jour du
 # BIOS...) réactivée ; reprendre le chiffrement : conversion en pause relancée. Opérations dans une tâche de fond (module
 # BitLocker, CIM), diagnostic relancé à la fin.
-function Add-BitLockerMenu($V, [string]$State) {
+function Add-BitLockerMenu($V, [string]$State, [string]$IgnKey = '', [bool]$Ignored = $false, [bool]$Alert = $false) {
     $InfoUI.BlValue = $V
     if ($State -in 'encrypting', 'decrypting') { Start-BlWatch }
     $g = $V.Parent
@@ -103,9 +130,16 @@ function Add-BitLockerMenu($V, [string]$State) {
     # chiffrement / déchiffrement en pause : reprise de la conversion (Resume-BitLocker ne reprend que la protection)
     if ($State -eq 'paused') { & $add 'Reprendre le chiffrement (ou déchiffrement)' 'resumeconv' $true }
     & $add 'Désactiver BitLocker...' 'disable' ($State -in 'on', 'suspended')
+    # BitLocker désactivé voulu (poste fixe, chiffrement géré ailleurs) : alerte à ignorer, réversible
+    if ($IgnKey -and ($Ignored -or $Alert)) {
+        [void]$cm.Items.Add([Windows.Controls.Separator]::new())
+        $mi = [Windows.Controls.MenuItem]::new(); $mi.Header = $(if ($Ignored) { 'Signaler de nouveau cette alerte' } else { 'Ignorer cette alerte' })
+        $mi.ToolTip = $(if ($Ignored) { 'Compter de nouveau cet état comme un point à vérifier' } else { 'Ne plus compter cet état comme un point à vérifier ; l''alerte revient si l''état change' })
+        $mi.Tag = @{ K = $IgnKey; On = -not $Ignored }; $mi.Add_Click({ param($s, $e) Switch-DiagIgnore $s.Tag.K ([bool]$s.Tag.On) }); [void]$cm.Items.Add($mi)
+    }
     $b.ContextMenu = $cm
     $b.Add_Click({ param($s, $e) $s.ContextMenu.PlacementTarget = $s; $s.ContextMenu.Placement = 'Bottom'; $s.ContextMenu.IsOpen = $true })
-    [Windows.Controls.Grid]::SetColumn($b, $col); [void]$g.Children.Add($b)
+    [Windows.Controls.Grid]::SetColumn($b, $col); [Windows.Controls.Grid]::SetRowSpan($b, 2); [void]$g.Children.Add($b)
 }
 function Invoke-BitLockerAction([string]$Action) {
     if ($BgJobs.ContainsKey('BitLocker')) { return }
@@ -113,7 +147,7 @@ function Invoke-BitLockerAction([string]$Action) {
     switch ($Action) {
         'enable' {
             $msg = "Activer BitLocker sur $vol ?`n`nChiffrement de l'espace utilisé du volume, en arrière-plan (le poste reste utilisable), avec la puce TPM et une clé de récupération numérique.`n`n" +
-                   'Notez la clé de récupération, affichée ensuite dans le diagnostic rapide : sans elle, les données sont perdues après un changement de carte mère, de TPM ou certains réglages du BIOS. Elle est aussi sauvegardée dans Entra ID ou Active Directory si le poste y est joint.'
+                   'Notez la clé de récupération, affichée ensuite dans la carte Sécurité et stabilité de l''Accueil : sans elle, les données sont perdues après un changement de carte mère, de TPM ou certains réglages du BIOS. Elle est aussi sauvegardée dans Entra ID ou Active Directory si le poste y est joint.'
             if ((Show-Dialog $msg 'Warn' @(@{ T = 'Annuler'; V = $false; D = $true; C = $true }, @{ T = 'Activer'; V = $true; S = 'WarnBtn' })) -ne $true) { return }
         }
         'disable' {
@@ -171,7 +205,7 @@ $BgJobDone['BitLocker'] = {
     if ($r -and $r.Ok) {
         Write-UiLog ('BitLocker ({0}) : {1}.' -f $vol, $r.Msg) 'OK'
         if ($Sync.BlAction -eq 'enable') {
-            Write-UiLog $(if ($r.Backup) { "Clé de récupération sauvegardée dans : $($r.Backup)." } else { 'Clé de récupération non sauvegardée hors du poste (ni Entra ID ni Active Directory) : la noter depuis le diagnostic rapide (Afficher).' }) $(if ($r.Backup) { 'OK' } else { 'WARN' })
+            Write-UiLog $(if ($r.Backup) { "Clé de récupération sauvegardée dans : $($r.Backup)." } else { 'Clé de récupération non sauvegardée hors du poste (ni Entra ID ni Active Directory) : la noter depuis la carte Sécurité et stabilité de l''Accueil (Afficher).' }) $(if ($r.Backup) { 'OK' } else { 'WARN' })
         }
         Add-SessionEvent 'Sécurité' "BitLocker ($vol)" $r.Msg 'ok'
         if ($Sync.BlAction -in 'enable', 'disable', 'resumeconv') { Start-BlWatch }
@@ -194,7 +228,11 @@ $BgJobDone['BitLocker'] = {
 #  - autre antivirus tiers : pas de commande d'analyse connue, menu informatif.
 # Analyse dans une tâche de fond, un seul lancement à la fois.
 $SophosCli = Join-Path $env:ProgramFiles 'Sophos\Endpoint Defense\SophosInterceptXCLI.exe'
-function Add-AvScanMenu($V, [string]$Main) {
+# 2.0 b32 : Defender, bouton « Menaces (N) » (historique des détections, fenêtre 82d-menaces) avant « Analyser », orange
+# s'il reste des menaces actives ; Sophos : console Sophos ouverte depuis le menu (l'outil en ligne de commande n'agit pas
+# sur les détections)
+$SophosUi = Join-Path $env:ProgramFiles 'Sophos\Sophos UI\Sophos UI.exe'
+function Add-AvScanMenu($V, [string]$Main, [int]$Threats = 0, [int]$Active = 0) {
     $g = $V.Parent
     $cm = [Windows.Controls.ContextMenu]::new()
     $eng = $(if ($Main -eq 'defender') { 'Defender' } elseif ($Main -match '(?i)^other:.*sophos' -and (Test-Path -LiteralPath $SophosCli)) { 'Sophos' } else { '' })
@@ -206,20 +244,33 @@ function Add-AvScanMenu($V, [string]$Main) {
             $mi = [Windows.Controls.MenuItem]::new(); $mi.Header = "$($o[1]) ($name)"; $mi.Tag = @{ Eng = $eng; Type = $o[0]; Name = $name }; $mi.IsEnabled = -not $busy
             $mi.Add_Click({ param($s, $e) Start-AvScan $s.Tag.Eng $s.Tag.Type $s.Tag.Name }); [void]$cm.Items.Add($mi)
         }
+        $mi = [Windows.Controls.MenuItem]::new()
+        if ($eng -eq 'Defender') { $mi.Header = 'Menaces détectées...'; $mi.Add_Click({ Show-AvThreat }) }
+        else { $mi.Header = 'Ouvrir la console Sophos'; $mi.Add_Click({ Open-SophosConsole }) }
+        [void]$cm.Items.Add([Windows.Controls.Separator]::new()); [void]$cm.Items.Add($mi)
         $g.ToolTip = "Antivirus principal : $name"
     } else {
         $mi = [Windows.Controls.MenuItem]::new(); $mi.Header = $(if ($Main -match '(?i)sophos') { "Analyse impossible : $SophosCli introuvable" } else { "Analyse à lancer depuis la console de $name" }); $mi.IsEnabled = $false; [void]$cm.Items.Add($mi)
         $g.ToolTip = "Antivirus principal : $name"
     }
-    # bouton « Analyser » sous le libellé « Antivirus » (colonne des libellés, aligné à gauche), ouvre le menu des analyses
-    $k = $g.Children[0]; $k.Visibility = 'Collapsed'
-    $sp = [Windows.Controls.StackPanel]::new(); $sp.VerticalAlignment = 'Top'
-    $t = New-Text "$($k.Text)"; $t.FontSize = $k.FontSize; $t.Foreground = $k.Foreground; $t.Margin = $k.Margin; [void]$sp.Children.Add($t)
-    $b = New-Button ('Analyser  ' + [char]0x25BE); $b.Height = 30; $b.MinWidth = 96; $b.Margin = New-Thickness 0 6 0 0; $b.HorizontalAlignment = 'Left'
+    # 2.0 : bouton « Analyser » au bout de la tuile, centré sur ses 2 lignes (avant : sous le libellé), ouvre le menu des analyses
+    if ($eng -eq 'Defender' -and $Threats -gt 0) {
+        $col = Add-AutoColumn $g
+        $tb = New-Button ('Menaces ({0})' -f $Threats) $(if ($Active) { 'WarnBtn' } else { 'ActionBtn' }); $tb.Margin = New-Thickness 10 0 0 0; $tb.VerticalAlignment = 'Center'
+        $tb.ToolTip = $(if ($Active) { '{0} {1} : choisir quoi faire' -f $Active, (Get-Plural $Active 'menace active' 'menaces actives') } else { 'Historique des menaces détectées par Microsoft Defender et ce qu''il en a fait' })
+        $tb.Add_Click({ Show-AvThreat })
+        [Windows.Controls.Grid]::SetColumn($tb, $col); [Windows.Controls.Grid]::SetRowSpan($tb, 2); [void]$g.Children.Add($tb)
+    }
+    $col = Add-AutoColumn $g
+    $b = New-Button ('Analyser  ' + [char]0x25BE); $b.MinWidth = 96; $b.Margin = New-Thickness 10 0 0 0; $b.VerticalAlignment = 'Center'
     $b.ContextMenu = $cm; $b.ToolTip = $(if ($eng) { "Lancer une analyse $name" } else { $g.ToolTip })
     $b.Add_Click({ param($s, $e) $s.ContextMenu.PlacementTarget = $s; $s.ContextMenu.Placement = 'Bottom'; $s.ContextMenu.IsOpen = $true })
-    [void]$sp.Children.Add($b)
-    [Windows.Controls.Grid]::SetColumn($sp, 0); [void]$g.Children.Add($sp)
+    [Windows.Controls.Grid]::SetColumn($b, $col); [Windows.Controls.Grid]::SetRowSpan($b, 2); [void]$g.Children.Add($b)
+}
+function Open-SophosConsole {
+    try {
+        if (Test-Path -LiteralPath $SophosUi) { Start-Process -FilePath $SophosUi } else { Start-Process 'https://central.sophos.com' }
+    } catch { Write-UiLog "Sophos : ouverture de la console impossible - $($_.Exception.Message)" 'ERROR'; Show-Info "Ouverture de la console Sophos impossible.`n`n$($_.Exception.Message)" 'Error' }
 }
 function Start-AvScan([string]$Engine, [string]$Type, [string]$Name) {
     if ($BgJobs.ContainsKey('AvScan')) { return }
@@ -271,7 +322,12 @@ $BgJobDone['AvScan'] = {
         if ($r.Summary) { Write-UiLog "$nm : résumé de l'analyse - $($r.Summary)" 'APP' }
         if ($n) {
             Write-UiLog ('{0} : analyse {1} terminée ({2:hh\:mm\:ss}), menace(s) détectée(s).' -f $nm, $lbl, $dur) 'WARN'
-            Invoke-OutOfTick { param($a) [void](Show-Dialog $a.T 'Warn' $null $a.L) } @{ T = "Analyse $lbl ${nm} : menace(s) détectée(s).`n`nTraitement et détail : $where."; L = @($r.Threats) }
+            # 2.0 b32 : Defender, fenêtre des menaces pour choisir quoi faire (avant : liste à lire, traitement dans Sécurité
+            # Windows) ; Sophos : console Sophos proposée
+            if ($nm -ne 'Sophos') { Invoke-OutOfTick { Show-AvThreat } }
+            else {
+                Invoke-OutOfTick { param($a) if ((Show-Dialog $a.T 'Warn' @(@{ T = 'Fermer'; V = $false; C = $true }, @{ T = 'Ouvrir la console Sophos'; V = $true; S = 'PrimaryBtn'; D = $true }) $a.L) -eq $true) { Open-SophosConsole } } @{ T = "Analyse $lbl ${nm} : menace(s) détectée(s).`n`nTraitement et détail : $where."; L = @($r.Threats) }
+            }
         } else {
             Write-UiLog ('{0} : analyse {1} terminée ({2:hh\:mm\:ss}), aucune menace détectée{3}.' -f $nm, $lbl, $dur, $(if ($r.Warn) { " - $($r.Warn)" } else { '' })) $(if ($r.Warn) { 'WARN' } else { 'OK' })
             Send-AppNotification "Analyse $lbl terminée" "${nm} : aucune menace détectée." 'Info' $dur

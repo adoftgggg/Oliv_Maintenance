@@ -29,6 +29,8 @@ $Window.Add_ContentRendered({
     try { $lg = (Get-RefTime).Logon; $late = $lg -gt [DateTime]::MinValue -and ([DateTime]::Now - $lg).TotalMinutes -lt 3 } catch { Write-Ignored 'Heure d''ouverture de session' $_ }
     if (-not $late -or $Sync.ShownPage -eq 'Maint') { Start-CleanScan }
     Start-DiagCollector
+    # mode jeu retiré en 2.0 b32 : bandeau s'il était encore actif, sinon ménage des raccourcis et fichiers
+    try { Initialize-GameRemoval } catch { Write-Ignored 'Mode jeu retiré' $_ }
     $Sync.WuOnline = $false; [void](Start-WuSearch)
     # recherche constructeur automatique dès l'affichage : premier lancement ou dernière recherche de plus de 7 jours
     $last = $null
@@ -49,7 +51,7 @@ $Window.Add_ContentRendered({
     Initialize-LazyStep
     [void]$Window.Dispatcher.BeginInvoke([Action]{ Invoke-LazyNext }, [Windows.Threading.DispatcherPriority]::Background)
 })
-Write-UiLog ('Oliv_Maintenance {0} démarré - réglages utilisateur appliqués à {1} ({2})' -f $AppVersion, $UserName, $UserSid) 'APP'
+Write-UiLog ('Oliv_Maintenance {0} démarré - réglages utilisateur appliqués à {1} ({2})' -f $AppVersionLabel, $UserName, $UserSid) 'APP'
 if ($UpgradeNote) { Write-UiLog $UpgradeNote 'APP' }
 if ($env:_OLIVM_EXE) { Write-FileLog "Lancé par $env:_OLIVM_EXE (script extrait dans $SelfPath)." 'APP' }
 if ($AppDirState -eq 'fixed') { Write-FileLog ("Droits du dossier $env:ProgramData\Oliv_Maintenance corrigés : écriture réservée aux administrateurs et à SYSTEM." + $(if ($AppDirIssue) { " Écart trouvé : $AppDirIssue." } else { '' })) }

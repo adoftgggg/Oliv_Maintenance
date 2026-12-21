@@ -165,9 +165,13 @@ public static class NetMon {
     }
     public static Dictionary<int, double> RateByPid() {
         Dictionary<int, double> res = new Dictionary<int, double>();
-        long now = DateTime.UtcNow.Ticks; double secs = prevStamp > 0 ? (now - prevStamp) / 1e7 : 0; prevStamp = now;
+        long now = DateTime.UtcNow.Ticks, old = prevStamp; double secs = prevStamp > 0 ? (now - prevStamp) / 1e7 : 0; prevStamp = now;
         Dictionary<string, ulong> cur = new Dictionary<string, ulong>();
-        try { Read(2, cur, res, secs); Read(23, cur, res, secs); } catch { }
+        bool ok = false;
+        try { ok = Read(2, cur, res, secs) & Read(23, cur, res, secs); } catch { }
+        // table illisible (connexions ouvertes entre les deux appels, tampon trop petit) : relevé précédent gardé, connexions
+        // suivies jamais oubliées (avant : collecte laissée active côté noyau et débit à 0 pendant 2 relevés)
+        if (!ok) { prevStamp = old; return res; }
         prev = cur;
         // connexions fermées depuis : plus rien à désactiver
         enabled.RemoveWhere(delegate(string k) { return !cur.ContainsKey(k); });
@@ -183,13 +187,20 @@ public static class NetMon {
             return rc == 0 && Marshal.ReadByte(rw) != 0;
         } finally { Marshal.FreeHGlobal(rw); }
     }
-    static void Read(int af, Dictionary<string, ulong> cur, Dictionary<int, double> res, double secs) {
+    static bool Read(int af, Dictionary<string, ulong> cur, Dictionary<int, double> res, double secs) {
         int size = 0;
         GetExtendedTcpTable(IntPtr.Zero, ref size, false, af, OWNER_PID_ALL, 0);
-        if (size <= 0) return;
-        IntPtr buf = Marshal.AllocHGlobal(size);
+        if (size <= 0) return true;
+        IntPtr buf = IntPtr.Zero;
+        // nouvel essai avec la taille rendue (+ marge) si la table a grandi entre les deux appels (ERROR_INSUFFICIENT_BUFFER)
+        for (int k = 0; ; k++) {
+            size += 4096; buf = Marshal.AllocHGlobal(size);
+            int rc = GetExtendedTcpTable(buf, ref size, false, af, OWNER_PID_ALL, 0);
+            if (rc == 0) break;
+            Marshal.FreeHGlobal(buf); buf = IntPtr.Zero;
+            if (rc != 122 || k >= 2) return false;
+        }
         try {
-            if (GetExtendedTcpTable(buf, ref size, false, af, OWNER_PID_ALL, 0) != 0) return;
             int n = Marshal.ReadInt32(buf);
             byte[] rod = new byte[ROD_SIZE];
             for (int i = 0; i < n; i++) {
@@ -233,6 +244,7 @@ public static class NetMon {
                 cur[key] = total;
             }
         } finally { Marshal.FreeHGlobal(buf); }
+        return true;
     }
 }
 public static class DiskMon {

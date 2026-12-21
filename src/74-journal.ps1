@@ -137,6 +137,8 @@ function Split-LogText([string]$Text) {
     , [string[]]$new
 }
 function Add-LogLine([string]$Text) {
+    # code d'erreur Windows brut (« Exception from HRESULT: 0x... ») remplacé par sa signification, code gardé en fin
+    if ($Text.Contains('HRESULT')) { $Text = [regex]::Replace($Text, '(?m)(\[(?:ERROR|WARN )\]\s*)(.*Exception from HRESULT.*)$', { param($m) $m.Groups[1].Value + (Format-ErrorText $m.Groups[2].Value) }) }
     $new = Split-LogText $Text
     if (-not $new.Count) { return }
     $LogView.Lines.AddRange([string[]]$new)
@@ -149,16 +151,21 @@ function Add-LogLine([string]$Text) {
 }
 # ajout en fin de zone des lignes qui passent le filtre (plafond $LogView.Max : les plus anciennes sortent)
 function Show-LogLine($Lines) {
-    $show = @($Lines | Where-Object { Test-LogLine $_ })
+    $show = [Collections.Generic.List[string]]::new(); foreach ($l in $Lines) { if (Test-LogLine $l) { $show.Add($l) } }
     if (-not $show.Count) { return }
+    # plus de lignes que le plafond (lignes reçues pendant que l'onglet était masqué) : seules les dernières sont créées
+    # (avant : toutes créées puis la plupart retirées, plusieurs secondes de gel au retour sur le Journal)
+    $skip = $show.Count - $LogView.Max; if ($skip -lt 0) { $skip = 0 }
+    if ($skip) { $show.RemoveRange(0, $skip) }
     $end = Test-LogAtEnd; $blocks = $Ui.LogBox.Document.Blocks
     $prev = $(if ($blocks.LastBlock) { "$($blocks.LastBlock.Tag)" } else { '' })
     foreach ($l in $show) { $np = New-LogParagraph $l $prev; $blocks.Add($np); $prev = "$($np.Tag)" }
-    $over = $blocks.Count - $LogView.Max - $(if ($LogView.Hidden) { 1 } else { 0 })
-    if ($over -gt 0) {
-        if ($blocks.FirstBlock.Tag -eq 'head') { $blocks.Remove($blocks.FirstBlock) }
+    $head = [bool]($blocks.FirstBlock -and $blocks.FirstBlock.Tag -eq 'head')
+    $over = $blocks.Count - $LogView.Max - $(if ($head) { 1 } else { 0 })
+    if ($over -gt 0 -or $skip) {
+        if ($head) { $blocks.Remove($blocks.FirstBlock) }
         for ($i = 0; $i -lt $over; $i++) { $blocks.Remove($blocks.FirstBlock) }
-        $LogView.Hidden += $over; Set-LogHiddenHead
+        if ($over -lt 0) { $over = 0 }; $LogView.Hidden += $over + $skip; Set-LogHiddenHead
     }
     if ($end) { $Ui.LogBox.ScrollToEnd() }
 }
@@ -188,9 +195,15 @@ function Update-LogFilterInfo {
 }
 # reconstruction complète (changement de filtre, de recherche ou de zoom, dépassement des 20 000 lignes)
 function Update-LogView {
-    $LogView.Cnt = Measure-LogLine $LogView.Lines; $LogView.Pending.Clear(); $LogView.Rebuild = $false
+    $LogView.Pending.Clear(); $LogView.Rebuild = $false
+    # compteurs et lignes retenues en un seul passage (avant : filtre appliqué deux fois à chaque ligne)
+    $c = @{ E = 0; W = 0; A = 0; Shown = 0 }
     $ok = [Collections.Generic.List[string]]::new()
-    foreach ($l in $LogView.Lines) { if (Test-LogLine $l) { $ok.Add($l) } }
+    foreach ($l in $LogView.Lines) {
+        if ($l -match '\[ERROR\]') { $c.E++ } elseif ($l -match '\[WARN \]') { $c.W++ } elseif ($l -match '^\d{2}:\d{2}:\d{2} \[APP  \]') { $c.A++ }
+        if (Test-LogLine $l) { $ok.Add($l) }
+    }
+    $c.Shown = $ok.Count; $LogView.Cnt = $c
     $LogView.Hidden = [Math]::Max(0, $ok.Count - $LogView.Max)
     $doc = [Windows.Documents.FlowDocument]::new(); $doc.PagePadding = [Windows.Thickness]::new(0)
     $doc.FontFamily = $Ui.LogBox.FontFamily; $doc.FontSize = $LogView.MsgSize

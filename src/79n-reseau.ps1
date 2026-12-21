@@ -107,6 +107,21 @@ function Stop-ShellCommand {
     Add-ShellText '^C (commande arrêtée)'
 }
 # cible saisie (nom ou adresse) : lettres, chiffres, point, tiret, deux-points (IPv6), souligné ; sinon refus
+# cibles proposées : passerelle de la 1re carte active (lue sans CIM, instantané), DNS publics, un site
+function Get-NetTargetPreset {
+    $gw = $null
+    try {
+        foreach ($n in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+            if ("$($n.OperationalStatus)" -ne 'Up' -or "$($n.NetworkInterfaceType)" -in 'Loopback', 'Tunnel') { continue }
+            $g = @($n.GetIPProperties().GatewayAddresses | Where-Object { $_.Address.AddressFamily -eq 'InterNetwork' -and "$($_.Address)" -ne '0.0.0.0' })[0]
+            if ($g) { $gw = "$($g.Address)"; break }
+        }
+    } catch { Write-Ignored 'Passerelle (cibles du diagnostic)' $_ }
+    if ($gw) { @{ T = 'Passerelle'; V = $gw; Tip = 'Box ou routeur du réseau local' } }
+    @{ T = '8.8.8.8'; V = '8.8.8.8'; Tip = 'DNS public de Google' }
+    @{ T = '1.1.1.1'; V = '1.1.1.1'; Tip = 'DNS public de Cloudflare' }
+    @{ T = 'microsoft.com'; V = 'www.microsoft.com'; Tip = 'Site Internet (résolution DNS comprise)' }
+}
 function Get-NetTarget {
     $t = "$($ShellUI.Target.Text)".Trim()
     if (-not $t) { Show-Toast 'Saisir une adresse ou un nom dans « Cible »' $false; return $null }
@@ -121,8 +136,17 @@ function New-NetCard([string]$Title, [string]$Desc, [int]$Glyph) {
     $c.Body
 }
 function New-NetButton($Panel, [string]$Text, [string]$Tip, [scriptblock]$Click) {
-    $b = New-Button $Text 'ActionBtn'; $b.Height = 30; $b.MinWidth = 0; $b.Padding = New-Thickness 12 0 12 0; $b.Margin = New-Thickness 0 0 8 8
+    $b = New-Button $Text 'ActionBtn'; $b.MinWidth = 0; $b.Padding = New-Thickness 12 0 12 0; $b.Margin = New-Thickness 0 0 8 8
     $b.ToolTip = $Tip; $b.Add_Click($Click); [void]$Panel.Children.Add($b); $ShellUI.Buttons += $b
+}
+# 2.0 b12 (maquette) : tuile « nom + ce que ça donne » (commande exacte au survol), 3 par ligne
+function New-NetTile($Panel, [string]$Text, [string]$Desc, [string]$Tip, [scriptblock]$Click) {
+    $b = New-Button '' 'ActionBtn'; $b.MinWidth = 0; $b.Height = [double]::NaN; $b.Padding = New-Thickness 12 9 12 9; $b.Margin = New-Thickness 0 0 8 8
+    $b.HorizontalContentAlignment = 'Left'; $b.ToolTip = $Tip; $b.Add_Click($Click)
+    $sp = [Windows.Controls.StackPanel]::new()
+    $t = New-Text $Text; $t.FontWeight = [Windows.FontWeights]::SemiBold; $t.TextTrimming = 'CharacterEllipsis'; [void]$sp.Children.Add($t)
+    $d = New-Text $Desc 'Muted'; $d.TextTrimming = 'CharacterEllipsis'; $d.Margin = New-Thickness 0 2 0 0; [void]$sp.Children.Add($d)
+    $b.Content = $sp; [void]$Panel.Children.Add($b); $ShellUI.Buttons += $b
 }
 function New-NetPage {
     if ($ShellUI.Built) { return }
@@ -136,6 +160,19 @@ function New-NetPage {
     $ShellUI.Target = & $mk '8.8.8.8' 'Cible : nom ou adresse IP'
     $ShellUI.Port = & $mk '443' 'Port TCP (test de port)'; $ShellUI.Port.Margin = New-Thickness 8 0 0 0; [Windows.Controls.Grid]::SetColumn($ShellUI.Port, 1)
     [void]$g.Children.Add($ShellUI.Target); [void]$g.Children.Add($ShellUI.Port); [void]$body.Children.Add($g)
+    # 2.0 b18 (maquette) : cibles courantes en puces (boutons segmentés) : clic = cible remplie ; puce allumée = cible saisie
+    $box = [Windows.Controls.Border]::new(); $box.Style = $Window.FindResource('SegBox'); $box.HorizontalAlignment = 'Left'; $box.Margin = New-Thickness 38 0 16 10
+    $seg = [Windows.Controls.WrapPanel]::new(); $box.Child = $seg; [void]$body.Children.Add($box); $ShellUI.TargetChips = @()
+    foreach ($x in @(Get-NetTargetPreset)) {
+        $b = [Windows.Controls.Button]::new(); $b.Style = $Window.FindResource('SegBtn'); $b.Content = $x.T; $b.DataContext = $x.V; $b.ToolTip = '{0} ({1})' -f $x.Tip, $x.V
+        # passerelle relue au clic (réseau changé, adresse renouvelée depuis l'ouverture de la page)
+        $b.Add_Click({ param($s, $e)
+            if ("$($s.Content)" -eq 'Passerelle') { $gp = @(Get-NetTargetPreset | Where-Object { $_.T -eq 'Passerelle' })[0]; if ($gp) { $s.DataContext = $gp.V; $s.ToolTip = '{0} ({1})' -f $gp.Tip, $gp.V } }
+            $ShellUI.Target.Text = "$($s.DataContext)" })
+        [void]$seg.Children.Add($b); $ShellUI.TargetChips += $b
+    }
+    $ShellUI.Target.Add_TextChanged({ foreach ($b in @($ShellUI.TargetChips)) { $b.Tag = $(if ("$($b.DataContext)" -eq "$($ShellUI.Target.Text)".Trim()) { 'on' } else { '' }) } })
+    foreach ($b in @($ShellUI.TargetChips)) { $b.Tag = $(if ("$($b.DataContext)" -eq "$($ShellUI.Target.Text)".Trim()) { 'on' } else { '' }) }
     $w = [Windows.Controls.WrapPanel]::new(); $w.Margin = New-Thickness 38 0 10 8; [void]$body.Children.Add($w)
     New-NetButton $w 'Tester (ping)' 'ping -n 4 <cible>' { $t = Get-NetTarget; if ($t) { Invoke-ShellCommand "ping -n 4 $t" 'CMD' } }
     New-NetButton $w 'Tester en continu' 'ping -t <cible> : bouton Arrêter pour finir' { $t = Get-NetTarget; if ($t) { Invoke-ShellCommand "ping -t $t" 'CMD' } }
@@ -148,18 +185,19 @@ function New-NetPage {
         Invoke-ShellCommand "Test-NetConnection -ComputerName '$t' -Port $p -InformationLevel Detailed" 'PS'
     }
     # ---- configuration du poste
-    $body = New-NetCard 'Configuration réseau' 'Cartes, adresses, DNS, routes et connexions' 0xE839
-    $w = [Windows.Controls.WrapPanel]::new(); $w.Margin = New-Thickness 38 0 10 8; [void]$body.Children.Add($w)
-    New-NetButton $w 'Ma configuration (ipconfig)' 'ipconfig /all' { Invoke-ShellCommand 'ipconfig /all' 'CMD' }
-    New-NetButton $w 'IP publique' 'Adresse IP publique du poste (api.ipify.org)' { Invoke-ShellCommand "'IP publique : ' + (Invoke-RestMethod -Uri 'https://api.ipify.org' -TimeoutSec 10)" 'PS' 'IP publique' }
-    New-NetButton $w 'Serveurs DNS' 'Get-DnsClientServerAddress (IPv4)' { Invoke-ShellCommand "Get-DnsClientServerAddress -AddressFamily IPv4 | Where-Object { `$_.ServerAddresses } | Format-Table InterfaceAlias, ServerAddresses -AutoSize" 'PS' 'Serveurs DNS' }
-    New-NetButton $w 'Vider le cache DNS' 'ipconfig /flushdns' { Invoke-ShellCommand 'ipconfig /flushdns' 'CMD' }
-    New-NetButton $w 'Renouveler l''IP' 'ipconfig /renew : nouvelle demande au serveur DHCP' { if (Confirm-Action "Renouveler l'adresse IP des cartes en DHCP ?`n`nLa connexion réseau peut être coupée quelques secondes.") { Invoke-ShellCommand 'ipconfig /renew' 'CMD' } }
-    New-NetButton $w 'Wi-Fi' 'netsh wlan show interfaces : réseau, signal, débit' { Invoke-ShellCommand 'netsh wlan show interfaces' 'CMD' }
-    New-NetButton $w 'Appareils voisins (ARP)' 'arp -a' { Invoke-ShellCommand 'arp -a' 'CMD' }
-    New-NetButton $w 'Routes' 'route print' { Invoke-ShellCommand 'route print' 'CMD' }
-    New-NetButton $w 'Connexions' 'netstat -ano : connexions et ports en écoute, avec le PID' { Invoke-ShellCommand 'netstat -ano' 'CMD' }
-    New-NetButton $w 'Partages' 'net use : lecteurs réseau connectés' { Invoke-ShellCommand 'net use' 'CMD' }
+    $body = New-NetCard 'Configuration et outils' 'Cartes, adresses, DNS, routes et connexions' 0xE839
+    $w = [Windows.Controls.Primitives.UniformGrid]::new(); $w.Columns = 3; $w.Margin = New-Thickness 38 0 2 8; [void]$body.Children.Add($w)
+    $w.Add_SizeChanged({ param($s, $e) $n = $(if ($e.NewSize.Width -lt 420) { 2 } else { 3 }); if ($s.Columns -ne $n) { $s.Columns = $n } })
+    New-NetTile $w 'Ma configuration' 'ipconfig /all' 'ipconfig /all' { Invoke-ShellCommand 'ipconfig /all' 'CMD' }
+    New-NetTile $w 'IP publique' 'adresse vue d''Internet' 'Adresse IP publique du poste (api.ipify.org)' { Invoke-ShellCommand "'IP publique : ' + (Invoke-RestMethod -Uri 'https://api.ipify.org' -TimeoutSec 10)" 'PS' 'IP publique' }
+    New-NetTile $w 'Serveurs DNS' 'utilisés par chaque carte' 'Get-DnsClientServerAddress (IPv4)' { Invoke-ShellCommand "Get-DnsClientServerAddress -AddressFamily IPv4 | Where-Object { `$_.ServerAddresses } | Format-Table InterfaceAlias, ServerAddresses -AutoSize" 'PS' 'Serveurs DNS' }
+    New-NetTile $w 'Vider le cache DNS' 'noms résolus à neuf' 'ipconfig /flushdns' { Invoke-ShellCommand 'ipconfig /flushdns' 'CMD' }
+    New-NetTile $w 'Renouveler l''IP' 'nouvelle adresse DHCP' 'ipconfig /renew : nouvelle demande au serveur DHCP' { if (Confirm-Action "Renouveler l'adresse IP des cartes en DHCP ?`n`nLa connexion réseau peut être coupée quelques secondes.") { Invoke-ShellCommand 'ipconfig /renew' 'CMD' } }
+    New-NetTile $w 'Wi-Fi' 'réseau, signal, débit' 'netsh wlan show interfaces : réseau, signal, débit' { Invoke-ShellCommand 'netsh wlan show interfaces' 'CMD' }
+    New-NetTile $w 'Appareils voisins' 'table ARP' 'arp -a' { Invoke-ShellCommand 'arp -a' 'CMD' }
+    New-NetTile $w 'Routes' 'table de routage' 'route print' { Invoke-ShellCommand 'route print' 'CMD' }
+    New-NetTile $w 'Connexions' 'ports en écoute, PID' 'netstat -ano : connexions et ports en écoute, avec le PID' { Invoke-ShellCommand 'netstat -ano' 'CMD' }
+    New-NetTile $w 'Partages' 'lecteurs réseau connectés' 'net use : lecteurs réseau connectés' { Invoke-ShellCommand 'net use' 'CMD' }
     # ---- terminal
     $ShellUI.Timer = [Windows.Threading.DispatcherTimer]::new(); $ShellUI.Timer.Interval = [TimeSpan]::FromMilliseconds(150)
     $ShellUI.Timer.Add_Tick({ Receive-ShellOutput })
@@ -184,13 +222,37 @@ function New-NetPage {
 # Dépannage de la connexion : test et réinitialisation réseau en tête de l'onglet Réseau (avant : carte Dépannage de
 # Maintenance, loin des outils réseau). Lignes du XAML déplacées au chargement, mêmes boutons et mêmes états.
 function Move-NetRepairRow {
-    $c = New-Card 'Dépannage de la connexion' 'Pas d''accès au réseau ou à Internet' ([string][char]0xE90F)
+    # 2.0 b12 (maquette) : carte « Connexion », tester et réinitialiser côte à côte (l'un sous l'autre si étroit)
+    $c = New-Card 'Connexion' 'Pas d''accès au réseau ou à Internet' ([string][char]0xE90F)
+    $ug = [Windows.Controls.Primitives.UniformGrid]::new(); $ug.Columns = 2; $ug.Margin = New-Thickness 20 0 10 4; [void]$c.Body.Children.Add($ug)
+    $ug.Add_SizeChanged({ param($s, $e) $n = $(if ($e.NewSize.Width -lt 560) { 1 } else { 2 }); if ($s.Columns -ne $n) { $s.Columns = $n } })
     foreach ($nm in 'NetCheckBtn', 'NetResetBtn') {
         $row = $Ui[$nm]; while ($row -and -not ($row -is [Windows.Controls.Border])) { $row = [Windows.LogicalTreeHelper]::GetParent($row) }
         if (-not $row) { continue }
-        [void]$row.Parent.Children.Remove($row); [void]$c.Body.Children.Add($row)
+        # carte de la grille Dépannage (Maintenance) : écart de 8 px entre les deux
+        [void]$row.Parent.Children.Remove($row); $row.Margin = New-Thickness 0 0 8 8; [void]$ug.Children.Add($row)
     }
     Add-Spacer $c.Body
     [void]$Ui.NetLeft.Children.Insert(0, $c.Card)
 }
 try { Move-NetRepairRow } catch { Write-Ignored 'Dépannage de la connexion' $_ }
+# 2.0 b18 : chaîne du test de connexion : Carte > Passerelle > DNS > Internet, une pastille par étape (vert, orange, rouge,
+# gris = pas testée car une étape précédente a échoué)
+$NetStepLook = @{ ok = @('OkFgBrush', 0xE73E, 'fonctionne'); warn = @('WarnFgBrush', 0xE7BA, 'à surveiller'); fail = @('ErrFgBrush', 0xE711, 'en échec'); '' = @('MutedBrush', 0xE9CE, 'pas testé') }
+function Get-NetStepState($V) { $(if ("$V" -in 'ok', 'warn', 'fail') { "$V" } else { '' }) }
+function Show-NetChain($Steps) {
+    $p = $Ui.NetChain; if (-not $p -or -not $Steps) { return }
+    $p.Children.Clear(); $first = $true
+    foreach ($k in @($Steps.Keys)) {
+        if (-not $first) { $sep = New-Text ([string][char]0xE76C); $sep.FontFamily = $FontIconUi; $sep.FontSize = 9; $sep.VerticalAlignment = 'Center'; $sep.Margin = New-Thickness 4 0 4 0; $sep.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush'); [void]$p.Children.Add($sep) }
+        $first = $false
+        $s = Get-NetStepState $Steps[$k]; $lk = $NetStepLook[$s]
+        $b = [Windows.Controls.Border]::new(); $b.CornerRadius = [Windows.CornerRadius]::new(10); $b.Padding = New-Thickness 8 2 10 2; $b.Margin = New-Thickness 0 2 0 2
+        $b.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'PanelBrush'); $b.ToolTip = '{0} : {1}' -f $k, $lk[2]
+        $sp = [Windows.Controls.StackPanel]::new(); $sp.Orientation = 'Horizontal'; $b.Child = $sp
+        $g = New-Text ([string][char]$lk[1]); $g.FontFamily = $FontIconUi; $g.FontSize = 10; $g.VerticalAlignment = 'Center'; $g.Margin = New-Thickness 0 0 6 0; $g.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $lk[0])
+        $t = New-Text $k; $t.FontSize = 12; $t.VerticalAlignment = 'Center'
+        [void]$sp.Children.Add($g); [void]$sp.Children.Add($t); [void]$p.Children.Add($b)
+    }
+    $p.Visibility = 'Visible'; if ($Ui.NetChainHint) { $Ui.NetChainHint.Visibility = 'Collapsed' }
+}

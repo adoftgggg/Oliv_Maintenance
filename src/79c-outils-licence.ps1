@@ -40,10 +40,13 @@ if ($Sync.LicAct) {
     $a = $Sync.LicAct; $out = @()
     try {
         $sl = Join-Path $env:windir 'System32\slmgr.vbs'; $cs = Join-Path $env:windir 'System32\cscript.exe'
-        if ($a.Key) { $out += @(& $cs //nologo $sl /ipk $a.Key 2>&1); if ($LASTEXITCODE -ne 0) { throw ((@($out) -join ' ').Trim()) } }
+        # sortie de /ipk jamais reprise dans le message (slmgr y recopie la clé complète, qui finissait au Journal et dans
+        # son fichier) ; toute clé masquée dans le message affiché et journalisé
+        if ($a.Key) { $ipk = @(& $cs //nologo $sl /ipk $a.Key 2>&1); if ($LASTEXITCODE -ne 0) { throw ((@($ipk) -join ' ').Trim()) } }
         $out += @(& $cs //nologo $sl /ato 2>&1)
         $r.ActOk = $LASTEXITCODE -eq 0; $r.ActMsg = ((@($out) | ForEach-Object { "$_".Trim() } | Where-Object { $_ }) -join ' ')
     } catch { $r.ActOk = $false; $r.ActMsg = $_.Exception.Message }
+    $r.ActMsg = "$($r.ActMsg)" -replace '(?i)\b[A-Z0-9]{5}(-[A-Z0-9]{5}){4}\b', 'XXXXX-XXXXX-XXXXX-XXXXX-XXXXX'
     # relecture par Select-WinLicense, comme la lecture de départ (avant : tri sans écarter les compléments, un ESU activé
     # affiché « Activé » juste après un échec de l'activation de Windows ; délai de grâce non relu)
     $p = Select-WinLicense @(Get-CimInstance SoftwareLicensingProduct -Filter "ApplicationID='55c92734-d682-4d71-983e-d6ec3f16059f' AND PartialProductKey IS NOT NULL" -ErrorAction SilentlyContinue)
@@ -77,7 +80,16 @@ function Add-LicKeyRow($Body, [string]$Label, [string]$Key, [string]$Tip) {
 }
 function Update-LicCard($R) {
     $b = $ToolsUI.LicBody; $b.Children.Clear()
-    if (-not $R -or $R.Error) { $t = New-Text ('Licence illisible : ' + $(if ($R) { $R.Error } else { 'lecture interrompue' })) 'Muted'; $t.Margin = New-Thickness 38 0 10 12; [void]$b.Children.Add($t); return }
+    # 2.0 b16 : message lisible et bouton Relire ; erreur de Windows au journal (fichier) seulement (avant : « Licence
+    # illisible : Une erreur générale qui n'est pas couverte... » affiché tel quel)
+    if (-not $R -or $R.Error) {
+        Write-FileLog ('Licence Windows illisible : {0}' -f $(if ($R) { $R.Error } else { 'lecture interrompue' })) 'WARN'
+        $d = [Windows.Controls.DockPanel]::new(); $d.Margin = New-Thickness 38 0 10 12
+        $rb = New-Button 'Relire'; $rb.Margin = New-Thickness 12 0 0 0; $rb.VerticalAlignment = 'Center'; $rb.Add_Click({ param($s, $e) $s.IsEnabled = $false; $s.Content = 'Lecture...'; Start-LicRead $null })
+        [Windows.Controls.DockPanel]::SetDock($rb, 'Right'); [void]$d.Children.Add($rb)
+        $t = New-Text 'Windows n''a pas donné l''état de la licence (service de licences indisponible ou occupé). Le détail est noté dans le journal.' 'Muted'; $t.TextWrapping = 'Wrap'; $t.VerticalAlignment = 'Center'; [void]$d.Children.Add($t)
+        [void]$b.Children.Add($d); return
+    }
     $on = $R.Status -eq 1
     $st = $(switch ($R.Status) { 1 { 'Activé' } 0 { 'Non activé' } 2 { 'Période de grâce initiale' } 3 { 'Période de grâce (changement de matériel)' } 4 { 'Période de grâce (licence non authentique)' } 5 { 'Non activé (notifications)' } 6 { 'Période de grâce prolongée' } default { 'État inconnu' } })
     if (-not $on -and $R.Grace -gt 0) { $st += ' ({0} jours restants)' -f [math]::Floor($R.Grace / 1440) }

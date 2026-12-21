@@ -199,8 +199,12 @@ function Remove-HostsName([string]$Own, [string]$Name) {
 function Remove-HostsEntry($E) {
     $p = Read-HostsPart; if (-not $p) { return }
     $ls = [Collections.Generic.List[string]]::new([string[]]($p.Own -split "`r?`n"))
-    if ($E.Line -ge $ls.Count) { Update-HostsCard; return }
-    $ls.RemoveAt($E.Line); $new = $ls -join "`r`n"
+    # entrée retrouvée par son contenu dans le fichier relu (avant : numéro de ligne de l'affichage ; fichier modifié
+    # entre-temps par un installeur ou un VPN = autre ligne retirée)
+    $cur = @(Get-HostsEntry $p.Own | Where-Object { $_.Ip -eq $E.Ip -and ($_.Names -join ' ') -ieq ($E.Names -join ' ') })
+    if (-not $cur.Count) { Show-Toast 'Entrée déjà modifiée dans le fichier hosts : liste relue' $false; Update-HostsCard; return }
+    $ln = $(if (@($cur | Where-Object { $_.Line -eq $E.Line }).Count) { [int]$E.Line } else { [int]$cur[0].Line })
+    $ls.RemoveAt($ln); $new = $ls -join "`r`n"
     if (Confirm-HostsChange $p.Own $new 'Retirer cette entrée ?') { Save-HostsOwn $new $p.Block ('retrait de ' + ($E.Names -join ', ')) }
 }
 # ---- ancien blocage par liste StevenBlack (versions précédentes) : retiré de l'application. Le DNS AdGuard le remplace (le fichier

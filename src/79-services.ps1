@@ -171,7 +171,9 @@ $BgJobDone['SvcRead'] = {
 
 # ligne : nom affiché + nom court, état (pastille), démarrage, éditeur, 2 boutons (Démarrer/Arrêter, Désactiver/Réactiver)
 # colonnes (largeurs) et en-têtes triables : clic = tri sur la colonne, nouveau clic = ordre inverse ; flèche sur la colonne
-$SvcColW = @(0, 140, 110, 160, 170, 206)
+# 2.0 : nom (2 parts) et éditeur (1 part) prennent la place restante ; avant : 786 px de colonnes fixes, nom écrasé à zéro
+# depuis la barre latérale (page de ~1000 px)
+$SvcColW = @(-2, 110, 100, 130, 0, 206)
 $LevelRank = @{ 'Critique' = 0; 'Importante' = 0; 'À garder' = 1; 'Windows' = 2; 'Logiciel' = 3; 'Désactivable' = 4 }
 function Set-SvcOrder {
     Set-ListOrder $SvcUI $Ui.SvcList 'Name' {
@@ -192,7 +194,10 @@ function New-SvcRow($S) {
     $t1 = New-Text $S.Disp; $t1.FontWeight = [Windows.FontWeights]::SemiBold; $t1.TextTrimming = 'CharacterEllipsis'; $t1.TextWrapping = 'NoWrap'
     $help = (@($S.Desc, ('Fichier : ' + $(if ($S.File) { $S.File } else { 'inconnu' }))) | Where-Object { $_ }) -join "`n`n"
     $t2 = New-Text $S.Name 'Muted'; $t2.FontSize = 11; $t2.TextTrimming = 'CharacterEllipsis'; $t2.TextWrapping = 'NoWrap'
-    [void]$np.Children.Add((New-LabelWithHelp $t1 $help)); [void]$np.Children.Add($t2); [void]$g.Children.Add($np)
+    # 2.0 b19 : plus de « ? » : clic sur la ligne = panneau de détail (description, fichier, nom interne) ; résumé au survol
+    $t1.ToolTip = $help; [void]$np.Children.Add($t1); [void]$np.Children.Add($t2); [void]$g.Children.Add($np)
+    $chev = New-Text ([string][char]0xE70D); $chev.FontFamily = $FontIconUi; $chev.FontSize = 10; $chev.VerticalAlignment = 'Center'; $chev.HorizontalAlignment = 'Left'; $chev.Margin = New-Thickness -16 0 0 0
+    $chev.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush'); [void]$g.Children.Add($chev)
     $lv = Get-SvcLevel $S; $lb = New-LevelCell $lv; [Windows.Controls.Grid]::SetColumn($lb, 1); [void]$g.Children.Add($lb)
     $sp = [Windows.Controls.StackPanel]::new(); $sp.Orientation = 'Horizontal'; $sp.VerticalAlignment = 'Center'
     $dot = [Windows.Shapes.Ellipse]::new(); $dot.Width = 8; $dot.Height = 8; $dot.Margin = New-Thickness 0 0 8 0; $dot.VerticalAlignment = 'Center'
@@ -207,10 +212,46 @@ function New-SvcRow($S) {
     $b1.Add_Click({ param($s, $e) Invoke-SvcAction "$($s.Tag)" $(if ($s.DataContext -eq 'stop') { 'stop' } else { 'start' }) })
     $b2.Add_Click({ param($s, $e) Invoke-SvcAction "$($s.Tag)" "$($s.DataContext)" })
     [Windows.Controls.Grid]::SetColumn($bp, 5); [void]$g.Children.Add($bp)
-    $b.Child = $g
-    $SvcUI.Rows[$S.Name] = @{ Row = $b; Dot = $dot; State = $st; Start = $sm; B1 = $b1; B2 = $b2; Level = $lv }
+    $wrap = [Windows.Controls.StackPanel]::new(); [void]$wrap.Children.Add($g); $b.Child = $wrap; $b.Padding = New-Thickness 22 5 6 5
+    $b.Cursor = [Windows.Input.Cursors]::Hand
+    $b.Add_MouseLeftButtonUp({ param($s, $e) if (Test-InButton $e.OriginalSource) { return }; Switch-SvcDetail "$($s.DataContext.Name)" })
+    $SvcUI.Rows[$S.Name] = @{ Row = $b; Dot = $dot; State = $st; Start = $sm; B1 = $b1; B2 = $b2; Level = $lv; Wrap = $wrap; Chev = $chev; Detail = $null }
+    if ($SvcUI.Open -eq $S.Name) { Switch-SvcDetail $S.Name $true }
     Set-SvcRowLook $S.Name
     $b
+}
+# 2.0 b19 (maquette) : panneau de détail sous la ligne : description complète, fichier (ouvrir l'emplacement), nom interne
+# (copier), conseil de désactivation ; un seul panneau ouvert à la fois
+function Switch-SvcDetail([string]$Name, [bool]$Force = $false) {
+    $r = $SvcUI.Rows[$Name]; if (-not $r) { return }
+    $open = $Force -or -not ($r.Detail -and "$($r.Detail.Visibility)" -eq 'Visible')
+    if ($open -and $SvcUI.Open -and $SvcUI.Open -ne $Name) { $o = $SvcUI.Rows[$SvcUI.Open]; if ($o -and $o.Detail) { $o.Detail.Visibility = 'Collapsed'; $o.Chev.Text = [string][char]0xE70D } }
+    if ($open -and -not $r.Detail) { $r.Detail = New-SvcDetail $r.Row.DataContext; [void]$r.Wrap.Children.Add($r.Detail) }
+    if ($r.Detail) { $r.Detail.Visibility = $(if ($open) { 'Visible' } else { 'Collapsed' }) }
+    $r.Chev.Text = [string][char]$(if ($open) { 0xE70E } else { 0xE70D })
+    $SvcUI.Open = $(if ($open) { $Name } else { $null })
+}
+function New-SvcDetail($S) {
+    $d = [Windows.Controls.Border]::new(); $d.Margin = New-Thickness 0 8 4 4; $d.Padding = New-Thickness 14 10 14 10; $d.CornerRadius = [Windows.CornerRadius]::new(8)
+    $d.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'BgBrush'); $d.Cursor = [Windows.Input.Cursors]::Arrow
+    $sp = [Windows.Controls.StackPanel]::new(); $d.Child = $sp
+    $ds = New-Text $(if ($S.Desc) { "$($S.Desc)" } else { 'Pas de description fournie par le service.' }) $(if ($S.Desc) { '' } else { 'Muted' }); $ds.TextWrapping = 'Wrap'; [void]$sp.Children.Add($ds)
+    $opt = $SvcOptional["$($S.Name)"]
+    if ($opt) { $t = New-Text ('Désactivable si : ' + $opt); $t.TextWrapping = 'Wrap'; $t.Margin = New-Thickness 0 6 0 0; $t.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'WarnFgBrush'); [void]$sp.Children.Add($t) }
+    $kv = [Windows.Controls.Grid]::new(); $kv.Margin = New-Thickness 0 10 0 0
+    foreach ($w in 'Auto', '*', 'Auto') { $cd = [Windows.Controls.ColumnDefinition]::new(); $cd.Width = $(if ($w -eq '*') { [Windows.GridLength]::new(1, 'Star') } else { [Windows.GridLength]::Auto }); [void]$kv.ColumnDefinitions.Add($cd) }
+    $i = 0
+    foreach ($x in @(@('Fichier', $(if ($S.File) { "$($S.File)" } else { 'inconnu' }), 'file'), @('Nom interne', "$($S.Name)", 'copy'))) {
+        [void]$kv.RowDefinitions.Add([Windows.Controls.RowDefinition]::new())
+        $k = New-Text $x[0] 'Muted'; $k.Margin = New-Thickness 0 3 16 3; $k.VerticalAlignment = 'Center'; [Windows.Controls.Grid]::SetRow($k, $i); [void]$kv.Children.Add($k)
+        $v = New-Text $x[1]; $v.TextTrimming = 'CharacterEllipsis'; $v.TextWrapping = 'NoWrap'; $v.ToolTip = $x[1]; $v.VerticalAlignment = 'Center'; [Windows.Controls.Grid]::SetRow($v, $i); [Windows.Controls.Grid]::SetColumn($v, 1); [void]$kv.Children.Add($v)
+        $bt = New-Button $(if ($x[2] -eq 'file') { 'Ouvrir l''emplacement' } else { 'Copier' }); $bt.Padding = New-Thickness 10 0 10 0; $bt.Margin = New-Thickness 10 2 0 2; $bt.Tag = $x[1]
+        if ($x[2] -eq 'file') { $bt.IsEnabled = [bool]$S.File -and (Test-Path -LiteralPath "$($S.File)"); $bt.Add_Click({ param($s, $e) try { Start-Process explorer.exe "/select,`"$($s.Tag)`"" } catch { Write-UiLog "Ouverture de l'emplacement : $($_.Exception.Message)" 'ERROR' } }) }
+        else { $bt.Add_Click({ param($s, $e) [void](Invoke-CopyButton $s "$($s.Tag)") }) }
+        [Windows.Controls.Grid]::SetRow($bt, $i); [Windows.Controls.Grid]::SetColumn($bt, 2); [void]$kv.Children.Add($bt); $i++
+    }
+    [void]$sp.Children.Add($kv)
+    $d
 }
 function Set-SvcRowLook([string]$Name) {
     $r = $SvcUI.Rows[$Name]; if (-not $r) { return }
@@ -381,6 +422,15 @@ $BgJobDone['SvcAct'] = {
     }
     foreach ($k in @($SvcUI.Rows.Keys)) { Set-SvcRowLook $k }
     Update-SvcFilter
+    if ($b -and $r -and $r.Ok) {
+        # réglages qui lisent ce service (Indexation de la recherche = WSearch...) : relus, référence mise à jour (sinon
+        # signalés « modifiés hors de l'application » au lancement suivant)
+        foreach ($tr in @($TweakRows | Where-Object { $_.Tweak -and $_.Tweak.Get -and "$($_.Tweak.Get)" -match ('(?i)\b{0}\b' -f [regex]::Escape($b.Name)) })) {
+            try { $v = Get-TweakValue $tr.Tweak; if ("$v" -ne "$($tr.Current)") { Complete-TweakChange $tr $v $v } } catch { Write-Ignored 'Réglage lié au service' $_ }
+        }
+        # démarrer / arrêter / désactiver entraîne aussi les services dépendants ou requis : liste relue (fusion sur place)
+        if ($b.Op -in 'start', 'stop', 'disable') { Start-SvcRead }
+    }
 }
 
 # filtres et recherche (recalcul 200 ms après la dernière frappe)
@@ -396,9 +446,9 @@ $Ui.SvcFind.Add_GotKeyboardFocus({ $Ui.SvcFindBox.SetResourceReference([Windows.
 $Ui.SvcFind.Add_LostKeyboardFocus({ $Ui.SvcFindBox.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'LineBrush') })
 $Ui.SvcFindBox.Add_MouseLeftButtonDown({ [void]$Ui.SvcFind.Focus() })
 # en-tête aligné sur les lignes : marge droite = largeur réelle de la barre de défilement
-$Ui.SvcScroll.Add_SizeChanged({ $sb = [math]::Max([double]0, $Ui.SvcScroll.ActualWidth - $Ui.SvcScroll.ViewportWidth); $Ui.SvcHead.Margin = New-Thickness 14 8 (10 + $sb) 6 })
+$Ui.SvcScroll.Add_ScrollChanged({ param($s, $e) if ($e.ViewportWidthChange -or $e.ExtentHeightChange) { Set-ListHeadMargin $Ui.SvcScroll $Ui.SvcHead } })
 
 # en-tête des services : colonnes triables (tri par défaut : nom)
 $SvcUI.SortKey = 'Name'; $SvcUI.SortDesc = $false
-Set-ListHeader $Ui.SvcHead @(@{ T = 'SERVICE'; W = 0; K = 'Name' }, @{ T = 'IMPORTANCE'; W = 140; K = 'Level' }, @{ T = 'ÉTAT'; W = 110; K = 'State' }, @{ T = 'DÉMARRAGE'; W = 160; K = 'Start' }, @{ T = 'ÉDITEUR'; W = 170; K = 'Co' }, @{ T = ''; W = 206 }) $SvcUI { Set-SvcOrder }
+Set-ListHeader $Ui.SvcHead @(@{ T = 'SERVICE'; W = -2; K = 'Name' }, @{ T = 'IMPORTANCE'; W = 110; K = 'Level' }, @{ T = 'ÉTAT'; W = 100; K = 'State' }, @{ T = 'DÉMARRAGE'; W = 130; K = 'Start' }, @{ T = 'ÉDITEUR'; W = 0; K = 'Co' }, @{ T = ''; W = 206 }) $SvcUI { Set-SvcOrder }
 Update-HeadArrow $SvcUI

@@ -1,6 +1,6 @@
 # ---------- Fichiers en double (Nettoyage) : lecteur entier ou dossier choisi, fichiers au contenu identique
-# Inventaire (taille >= minimum choisi) groupé par taille, puis empreinte des 64 premiers Ko, puis empreinte complète (MD5,
-# comparaison seulement) des fichiers encore candidats. Exclus du parcours d'un lecteur : Windows, Program Files,
+# Inventaire (taille >= minimum choisi) groupé par taille, liens physiques ramenés à un nom, puis empreintes SHA-256 des 64 premiers Ko,
+# des 64 derniers Ko et du contenu entier des fichiers encore candidats (code natif _OlivM.DupFind). Exclus du parcours d'un lecteur : Windows, Program Files,
 # ProgramData, AppData, corbeille, points de restauration, node_modules, .git (supprimer un double à ces endroits casse un
 # logiciel). Suppression : corbeille (opération de l'Explorateur), un fichier de chaque groupe toujours conservé.
 $DupUI = @{}
@@ -10,68 +10,36 @@ $DupTypes = [ordered]@{
     Video = @{ T = 'Vidéos'; E = @('.mp4', '.mkv', '.avi', '.mov', '.wmv', '.m4v', '.mpg', '.mpeg', '.webm', '.flv', '.3gp', '.ts', '.m2ts', '.vob') }
     Music = @{ T = 'Musique'; E = @('.mp3', '.flac', '.wav', '.aac', '.m4a', '.ogg', '.opus', '.wma', '.alac', '.aiff') }
     Doc   = @{ T = 'Documents'; E = @('.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.odt', '.ods', '.odp', '.txt', '.rtf', '.csv', '.epub', '.md') }
-    Arch  = @{ T = 'Archives et images disque'; E = @('.zip', '.rar', '.7z', '.tar', '.gz', '.bz2', '.xz', '.iso', '.img', '.vhd', '.vhdx', '.cab', '.msi', '.exe') }
+    Arch  = @{ T = 'Archives'; E = @('.zip', '.rar', '.7z', '.tar', '.gz', '.bz2', '.xz', '.iso', '.img', '.vhd', '.vhdx', '.cab', '.msi', '.exe') }
 }
 $DupScanScript = @'
 $q = $Sync.Dup
 $skip = '(?i)^[A-Z]:\\(Windows|Program Files|Program Files \(x86\)|ProgramData|\$Recycle\.Bin|System Volume Information|Recovery|\$WinREAgent|\$Windows\.~BT|\$Windows\.~WS|\$SysReset)(\\|$)|\\AppData(\\|$)|\\node_modules(\\|$)|\\\.git(\\|$)'
+# dossier choisi lui-même dans une zone exclue (AppData...) : parcouru sans exclusion
 $useSkip = $q.Root -notmatch $skip
-$bySize = @{}; $st = [Collections.Stack]::new(); $st.Push($q.Root); $n = 0
-while ($st.Count -and -not $q.Cancel) {
-    $d = $st.Pop()
-    if ($useSkip -and $d -ne $q.Root -and $d -match $skip) { continue }
-    # fichiers puis sous-dossiers dans deux essais séparés : un fichier illisible (nom trop long, supprimé pendant le
-    # parcours, erreur réseau) ne fait plus sauter le reste du dossier ni tous ses sous-dossiers ; motif noté au journal
-    # (fichier), une fois par motif
-    $di = [IO.DirectoryInfo]::new($d)
-    try {
-        foreach ($f in $di.EnumerateFiles()) {
-            $n++
-            if ($f.Length -lt $q.Min -or ($f.Attributes -band [IO.FileAttributes]::ReparsePoint) -or ($f.Attributes -band [IO.FileAttributes]::Offline)) { continue }
-            # fichier OneDrive non téléchargé (attribut « rappel à l'accès ») : jamais lu (le lire le téléchargerait)
-            if ([int]$f.Attributes -band 0x400000) { continue }
-            if ($q.Ext -and -not $q.Ext.Contains($f.Extension.ToLower())) { continue }
-            $l = $f.Length
-            if (-not $bySize.ContainsKey($l)) { $bySize[$l] = [Collections.Generic.List[object]]::new() }
-            $bySize[$l].Add(@{ P = $f.FullName; T = $f.LastWriteTime })
-        }
-    } catch { if (-not $q.Errs.ContainsKey($_.Exception.GetType().Name)) { $q.Errs[$_.Exception.GetType().Name] = "$d : $($_.Exception.Message)" } }
-    try {
-        foreach ($s in $di.EnumerateDirectories()) { if (-not ($s.Attributes -band [IO.FileAttributes]::ReparsePoint)) { $st.Push($s.FullName) } }
-    } catch { if (-not $q.Errs.ContainsKey('dir:' + $_.Exception.GetType().Name)) { $q.Errs['dir:' + $_.Exception.GetType().Name] = "$d : $($_.Exception.Message)" } }
-    if ($n % 400 -eq 0) { $q.Phase = 'Inventaire : {0:N0} fichiers parcourus' -f $n }
+# inventaire natif (dossier illisible noté dans $q.Errs, une fois par motif)
+$bySize = [_OlivM.DupFind]::List($q, $q.Root, [long]$q.Min, $(if ($useSkip) { $skip } else { '' }), $q.Ext)
+$tot = [double]0; foreach ($k in $bySize.Keys) { $tot += [double]$k * $bySize[$k].Count }
+$done = [double]0
+# partage d'une liste par empreinte ; fichier illisible ou modifié pendant la lecture : écarté
+$split = { param($List, [scriptblock]$Key)
+    $m = @{}
+    foreach ($x in $List) { if ($q.Cancel) { break }; try { $h = & $Key $x; if (-not $m[$h]) { $m[$h] = [Collections.Generic.List[object]]::new() }; $m[$h].Add($x) } catch { $null = $_ } }
+    foreach ($v in $m.Values) { if ($v.Count -gt 1) { , $v } }
 }
-$q.Files = $n
-$cand = @($bySize.Keys | Where-Object { $bySize[$_].Count -gt 1 })
-$tot = [double]0; foreach ($k in $cand) { $tot += [double]$k * $bySize[$k].Count }
-$md5 = [Security.Cryptography.MD5]::Create(); $done = [double]0
-# empreinte des 64 premiers Ko (lus jusqu'au bout : un seul Read peut rendre moins, sur un partage réseau) ; fichier de
-# 64 Ko au plus (empreinte = contenu entier) lu en entier ou écarté (avant : groupé sur une lecture partielle)
-$hash = { param($P, [long]$Len)
-    $fs = [IO.File]::Open($P, 'Open', 'Read', 'ReadWrite')
-    try {
-        if ($Len -gt 0) {
-            $want = [int][Math]::Min($Len, 65536); $b = New-Object byte[] $want; $r = 0
-            while ($r -lt $want) { $k = $fs.Read($b, $r, $want - $r); if ($k -le 0) { break }; $r += $k }
-            if ($Len -le 65536 -and $r -ne $Len) { throw 'lecture incomplète' }
-            [BitConverter]::ToString($md5.ComputeHash($b, 0, $r))
-        } else { [BitConverter]::ToString($md5.ComputeHash($fs)) }
-    } finally { $fs.Dispose() } }
 $groups = [Collections.Generic.List[object]]::new()
-foreach ($sz in @($cand | Sort-Object -Descending)) {
+foreach ($sz in @($bySize.Keys | Sort-Object -Descending)) {
     if ($q.Cancel) { break }
     $q.Phase = 'Comparaison du contenu : {0:N0} %' -f $(if ($tot) { 100 * $done / $tot } else { 100 })
-    $part = @{}
-    foreach ($f in $bySize[$sz]) { try { $h = & $hash $f.P $sz; if (-not $part[$h]) { $part[$h] = [Collections.Generic.List[object]]::new() }; $part[$h].Add($f) } catch { $null = $_ } }
-    foreach ($pl in $part.Values) {
-        if ($pl.Count -lt 2) { continue }
-        $full = @{}
-        foreach ($f in $pl) {
-            if ($q.Cancel) { break }
-            try { $h = $(if ($sz -le 65536) { 'p' } else { & $hash $f.P 0 }); if (-not $full[$h]) { $full[$h] = [Collections.Generic.List[object]]::new() }; $full[$h].Add($f) } catch { $null = $_ }
-        }
-        foreach ($fl in $full.Values) { if ($fl.Count -gt 1) { $groups.Add(@{ Size = [double]$sz; Files = @($fl | Sort-Object { $_.T }) }) } }
-    }
+    $sl = [long]$sz
+    # 1) deux noms du même fichier (liens physiques) : un seul gardé, rien à libérer en supprimant l'autre
+    $ids = @{}; $uniq = @(foreach ($x in $bySize[$sz]) { $id = [_OlivM.DupFind]::FileId($x.P); if (-not $ids.ContainsKey($id)) { $ids[$id] = 1; $x } })
+    if ($uniq.Count -lt 2) { $done += [double]$sz * $bySize[$sz].Count; continue }
+    # 2) 64 premiers Ko, 3) 64 derniers Ko (vidéos et archives d'en-tête identique écartées sans tout lire), 4) contenu entier
+    $parts = @(& $split $uniq { param($x) [_OlivM.DupFind]::Hash($x.P, 0, [Math]::Min($sl, 65536), $null) })
+    if ($sl -gt 131072) { $parts = @(foreach ($pl in $parts) { & $split $pl { param($x) [_OlivM.DupFind]::Hash($x.P, $sl - 65536, 65536, $null) } }) }
+    if ($sl -gt 65536) { $parts = @(foreach ($pl in $parts) { & $split $pl { param($x) [_OlivM.DupFind]::Hash($x.P, 0, -1, $q) } }) }
+    foreach ($fl in $parts) { $groups.Add(@{ Size = [double]$sz; Files = @($fl | Sort-Object { $_.T }) }) }
     $done += [double]$sz * $bySize[$sz].Count
 }
 $q.Groups = @($groups | Sort-Object { $_.Size * ($_.Files.Count - 1) } -Descending)
@@ -97,39 +65,55 @@ function Show-DupFinder {
         Background="{DynamicResource BgBrush}" Foreground="{DynamicResource FgBrush}" FontFamily="Segoe UI" FontSize="13">
   <Grid Margin="16,14,16,12">
     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-    <DockPanel Margin="0,0,0,8">
-      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-        <Button x:Name="Pick" Content="Choisir un dossier..." Style="{DynamicResource ActionBtn}" Height="30" Margin="6,0,0,0"/>
-        <Button x:Name="Stop" Content="Annuler" Style="{DynamicResource WarnBtn}" Height="30" MinWidth="100" Margin="6,0,0,0" Visibility="Collapsed"/>
-        <Button x:Name="Go" Content="Rechercher" Style="{DynamicResource PrimaryBtn}" Height="30" MinWidth="110" Margin="6,0,0,0"/>
-      </StackPanel>
-      <TextBlock Text="Emplacement" VerticalAlignment="Center" FontWeight="SemiBold" Margin="0,0,10,0"/>
-      <WrapPanel x:Name="Drives" VerticalAlignment="Center"/>
-    </DockPanel>
-    <DockPanel Grid.Row="1" Margin="0,0,0,8">
-      <WrapPanel x:Name="Mins" DockPanel.Dock="Right" VerticalAlignment="Center"/>
-      <WrapPanel x:Name="Types" DockPanel.Dock="Bottom" VerticalAlignment="Center" Margin="0,8,0,0"/>
-      <TextBlock x:Name="PathText" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" TextWrapping="Wrap"/>
-    </DockPanel>
+    <!-- 2.0 b14 : en-tête comme les pages, volumes en tuiles (jauge), filtres en boutons segmentés sur une ligne -->
+    <StackPanel Margin="0,0,0,10">
+      <DockPanel>
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+          <Button x:Name="Pick" Content="Choisir un dossier..." Style="{DynamicResource ActionBtn}" Margin="6,0,0,0"/>
+          <Button x:Name="Stop" Content="Annuler" Style="{DynamicResource WarnBtn}" MinWidth="100" Margin="6,0,0,0" Visibility="Collapsed"/>
+          <Button x:Name="Go" Content="Rechercher" Style="{DynamicResource PrimaryBtn}" MinWidth="110" Margin="6,0,0,0"/>
+        </StackPanel>
+        <StackPanel>
+          <TextBlock Text="Fichiers en double" FontSize="20" FontWeight="SemiBold"/>
+          <TextBlock Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="0,2,0,0" Text="Fichiers au contenu identique (contenu entier comparé, empreinte SHA-256), même sous un autre nom. Un exemplaire de chaque groupe est toujours gardé."/>
+        </StackPanel>
+      </DockPanel>
+      <WrapPanel x:Name="Drives" Margin="0,12,0,0"/>
+    </StackPanel>
+    <WrapPanel Grid.Row="1" Margin="0,0,0,10" VerticalAlignment="Center">
+      <TextBlock Text="Type" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" Margin="0,0,8,6"/>
+      <Border Style="{DynamicResource SegBox}" Margin="0,0,20,6"><StackPanel x:Name="Types" Orientation="Horizontal"/></Border>
+      <TextBlock Text="Taille minimale" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" Margin="0,0,8,6"/>
+      <Border Style="{DynamicResource SegBox}" Margin="0,0,20,6"><StackPanel x:Name="Mins" Orientation="Horizontal"/></Border>
+      <TextBlock x:Name="PathText" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" Margin="0,0,0,6" TextTrimming="CharacterEllipsis" MaxWidth="360"/>
+    </WrapPanel>
     <Border Grid.Row="2" Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="8" Padding="6">
       <Grid>
         <ScrollViewer x:Name="ListScroll" VerticalScrollBarVisibility="Auto"><StackPanel x:Name="List" Margin="4"/></ScrollViewer>
-        <TextBlock x:Name="Hint" Foreground="{DynamicResource MutedBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" Margin="20"
-                   Text="Choisir un lecteur (ou un dossier) puis Rechercher.&#x0a;Lecteur entier : Windows, Program Files, ProgramData, AppData, corbeille et dossiers de développement ne sont pas parcourus."/>
+        <StackPanel x:Name="Hint" HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="480">
+          <Border Width="56" Height="56" CornerRadius="28" Background="{DynamicResource AccentSoftBrush}" HorizontalAlignment="Center">
+            <TextBlock Text="&#xE8C8;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="24" Foreground="{DynamicResource HeadBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Border>
+          <TextBlock x:Name="HintTitle" FontSize="16" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,12,0,0" Text="Photos, vidéos et documents copiés plusieurs fois"/>
+          <TextBlock x:Name="HintText" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" TextAlignment="Center" Margin="0,6,0,0" Text="Lecteur entier : Windows, Program Files, ProgramData, AppData, corbeille et dossiers de développement ne sont pas parcourus (un double à ces endroits sert à un logiciel). Les doublons vont à la corbeille."/>
+        </StackPanel>
       </Grid>
     </Border>
     <DockPanel Grid.Row="3" Margin="0,10,0,0">
       <ProgressBar x:Name="Prog" DockPanel.Dock="Bottom" Height="4" Margin="0,6,0,0" IsIndeterminate="True" Visibility="Collapsed" Foreground="{DynamicResource AccentBrush}" Background="Transparent" BorderThickness="0"/>
       <!-- zoom propre à la fenêtre (Initialize-ChildZoom) -->
-      <Border DockPanel.Dock="Left" Height="30" Padding="2,0" Margin="0,0,12,0" CornerRadius="6" Background="{DynamicResource BgBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" VerticalAlignment="Center">
+      <Border DockPanel.Dock="Left" Height="32" Padding="2,0" Margin="0,0,12,0" CornerRadius="6" Background="{DynamicResource BgBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" VerticalAlignment="Center">
         <StackPanel Orientation="Horizontal">
           <Button x:Name="ZoomOut" Style="{DynamicResource IconBtn}" Width="28" Height="26" FontSize="12" Content="&#xE71F;" ToolTip="Réduire le texte"/>
           <TextBlock x:Name="ZoomTxt" Foreground="{DynamicResource MutedBrush}" FontSize="12" Width="44" TextAlignment="Center" VerticalAlignment="Center" Cursor="Hand" Text="100 %"/>
           <Button x:Name="ZoomIn" Style="{DynamicResource IconBtn}" Width="28" Height="26" FontSize="12" Content="&#xE8A3;" ToolTip="Agrandir le texte"/>
         </StackPanel>
       </Border>
-      <WrapPanel x:Name="Keep" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="0,0,12,0"/>
-      <Button x:Name="Del" DockPanel.Dock="Right" Content="Mettre la sélection à la corbeille" Style="{DynamicResource WarnBtn}" Height="30" Padding="12,0" IsEnabled="False"/>
+      <Button x:Name="Del" DockPanel.Dock="Right" Content="Mettre la sélection à la corbeille" Style="{DynamicResource WarnBtn}" Padding="12,0" IsEnabled="False"/>
+      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,12,0">
+        <TextBlock Text="Garder" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+        <Border Style="{DynamicResource SegBox}"><StackPanel x:Name="Keep" Orientation="Horizontal"/></Border>
+      </StackPanel>
       <TextBlock x:Name="Status" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Margin="0,0,10,0"/>
     </DockPanel>
   </Grid>
@@ -140,37 +124,33 @@ function Show-DupFinder {
     Set-ChildWindow $w 'Doublons'
     if ($AppIcon) { $w.Icon = $AppIcon }
     $DupUI.Clear(); $DupUI.Win = $w
-    foreach ($n in 'Drives', 'Mins', 'Types', 'Keep', 'Pick', 'Stop', 'Go', 'PathText', 'List', 'ListScroll', 'Hint', 'Prog', 'Status', 'Del') { $DupUI[$n] = $w.FindName($n) }
+    foreach ($n in 'Drives', 'Mins', 'Types', 'Keep', 'Pick', 'Stop', 'Go', 'PathText', 'List', 'ListScroll', 'Hint', 'HintTitle', 'HintText', 'Prog', 'Status', 'Del') { $DupUI[$n] = $w.FindName($n) }
     # zoom après la lecture des éléments de cette fenêtre (avant : appliqué à la liste de la fenêtre précédente, fermée)
     Initialize-ChildZoom $w
     Register-IdleBar $DupUI.Prog
     $DupUI.Min = 1MB; $DupUI.Sel = @{}
     # lecteurs fixes
     $DupUI.DriveBtns = @()
+    # 2.0 b14 : valeur du choix dans DataContext, Tag réservé à l'état « on » des boutons segmentés (style SegBtn)
+    $seg = { param($Panel, $Text, $Val, [scriptblock]$Click, $Tip) $b = [Windows.Controls.Button]::new(); $b.Style = $Window.FindResource('SegBtn'); $b.Content = $Text; $b.DataContext = $Val; if ($Tip) { $b.ToolTip = $Tip }; $b.Add_Click($Click); [void]$Panel.Children.Add($b); $b }
     foreach ($d in @([IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 'Fixed' -and $_.IsReady })) {
-        $b = New-Button ('{0}  {1}' -f $d.Name.TrimEnd('\'), $d.VolumeLabel); $b.Height = 28; $b.Padding = New-Thickness 10 0 10 0; $b.Margin = New-Thickness 0 0 6 0; $b.Tag = $d.Name
-        $b.Add_Click({ param($s, $e) Set-DupTarget "$($s.Tag)" }); [void]$DupUI.Drives.Children.Add($b); $DupUI.DriveBtns += $b
+        $v = @{ Name = $d.Name; Label = $d.VolumeLabel; Rem = $false; Total = [double]$d.TotalSize; Free = [double]$d.TotalFreeSpace }
+        $b = New-DriveTile $v; $b.DataContext = $d.Name
+        $b.Add_Click({ param($s, $e) Set-DupTarget "$($s.DataContext)" }); [void]$DupUI.Drives.Children.Add($b); $DupUI.DriveBtns += $b
     }
-    $t = New-Text 'Taille minimale' 'Muted'; $t.VerticalAlignment = 'Center'; $t.Margin = New-Thickness 0 0 8 0; [void]$DupUI.Mins.Children.Add($t)
     $DupUI.MinBtns = @()
     foreach ($m in @(@('100 Ko', 100KB), @('1 Mo', 1MB), @('10 Mo', 10MB), @('100 Mo', 100MB))) {
-        $b = New-Button $m[0]; $b.Height = 28; $b.Padding = New-Thickness 10 0 10 0; $b.Margin = New-Thickness 0 0 6 0; $b.Tag = [double]$m[1]
-        $b.Add_Click({ param($s, $e) $DupUI.Min = [double]$s.Tag; Update-DupChoice }); [void]$DupUI.Mins.Children.Add($b); $DupUI.MinBtns += $b
+        $DupUI.MinBtns += & $seg $DupUI.Mins $m[0] ([double]$m[1]) { param($s, $e) $DupUI.Min = [double]$s.DataContext; Update-DupChoice } $null
     }
     # types de fichiers (extensions) : un seul choix, Tout par défaut
     $DupUI.Type = 'All'; $DupUI.TypeBtns = @()
-    $t = New-Text 'Type' 'Muted'; $t.VerticalAlignment = 'Center'; $t.Margin = New-Thickness 0 0 8 0; [void]$DupUI.Types.Children.Add($t)
     foreach ($k in $DupTypes.Keys) {
-        $b = New-Button $DupTypes[$k].T; $b.Height = 28; $b.Padding = New-Thickness 10 0 10 0; $b.Margin = New-Thickness 0 0 6 0; $b.Tag = $k
-        $b.ToolTip = $(if ($DupTypes[$k].E) { ($DupTypes[$k].E -join ' ') } else { 'Tous les fichiers' })
-        $b.Add_Click({ param($s, $e) $DupUI.Type = "$($s.Tag)"; Update-DupChoice }); [void]$DupUI.Types.Children.Add($b); $DupUI.TypeBtns += $b
+        $DupUI.TypeBtns += & $seg $DupUI.Types $DupTypes[$k].T $k { param($s, $e) $DupUI.Type = "$($s.DataContext)"; Update-DupChoice } $(if ($DupTypes[$k].E) { ($DupTypes[$k].E -join ' ') } else { 'Tous les fichiers' })
     }
     # fichier gardé dans chaque groupe : le plus ancien (défaut) ou le plus récent ; cases recochées en conséquence
     $DupUI.KeepNew = $false; $DupUI.KeepBtns = @()
-    $t = New-Text 'Garder' 'Muted'; $t.VerticalAlignment = 'Center'; $t.Margin = New-Thickness 0 0 8 0; [void]$DupUI.Keep.Children.Add($t)
     foreach ($o in @(@($false, 'le plus ancien'), @($true, 'le plus récent'))) {
-        $b = New-Button $o[1]; $b.Height = 28; $b.Padding = New-Thickness 10 0 10 0; $b.Margin = New-Thickness 0 0 6 0; $b.Tag = $o[0]
-        $b.Add_Click({ param($s, $e) $DupUI.KeepNew = [bool]$s.Tag; Update-DupChoice; if (@($DupUI.Groups).Count) { Show-DupGroup } }); [void]$DupUI.Keep.Children.Add($b); $DupUI.KeepBtns += $b
+        $DupUI.KeepBtns += & $seg $DupUI.Keep $o[1] $o[0] { param($s, $e) $DupUI.KeepNew = [bool]$s.DataContext; Update-DupChoice; if (@($DupUI.Groups).Count) { Show-DupGroup } } $null
     }
     Set-DupTarget "$env:SystemDrive\"
     $DupUI.Pick.Add_Click({ $f = Select-Folder 'Dossier où chercher les doublons' $DupUI.Target $DupUI.Win; if ($f) { Set-DupTarget $f } })
@@ -179,16 +159,26 @@ function Show-DupFinder {
     $DupUI.Del.Add_Click({ Remove-DupSelection })
     $DupUI.Timer = [Windows.Threading.DispatcherTimer]::new(); $DupUI.Timer.Interval = [TimeSpan]::FromMilliseconds(400)
     $DupUI.Timer.Add_Tick({ Update-DupScan })
-    $w.Add_Closed({ $DupUI.Timer.Stop(); if ($Sync.Dup) { $Sync.Dup.Cancel = $true }; $DupUI.Win = $null; [GC]::Collect() })
+    # fermeture : recherche annulée, runspace confié au minuteur principal (libéré à son arrêt), groupes et lignes libérés
+    # (avant : runspace jamais libéré, tous les groupes gardés en mémoire jusqu'à la fin de la session)
+    $w.Add_Closed({
+        $DupUI.Timer.Stop(); if ($Sync.Dup) { $Sync.Dup.Cancel = $true }
+        if ($DupUI.Job) { $BgOrphans.Add($DupUI.Job); $DupUI.Job = $null }
+        if ($DupUI.List) { $DupUI.List.Children.Clear() }
+        $DupUI.Groups = $null; $DupUI.Sel = @{}; $Sync.Dup = $null; $DupUI.Win = $null
+        try { Invoke-MemoryTrim } catch { [GC]::Collect() }
+    })
     $w.Show()
 }
 function Update-DupChoice {
-    foreach ($b in $DupUI.DriveBtns) { $b.Style = $Window.FindResource($(if ("$($b.Tag)" -eq $DupUI.Target) { 'PrimaryBtn' } else { 'ActionBtn' })) }
-    foreach ($b in $DupUI.TypeBtns) { $b.Style = $Window.FindResource($(if ("$($b.Tag)" -eq $DupUI.Type) { 'PrimaryBtn' } else { 'ActionBtn' })) }
-    foreach ($b in $DupUI.KeepBtns) { $b.Style = $Window.FindResource($(if ([bool]$b.Tag -eq [bool]$DupUI.KeepNew) { 'PrimaryBtn' } else { 'ActionBtn' })) }
-    foreach ($b in $DupUI.MinBtns) { $b.Style = $Window.FindResource($(if ([double]$b.Tag -eq $DupUI.Min) { 'PrimaryBtn' } else { 'ActionBtn' })) }
+    foreach ($b in $DupUI.DriveBtns) { $b.Tag = $(if ("$($b.DataContext)" -eq $DupUI.Target) { 'on' } else { '' }) }
+    foreach ($b in $DupUI.TypeBtns) { $b.Tag = $(if ("$($b.DataContext)" -eq $DupUI.Type) { 'on' } else { '' }) }
+    foreach ($b in $DupUI.KeepBtns) { $b.Tag = $(if ([bool]$b.DataContext -eq [bool]$DupUI.KeepNew) { 'on' } else { '' }) }
+    foreach ($b in $DupUI.MinBtns) { $b.Tag = $(if ([double]$b.DataContext -eq $DupUI.Min) { 'on' } else { '' }) }
+    # 2.0 b22 : un seul bouton (en-tête), qui nomme sa cible (avant : « Rechercher » en haut et « Rechercher dans C: » au centre)
+    if ($DupUI.Go) { $DupUI.Go.Content = 'Rechercher dans {0}' -f $(if ("$($DupUI.Target)".Length -le 3) { "$($DupUI.Target)".TrimEnd('\') } else { Split-Path $DupUI.Target -Leaf }) }
 }
-function Set-DupTarget([string]$P) { $DupUI.Target = $P; $DupUI.PathText.Text = $P; Update-DupChoice }
+function Set-DupTarget([string]$P) { $DupUI.Target = $P; $DupUI.PathText.Text = $(if ($P.Length -le 3) { '' } else { "Dossier : $P" }); Update-DupChoice }
 function Start-DupScan {
     if ($DupUI.Job) { return }
     $ext = $null; if ($DupTypes[$DupUI.Type].E) { $ext = [Collections.Generic.HashSet[string]]::new([string[]]@($DupTypes[$DupUI.Type].E)) }
@@ -224,7 +214,7 @@ function Show-DupGroup {
     $l = $DupUI.List; $l.Children.Clear(); $DupUI.Sel = @{}
     $DupUI.Gen = 1 + [int]$DupUI.Gen; $DupUI.Pending = $null
     $gs = @($DupUI.Groups)
-    if (-not $gs.Count) { $DupUI.Hint.Text = 'Aucun fichier en double trouvé.'; $DupUI.Hint.Visibility = 'Visible'; Update-DupStatus; return }
+    if (-not $gs.Count) { $DupUI.HintTitle.Text = 'Aucun fichier en double'; $DupUI.HintText.Text = 'Rien à libérer pour ce type de fichier et cette taille minimale ; essayer « Tout » ou une taille plus petite.'; $DupUI.Hint.Visibility = 'Visible'; Update-DupStatus; return }
     $DupUI.Pending = [Collections.Generic.Queue[object]]::new()
     foreach ($g in @($gs | Select-Object -First 300)) { $DupUI.Pending.Enqueue($g) }
     Add-DupGroupChunk $DupUI.Gen
@@ -297,6 +287,7 @@ function Remove-DupSelection {
 }
 $BgJobDone['DupDel'] = {
     $q = $Sync.DupDel; if (-not $q) { return }
+    Request-CleanRemeasure
     $nk = @($q.NoKeep).Count
     Write-UiLog ('Fichiers en double : {0} mis à la corbeille ({1}){2}{3}.' -f $q.Ok, (Format-SizeUi $q.Freed), $(if (@($q.Fail).Count) { ", $(@($q.Fail).Count) refusés" } else { '' }), $(if ($nk) { ', {0} {1} (fichier gardé du groupe déplacé ou modifié depuis la recherche)' -f $nk, (Get-Plural $nk 'conservé' 'conservés') } else { '' })) $(if (@($q.Fail).Count -or $nk) { 'WARN' } else { 'OK' })
     Add-SessionEvent 'Espace disque' 'Fichiers en double' ('{0} {1} à la corbeille, {2}' -f $q.Ok, (Get-Plural $q.Ok 'fichier' 'fichiers'), (Format-SizeUi $q.Freed)) 'ok'

@@ -7,7 +7,6 @@ function Set-Busy([bool]$Busy) {
     Update-RepairButton
     # installation Windows Update possible pendant une tâche : mise en file d'attente (96-file-attente.ps1)
     Update-WuInstallButton
-    Update-AllSearchButton
     # mises à jour constructeur : ni recherche ni installation pendant une tâche (même règle que Windows Update)
     if ($InfoUI.OemBtn -and -not $Sync.OemRunning -and -not $Sync.OemInstalling) { $InfoUI.OemBtn.IsEnabled = -not $Busy }
     Update-OemInstallButton
@@ -39,7 +38,6 @@ function Start-Worker([string[]]$Ids, [switch]$Queued) {
     $Sync.SpaceGain = $null
     # nouveau nettoyage : bilan du précédent retiré (recréé par le worker au début du nettoyage)
     if ($Ids -contains 'Clean') { $Sync.CleanRun = $null }
-    $Ui.RunPanel.Visibility = 'Visible'; $Ui.AbortBtn.IsEnabled = $true; $Ui.AbortBtn.Content = 'Interrompre'
     $Sync.Done     = $false
     $Sync.Status   = 'Démarrage...'
     $cat = switch -Regex ($Ids[0]) {
@@ -65,7 +63,7 @@ function Start-Worker([string[]]$Ids, [switch]$Queued) {
     $true
 }
 
-function Set-RunInfoLog([string]$Prefix, [string]$Path, $Target = $Ui.RunInfo) {
+function Set-RunInfoLog([string]$Prefix, [string]$Path, $Target = $Ui.StatusText) {
     $Target.Inlines.Clear()
     $Target.Inlines.Add([Windows.Documents.Run]::new($Prefix))
     $h = [Windows.Documents.Hyperlink]::new([Windows.Documents.Run]::new($Path))
@@ -87,12 +85,8 @@ function Complete-Run {
     [void]$Window.Dispatcher.BeginInvoke([Action]{
         try { Invoke-MemoryTrim } catch { Write-Ignored 'Libération de la mémoire' $_ }
     }, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
-    $Ui.ProgressBar.IsIndeterminate = $false; $Ui.RunBar.IsIndeterminate = $false
-    $Ui.AbortBtn.IsEnabled = $false
-    $Ui.RunTitle.Text = $(if ($Sync.Aborted) { 'Interrompu' } else { $Sync.Status })
-    $Ui.RunPct.Text = ''
-    if (-not $Sync.Aborted -and -not $Sync.Cancel) { $Ui.RunBar.Value = 100; $Ui.ProgressBar.Value = Get-ChainPct 100 }
-    Set-RunInfoLog ('Durée totale {0:hh\:mm\:ss}  ·  journal : ' -f ([DateTime]::Now - $Sync.RunStart)) $Sync.LogFile
+    $Ui.ProgressBar.IsIndeterminate = $false
+    if (-not $Sync.Aborted -and -not $Sync.Cancel) { $Ui.ProgressBar.Value = Get-ChainPct 100 }
     try { [void]$Sync.PS.EndInvoke($Sync.Handle) } catch {}
     try { $Sync.PS.Runspace.Dispose(); $Sync.PS.Dispose() } catch {}
     Set-Busy $false
@@ -112,10 +106,15 @@ function Complete-Run {
     $kind = $(if ($nErr) { 'Error' } elseif ($Sync.Aborted) { 'Warning' } else { 'Info' })
     $names = @($Sync.Selected | ForEach-Object { $Sync.Labels[$_] }) -join ', '
     Send-AppNotification $title ('{0}  ·  durée {1:hh\:mm\:ss}' -f $names, $dur) $kind $dur
-    # applications préinstallées retirées : liste relue, et inventaire de Mes applications actualisé (lignes disparues)
+    # applications préinstallées retirées : inventaire de Mes applications actualisé (lignes disparues)
     # lecture déjà en cours (commencée avant la suppression) : nouvelle lecture à sa fin (BgJobDone Soft)
-    if ($Sync.Selected -contains 'AppxRemove') {
-        Update-AppxList
+    # logiciel installé ou réinstallé (désinstallé plus tôt dans la session) : plus écarté des lectures de la liste
+    if (($Sync.Selected -contains 'AppInstall' -or $Sync.Selected -contains 'SoftUpgrade') -and $Sync.SoftGone -and $Sync.SoftRun) {
+        foreach ($k in @($Sync.SoftRun.Items.Keys)) { $it = $Sync.SoftRun.Items[$k]; if ("$($it.State)" -in 'ok', 'pend' -and -not $it.Removed) { [void]$Sync.SoftGone.Remove("$k") } }
+    }
+    # 2.0 b30 : installation depuis le catalogue comprise (avant : logiciel installé absent de Mes applications pendant
+    # 10 min, la liste venant d'être lue à l'ouverture de l'onglet)
+    if ($Sync.Selected -contains 'AppxRemove' -or $Sync.Selected -contains 'AppInstall') {
         if ($Sync.WgRunning -or $BgJobs.ContainsKey('Soft')) { $SoftUI.RelistAfter = $true }
         else { try { Start-SoftSearch -ListOnly } catch { Write-Ignored 'Actualisation de Mes applications' $_ } }
     }
@@ -126,7 +125,9 @@ function Complete-Run {
         # pas de nouvelle recherche automatique : bilan affiché dans la fenêtre Logiciels, nouvelle recherche au choix
         # (bouton Rechercher, libellé « Nouvelle recherche » tant que le bilan est affiché)
         $its = @($Sync.SoftRun.Items.Values)
-        $SoftUI.Done = @{ Ok = @($its | Where-Object { $_.State -in 'ok', 'pend' }).Count; Fail = @($its | Where-Object { $_.State -eq 'fail' }).Count; Skip = @($its | Where-Object { $_.State -in 'skip', 'wait' }).Count }
+        # bilan « mises à jour installées » : seulement s'il y avait des mises à jour (pas pour une désinstallation seule)
+        $SoftUI.Done = $null
+        if (@($Sync.Params.Soft | Where-Object { $_ -and -not $_.Mode }).Count) { $SoftUI.Done = @{ Ok = @($its | Where-Object { $_.State -in 'ok', 'pend' }).Count; Fail = @($its | Where-Object { $_.State -eq 'fail' }).Count; Skip = @($its | Where-Object { $_.State -in 'skip', 'wait' }).Count } }
         # logiciels désinstallés (absents de l'inventaire après coup) : retirés tout de suite de la liste et de l'inventaire enregistré
         $gone = @($its | Where-Object { $_.Removed } | ForEach-Object { "$($_.Id)" })
         if ($gone.Count -and $Sync.WgResult -and $Sync.WgResult.Apps) {
@@ -136,22 +137,35 @@ function Complete-Run {
             $SoftUI.CacheStamp = $null
             Write-UiLog ('{0} : {1} {2}.' -f (Get-Plural $gone.Count 'Retiré de la liste' 'Retirés de la liste'), $gone.Count, (Get-Plural $gone.Count 'logiciel désinstallé' 'logiciels désinstallés')) 'APP'
         }
+        if ($gone.Count) { try { Request-LeftAfterRemove $gone } catch { Write-Ignored 'Restes de logiciels' $_ } }
+        # désinstalleur encore ouvert à la fin de la tâche (« encore présent ») : ligne retirée dès que la désinstallation se termine
+        $still = @(foreach ($k in @($Sync.SoftRun.Items.Keys)) { $it = $Sync.SoftRun.Items[$k]; if ("$($it.Note)" -eq 'encore présent') { @{ Id = "$k"; Name = "$($it.Name)" } } })
+        if ($still.Count) { try { Watch-SoftRemoval $still } catch { Write-Ignored 'Suivi des désinstallations' $_ } }
         # logiciels mis à jour : version installée reportée dans l'inventaire et mise à jour retirée (bouton « Installer
         # tout » grisé s'il ne reste rien, sans attendre une nouvelle recherche)
+        # version relue par la tâche (Now) en priorité : juste aussi pour une réinstallation ou un retour à une version
+        # précédente (avant : version d'avant gardée). Installeur qui finit après coup (« pend ») : mise à jour gardée
+        # proposée, version relue toutes les 10 s pendant 15 min (Watch-SoftVersion)
+        $pend = [Collections.Generic.List[object]]::new()
         if ($Sync.WgResult -and $Sync.WgResult.Apps) {
             $chg = 0
             foreach ($k in @($Sync.SoftRun.Items.Keys)) {
                 $it = $Sync.SoftRun.Items[$k]; if ($it.State -notin 'ok', 'pend' -or $it.Removed) { continue }
                 foreach ($a in @($Sync.WgResult.Apps | Where-Object { "$($_.Id)" -eq $k })) {
-                    if (-not $a.To) { continue }
-                    if ($it.State -eq 'ok' -and "$($it.To)" -and "$($it.To)" -ne 'non publiée') { $a.From = "$($it.To)" }
-                    $a.To = $null; $a.Unknown = $false; $chg++
+                    if ($it.State -eq 'pend') { $pend.Add(@{ Id = "$k"; Name = "$($a.Name)"; From = "$($a.From)" }); continue }
+                    $nv = $(if ("$($it.Now)") { "$($it.Now)" } elseif ($a.To -and "$($it.To)" -and "$($it.To)" -ne 'non publiée') { "$($it.To)" } else { '' })
+                    if ($nv -and $nv -ne "$($a.From)") { $a.From = $nv; $chg++ }
+                    if ($a.To -and (-not $nv -or (Compare-Ver "$($a.To)" $nv) -le 0 -or "$($a.To)" -eq 'non publiée')) { $a.To = $null; $a.Unknown = $false; $chg++ }
                 }
             }
             if ($chg) { Save-SoftInventory 'Inventaire des logiciels'; $SoftUI.CacheStamp = $null }
         }
-        Update-SoftCard
-        if ($SoftUI.Win) { Update-SoftView }
+        if ($pend.Count) { try { Watch-SoftVersion $pend } catch { Write-Ignored 'Suivi des mises à jour' $_ } }
+        Update-SoftAfterChange $gone
+    }
+    if ($Sync.Selected -contains 'AppInstall') { try { Reset-SvcTskList } catch { Write-Ignored 'Services après installation' $_ } }
+    if (@($Sync.Selected | Where-Object { $_ -in 'AppInstall', 'SoftUpgrade', 'AppxRemove', 'CfgRestore' }).Count) {
+        try { Request-SystemListRefresh ($Sync.Selected -contains 'CfgRestore') } catch { Write-Ignored 'Listes du système' $_ }
     }
     [void](Update-LogStatistic)
     if ($Sync.Selected -contains 'Smart' -or $Sync.Selected -contains 'Battery') {
@@ -176,6 +190,7 @@ function Complete-Run {
     }
     foreach ($id in @($Sync.Selected)) { if ($LastRunIds.Contains($id)) { Save-LastRun $id $Sync.Status } }
     Update-LastRun
+    if ($Sync.Selected -contains 'NetCheck') { try { Show-NetChain $Sync.NetSteps } catch { Write-Ignored 'Chaîne du test de connexion' $_ } }
     if ($Sync.Selected -contains 'WuReset' -and -not $Sync.Aborted) { Start-DiagCollector }
     if ($Sync.Selected -contains 'WuInstall') {
         $Sync.WuSel = $null
@@ -210,4 +225,16 @@ function Complete-Run {
     if ($Sync.Cancel -or $Sync.Aborted) { Clear-RunQueue $(if ($Sync.Aborted) { 'tâche interrompue' } else { 'arrêt demandé' }) }
     [void]$Window.Dispatcher.BeginInvoke([Action]{ try { Start-NextQueued } catch { Write-UiLog "File d'attente : $($_.Exception.Message)" 'ERROR' } }, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
 }
-
+# logiciels installés, désinstallés ou configuration restaurée : listes du système qui en dépendent relues. Applications au
+# démarrage (tout de suite si la page est affichée, sinon à sa prochaine ouverture), menu clic droit ; après une restauration,
+# aussi les réseaux Wi-Fi et les imprimantes ajoutés. Avant : listes relues seulement par Actualiser ou F5
+function Request-SystemListRefresh([bool]$Config) {
+    $Sync.StartupDirty = $true
+    if ("$($Sync.CurPage)" -eq 'Perf' -and $Lazy.Done) { $Sync.StartupDirty = $false; try { Update-StartupList } catch { Write-Ignored 'Applications au démarrage' $_ } }
+    if ($ToolsUI.CtxBody) { try { Start-CtxRead } catch { Write-Ignored 'Menu clic droit' $_ } }
+    if ($Config) {
+        $Sync.PrnRequest = $true
+        if ($ToolCache.Wifi) { $ToolCache.Wifi.Fresh = $false }
+        if ($ToolsUI.WifiBody) { try { Start-WifiRead } catch { Write-Ignored 'Réseaux Wi-Fi' $_ } }
+    }
+}

@@ -522,7 +522,8 @@ try {
         $tip += 'non installée depuis (ni elle ni une version plus récente) - source : ' + ($fail.Sources -join ' + ')
         Add-D 'Dernière mise à jour en échec' ('{0:dd/MM/yyyy} - {1} - {2}' -f $fail.Date, $fail.Kb, $c) $(if (([DateTime]::Now - $fail.Date).Days -le 30) { 'ErrFgBrush' } else { 'WarnFgBrush' }) ($tip -join "`n")
     } else { Add-D 'Dernière mise à jour en échec' 'aucune' 'OkFgBrush' 'Aucun échec sans installation réussie ensuite (historique Windows Update + journal Système, 120 jours)' }
-} catch { Add-D 'Windows Update' ('historique illisible : ' + $_.Exception.Message) 'WarnFgBrush' }
+# 2.0 : message de Windows brut (anglais, 15 lignes dans la carte) remplacé par une phrase courte
+} catch { Add-D 'Windows Update' 'historique illisible (journal de Windows Update indisponible)' 'WarnFgBrush' }
 
 try {
     $bv = Get-BitLockerVolume -MountPoint $env:SystemDrive -ErrorAction Stop
@@ -575,7 +576,14 @@ if ($avs.Count) {
     $third = @($av | Where-Object { "$($_.displayName)" -notmatch 'Defender' -and ((([int]$_.productState) -shr 12) -band 0xF) -eq 1 } | ForEach-Object { "$($_.displayName)" })
     $soph = @($names | Where-Object { $_ -match '(?i)sophos' })
     $main = $(if ($soph.Count) { 'other:' + $soph[0] } elseif ($mpMode -eq 'Normal') { 'defender' } elseif ($third.Count) { 'other:' + $third[0] } elseif ($names.Count) { 'other:' + $names[0] } elseif ($mpMode) { 'defender' } else { '' })
-    [void]$items.Add(@{ K = 'Antivirus'; V = $txt; B = $(if ($null -eq $worst) { 'WarnFgBrush' } elseif ($worst -le 2) { 'OkFgBrush' } elseif ($worst -le 7) { 'WarnFgBrush' } else { 'ErrFgBrush' }); X = $(if ($main) { 'av:' + $main } else { '' }) })
+    # 2.0 b32 : menaces de l'historique de Defender (bouton « Menaces (N) » de la ligne) et menaces actives (ligne en rouge)
+    $tn = 0; $ta = 0
+    if ($mpMode -eq 'Normal') {
+        try { $tn = @(Get-MpThreatDetection -ErrorAction Stop | ForEach-Object { "$($_.ThreatID)" } | Select-Object -Unique).Count } catch { $tn = 0 }
+        if ($tn) { try { $ta = @(Get-MpThreat -ErrorAction Stop | Where-Object { $_.IsActive }).Count } catch { $ta = 0 } }
+    }
+    if ($ta) { $txt += "`n{0} {1}" -f $ta, $(if ($ta -gt 1) { 'menaces actives à traiter' } else { 'menace active à traiter' }) }
+    [void]$items.Add(@{ K = 'Antivirus'; V = $txt; B = $(if ($ta) { 'ErrFgBrush' } elseif ($null -eq $worst) { 'WarnFgBrush' } elseif ($worst -le 2) { 'OkFgBrush' } elseif ($worst -le 7) { 'WarnFgBrush' } else { 'ErrFgBrush' }); X = $(if ($main) { 'av:' + $main } else { '' }); TN = $tn; TA = $ta })
 } else { Add-D 'Antivirus' 'aucun antivirus détecté' 'ErrFgBrush' }
 
 try {

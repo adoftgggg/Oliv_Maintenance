@@ -75,7 +75,14 @@ function Set-RegValue([string]$Path, [string]$Name, $Value, [string]$Type = 'DWo
 # $null si absente ou fichier illisible
 function Get-LocalPolicyEntry([string]$Key, [string]$Name, [string]$File = (Join-Path $env:windir 'System32\GroupPolicy\Machine\Registry.pol')) {
     if (-not (Test-Path -LiteralPath $File)) { return $null }
-    $list = $null; try { $list = Read-PolFile $File } catch { return $null }
+    # liste gardée tant que le fichier n'a pas changé (taille, date) : consultée à chaque valeur HKLM écrite, relue seulement
+    # après une modification (par l'application ou la stratégie de groupe)
+    $list = $null
+    try {
+        $fi = [IO.FileInfo]::new($File); $sig = '{0}|{1}|{2}' -f $File, $fi.Length, $fi.LastWriteTimeUtc.Ticks
+        if ($script:PolCache -and $script:PolCache.Sig -eq $sig) { $list = $script:PolCache.List }
+        else { $list = Read-PolFile $File; $script:PolCache = @{ Sig = $sig; List = $list } }
+    } catch { return $null }
     foreach ($e in $list) { if ($e.Key -eq $Key -and ($e.Name -eq $Name -or $e.Name -eq "**del.$Name")) { return $e } }
     $null
 }
@@ -97,26 +104,35 @@ function Read-PolFile([string]$File) {
     $b = [IO.File]::ReadAllBytes($File)
     if ($b.Length -eq 0) { return ,$list }
     if ($b.Length -lt 8 -or [BitConverter]::ToUInt32($b, 0) -ne 0x67655250 -or [BitConverter]::ToUInt32($b, 4) -ne 1) { throw "en-tête PReg invalide ($File)" }
-    $u = [Text.Encoding]::Unicode; $i = 8
-    $need = { param([int]$Pos, [int]$Len) if ($Pos + $Len -gt $b.Length) { throw "fin de fichier inattendue à l'octet $Pos ($File)" } }
-    $sep = { param([int]$Pos, [int]$Code)
-        & $need $Pos 2
-        if ([BitConverter]::ToUInt16($b, $Pos) -ne $Code) { throw ("séparateur 0x{0:X2} attendu à l'octet {1} ($File)" -f $Code, $Pos) }
-    }
-    $str = { param([int]$Pos)
-        $st = $Pos
-        while ($true) { & $need $Pos 2; if ([BitConverter]::ToUInt16($b, $Pos) -eq 0) { break }; $Pos += 2 }
-        ,@($u.GetString($b, $st, $Pos - $st), ($Pos + 2))
-    }
-    while ($i -lt $b.Length) {
-        & $sep $i 0x5B; $i += 2
-        $r = & $str $i; $k = $r[0]; $i = $r[1]; & $sep $i 0x3B; $i += 2
-        $r = & $str $i; $n = $r[0]; $i = $r[1]; & $sep $i 0x3B; $i += 2
-        & $need $i 4; $t = [BitConverter]::ToUInt32($b, $i); $i += 4; & $sep $i 0x3B; $i += 2
-        & $need $i 4; $sz = [BitConverter]::ToUInt32($b, $i); $i += 4; & $sep $i 0x3B; $i += 2
-        & $need $i $sz; $d = [byte[]]::new($sz); [Array]::Copy($b, $i, $d, 0, $sz); $i += $sz
-        & $sep $i 0x5D; $i += 2
-        $list.Add([pscustomobject]@{ Key = $k; Name = $n; Type = $t; Data = $d })
+    # boucles directes (avant : un bloc de script appelé pour chaque champ et chaque caractère, 0,2 s par lecture d'un fichier
+    # de 100 entrées, lecture refaite à chaque valeur HKLM écrite) ; mêmes contrôles stricts, mêmes messages
+    $u = [Text.Encoding]::Unicode; $i = 8; $len = $b.Length
+    while ($i -lt $len) {
+        $f = @(0, 0, 0, 0)
+        for ($part = 0; $part -lt 2; $part++) {
+            if ($i + 2 -gt $len) { throw "fin de fichier inattendue à l'octet $i ($File)" }
+            $code = $(if ($part -eq 0) { 0x5B } else { 0x3B })
+            if ([BitConverter]::ToUInt16($b, $i) -ne $code) { throw ("séparateur 0x{0:X2} attendu à l'octet {1} ($File)" -f $code, $i) }
+            $i += 2; $st = $i
+            while ($true) { if ($i + 2 -gt $len) { throw "fin de fichier inattendue à l'octet $i ($File)" }; if ($b[$i] -eq 0 -and $b[$i + 1] -eq 0) { break }; $i += 2 }
+            $f[$part] = $u.GetString($b, $st, $i - $st); $i += 2
+        }
+        for ($part = 2; $part -lt 4; $part++) {
+            if ($i + 2 -gt $len) { throw "fin de fichier inattendue à l'octet $i ($File)" }
+            if ([BitConverter]::ToUInt16($b, $i) -ne 0x3B) { throw ("séparateur 0x{0:X2} attendu à l'octet {1} ($File)" -f 0x3B, $i) }
+            $i += 2
+            if ($i + 4 -gt $len) { throw "fin de fichier inattendue à l'octet $i ($File)" }
+            $f[$part] = [BitConverter]::ToUInt32($b, $i); $i += 4
+        }
+        if ($i + 2 -gt $len) { throw "fin de fichier inattendue à l'octet $i ($File)" }
+        if ([BitConverter]::ToUInt16($b, $i) -ne 0x3B) { throw ("séparateur 0x{0:X2} attendu à l'octet {1} ($File)" -f 0x3B, $i) }
+        $i += 2; $sz = [long]$f[3]
+        if ($i + $sz -gt $len) { throw "fin de fichier inattendue à l'octet $i ($File)" }
+        $d = [byte[]]::new($sz); [Array]::Copy($b, $i, $d, 0, $sz); $i += $sz
+        if ($i + 2 -gt $len) { throw "fin de fichier inattendue à l'octet $i ($File)" }
+        if ([BitConverter]::ToUInt16($b, $i) -ne 0x5D) { throw ("séparateur 0x{0:X2} attendu à l'octet {1} ($File)" -f 0x5D, $i) }
+        $i += 2
+        $list.Add([pscustomobject]@{ Key = $f[0]; Name = $f[1]; Type = $f[2]; Data = $d })
     }
     ,$list
 }
@@ -176,6 +192,16 @@ function Backup-LocalPolicy([string]$Pol, [string]$Ini) {
     }
     $saved
 }
+# Une seule sauvegarde datée par changement de réglage ($GpState.Batch posé par Invoke-TweakChange) : un choix qui écrit
+# plusieurs valeurs (Mises à jour de Windows : 5 retirées, 4 écrites) faisait jusqu'à 9 copies, et 2 ou 3 changements
+# chassaient des 20 copies gardées celles des modifications précédentes. Hors d'un changement de réglage : une par écriture.
+function Backup-LocalPolicyOnce([string]$Pol, [string]$Ini) {
+    if ($GpState -and $GpState.Batch) {
+        if ($GpState.Backed -eq $GpState.Batch) { return @() }
+        $GpState.Backed = $GpState.Batch
+    }
+    Backup-LocalPolicy $Pol $Ini
+}
 function Set-LocalPolicyValue([string]$Key, [string]$Name, $Value) {
     # toute erreur interrompt la procédure (pas de gpt.ini ni de gpupdate si Registry.pol n'a pas été écrit)
     $ErrorActionPreference = 'Stop'
@@ -186,7 +212,7 @@ function Set-LocalPolicyValue([string]$Key, [string]$Name, $Value) {
     # lecture stricte AVANT toute écriture : un fichier non conforme n'est jamais modifié
     try { $list = Read-PolFile $pol }
     catch { Write-UiLog ('Stratégie locale non modifiée : Registry.pol illisible ({0}).' -f $_.Exception.Message) 'ERROR'; throw }
-    $saved = Backup-LocalPolicy $pol $ini
+    $saved = Backup-LocalPolicyOnce $pol $ini
     if ($saved) { Write-FileLog ('Sauvegarde de la stratégie locale : ' + ($saved -join ', ')) }
     $keep = [Collections.Generic.List[object]]::new()
     foreach ($e in $list) { if (-not ($e.Key -eq $Key -and ($e.Name -eq $Name -or $e.Name -eq "**del.$Name"))) { $keep.Add($e) } }
@@ -269,7 +295,7 @@ function Sync-LocalPolicyEntry([string]$Key, [string]$Name, $Value, [string]$Typ
     if (-not (Test-Path -LiteralPath $pol)) { return $false }
     $new = Update-PolEntryList (Read-PolFile $pol) $Key $Name $Value $Type
     if ($null -eq $new) { return $false }
-    $saved = Backup-LocalPolicy $pol $ini
+    $saved = Backup-LocalPolicyOnce $pol $ini
     if ($saved) { Write-FileLog ('Sauvegarde de la stratégie locale : ' + ($saved -join ', ')) }
     Write-PolFile $pol $new
     Update-LocalPolicyVersion $ini

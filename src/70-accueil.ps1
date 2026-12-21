@@ -15,6 +15,19 @@ function Add-InfoCard($C, $Column) {
     $sp = [Windows.Controls.Border]::new(); $sp.Height = 12; [void]$C.Body.Children.Add($sp)
     $C.Card.Margin = New-Thickness 0 0 0 14; [void]$Column.Children.Add($C.Card)
 }
+# section de la carte Mises à jour (2.0) : trait de séparation (sauf la 1re), titre, date de la dernière recherche à droite
+# $Right : boutons d'en-tête de la section (2.0 b17 : Rechercher de nouveau, Suspendre), à droite de l'ancienneté
+function Add-UpdSection($Body, [string]$Title, [bool]$Sep, $Right = $null) {
+    if ($Sep) { $ln = [Windows.Controls.Border]::new(); $ln.Height = 1; $ln.Margin = New-Thickness 42 14 16 12; $ln.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'LineBrush'); [void]$Body.Children.Add($ln) }
+    $d = [Windows.Controls.DockPanel]::new(); $d.Margin = New-Thickness 42 0 16 4
+    $age = New-Text '' 'Muted'; $age.TextWrapping = 'NoWrap'; $age.TextTrimming = 'CharacterEllipsis'; $age.VerticalAlignment = 'Center'; $age.Margin = New-Thickness 12 0 0 0
+    $ti = New-Text $Title; $ti.FontSize = 14; $ti.FontWeight = [Windows.FontWeights]::SemiBold; $ti.TextWrapping = 'NoWrap'; $ti.VerticalAlignment = 'Center'
+    [Windows.Controls.DockPanel]::SetDock($ti, 'Left'); [void]$d.Children.Add($ti)
+    if ($Right) { [Windows.Controls.DockPanel]::SetDock($Right, 'Right'); $Right.Margin = New-Thickness 10 0 0 0; [void]$d.Children.Add($Right) }
+    [void]$d.Children.Add($age)
+    $age.TextAlignment = 'Right'; [void]$Body.Children.Add($d)
+    $age
+}
 # Petit texte gris dans l'en-tête de carte, à gauche des icônes (ancienneté d'une donnée)
 function Add-CardLabel($C) {
     $hdr = $C.Body.Children[0]
@@ -37,92 +50,51 @@ function Format-Rate([double]$B) {
         '{0:N2} Go/s' -f ($B / 1GB)
     }
 }
-# bandeau compact (une ligne, même style que le bandeau Point de restauration) : 3 sections alignées sur les colonnes de cartes,
-# chacune « icône  libellé  valeur  [courbe 60 s]  détail »
-function New-ActTile([string]$Key, [string]$Label, [string]$IconPath, [string]$Glyph, [int]$Col, [bool]$Two) {
+# 2.0 : 4 cartes (processeur, mémoire, réseau, disque) : libellé et détail sur la 1re ligne, grande valeur, courbe des
+# 60 dernières secondes dessous, à la couleur de la mesure ; 4 colonnes, 2 sur une page étroite, 1 très étroite
+function New-ActTile([string]$Key, [string]$Label, [string]$Color, [bool]$Two) {
     if (-not $Act.Band) {
-        $bd = [Windows.Controls.Border]::new()
-        $bd.Style = $Window.FindResource('Panel')
-        $bd.Padding = New-Thickness 0 6 0 6
-        $bd.Margin = New-Thickness 0 0 0 10
-        [Windows.Controls.Grid]::SetColumnSpan($bd, 5)
-        $bg = [Windows.Controls.Grid]::new()
-        foreach ($w in '*', 'Auto', '*', 'Auto', '*') {
-            $cd = [Windows.Controls.ColumnDefinition]::new()
-            $cd.Width = $(if ($w -eq '*') { [Windows.GridLength]::new(1, 'Star') } else { [Windows.GridLength]::Auto })
-            [void]$bg.ColumnDefinitions.Add($cd)
-        }
-        foreach ($c in 1, 3) {
-            $sep = [Windows.Controls.Border]::new()
-            $sep.Width = 1
-            $sep.Margin = New-Thickness 0 4 0 4
-            $sep.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'LineBrush')
-            [Windows.Controls.Grid]::SetColumn($sep, $c)
-            [void]$bg.Children.Add($sep)
-        }
-        $bd.Child = $bg; [void]$Ui.ActGrid.Children.Add($bd); $Act.Band = $bg
+        $ug = [Windows.Controls.Primitives.UniformGrid]::new(); $ug.Columns = 4; $ug.Margin = New-Thickness -6 0 -6 0
+        $ug.Add_SizeChanged({ param($s, $e) $n = $(if ($e.NewSize.Width -lt 440) { 1 } elseif ($e.NewSize.Width -lt 860) { 2 } else { 4 }); if ($s.Columns -ne $n) { $s.Columns = $n } })
+        [void]$Ui.ActGrid.Children.Add($ug); $Act.Band = $ug
     }
-    $g = [Windows.Controls.Grid]::new(); $g.Margin = New-Thickness 16 0 16 0; $g.Height = 30; $g.Background = [Windows.Media.Brushes]::Transparent
-    [Windows.Controls.Grid]::SetColumn($g, $Col)
-    foreach ($w in 'Auto', 'Auto', 'Auto', '*', 'Auto') {
-        $cd = [Windows.Controls.ColumnDefinition]::new()
-        $cd.Width = $(if ($w -eq '*') { [Windows.GridLength]::new(1, 'Star') } else { [Windows.GridLength]::Auto })
-        [void]$g.ColumnDefinitions.Add($cd)
-    }
-    # libellé ajouté en premier : titre de la section pour la recherche
-    $lab = New-Text $Label
-    $lab.FontSize = 13
-    $lab.VerticalAlignment = 'Center'
-    $lab.Margin = New-Thickness 0 0 10 0
-    [Windows.Controls.Grid]::SetColumn($lab, 1)
-    $val = New-Text '...'
-    $val.FontSize = 15
-    $val.FontWeight = [Windows.FontWeights]::SemiBold
-    $val.VerticalAlignment = 'Center'
-    $val.MinWidth = 44
-    [Windows.Controls.Grid]::SetColumn($val, 2)
-    if ($IconPath) {
-        $ic = [Windows.Shapes.Path]::new()
-        $ic.Data = [Windows.Media.Geometry]::Parse($IconPath)
-        $ic.StrokeThickness = 1.2
-        $ic.Width = 18
-        $ic.Height = 18
-        $ic.Stretch = 'Uniform'
-        $ic.SetResourceReference([Windows.Shapes.Shape]::StrokeProperty, 'HeadBrush')
-    } else {
-        $ic = New-Text $Glyph; $ic.FontFamily = [Windows.Media.FontFamily]::new('Segoe MDL2 Assets'); $ic.FontSize = 16
-        $ic.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'HeadBrush')
-    }
-    $ic.VerticalAlignment = 'Center'; $ic.Margin = New-Thickness 0 0 10 0
-    $cv = [Windows.Controls.Canvas]::new()
-    [Windows.Controls.Grid]::SetColumn($cv, 3)
-    $cv.ClipToBounds = $true
-    $cv.Height = 22
-    $cv.MinWidth = 40
-    $cv.Margin = New-Thickness 12 0 12 0
-    $cv.VerticalAlignment = 'Center'
-    $det = New-Text '' 'Muted'; $det.FontSize = 11; $det.VerticalAlignment = 'Center'; [Windows.Controls.Grid]::SetColumn($det, 4)
-    $fill = [Windows.Shapes.Polygon]::new(); $fill.SetResourceReference([Windows.Shapes.Shape]::FillProperty, 'AccentBrush'); $fill.Opacity = 0.16
-    $line = [Windows.Shapes.Polyline]::new()
-    $line.SetResourceReference([Windows.Shapes.Shape]::StrokeProperty, 'AccentBrush')
-    $line.StrokeThickness = 1.3
-    $line.StrokeLineJoin = 'Round'
+    $bd = [Windows.Controls.Border]::new(); $bd.Style = $Window.FindResource('Panel'); $bd.Padding = New-Thickness 16 12 16 10; $bd.Margin = New-Thickness 6 0 6 12
+    $sp = [Windows.Controls.StackPanel]::new(); $bd.Child = $sp
+    # libellé ajouté en premier : titre de la section pour la recherche ; détail à droite
+    $top = [Windows.Controls.DockPanel]::new(); [void]$sp.Children.Add($top)
+    $lab = New-Text $Label 'Muted'; $lab.TextWrapping = 'NoWrap'
+    $det = New-Text '' 'Muted'; $det.TextWrapping = 'NoWrap'; $det.TextTrimming = 'CharacterEllipsis'; $det.TextAlignment = 'Right'; $det.Margin = New-Thickness 10 0 0 0
+    [Windows.Controls.DockPanel]::SetDock($lab, 'Left'); [void]$top.Children.Add($lab); [void]$top.Children.Add($det)
+    $val = New-Text '...'; $val.FontSize = 26; $val.FontWeight = [Windows.FontWeights]::SemiBold; $val.TextWrapping = 'NoWrap'; $val.Margin = New-Thickness 0 2 0 0
+    [void]$sp.Children.Add($val)
+    $cv = [Windows.Controls.Canvas]::new(); $cv.ClipToBounds = $true; $cv.Height = 36; $cv.Margin = New-Thickness 0 6 0 0; [void]$sp.Children.Add($cv)
+    $fill = [Windows.Shapes.Polygon]::new(); $fill.SetResourceReference([Windows.Shapes.Shape]::FillProperty, $Color); $fill.Opacity = 0.16
+    $line = [Windows.Shapes.Polyline]::new(); $line.SetResourceReference([Windows.Shapes.Shape]::StrokeProperty, $Color)
+    $line.StrokeThickness = 1.6; $line.StrokeLineJoin = 'Round'
     [void]$cv.Children.Add($fill); [void]$cv.Children.Add($line)
     $line2 = $null
     if ($Two) {
-        $line2 = [Windows.Shapes.Polyline]::new()
-        $line2.SetResourceReference([Windows.Shapes.Shape]::StrokeProperty, 'WarnFgBrush')
-        $line2.StrokeThickness = 1.1
-        $line2.StrokeLineJoin = 'Round'
-        [void]$cv.Children.Add($line2)
+        $line2 = [Windows.Shapes.Polyline]::new(); $line2.SetResourceReference([Windows.Shapes.Shape]::StrokeProperty, 'WarnFgBrush')
+        $line2.StrokeThickness = 1.3; $line2.StrokeLineJoin = 'Round'; [void]$cv.Children.Add($line2)
     }
-    foreach ($x in $lab, $ic, $val, $cv, $det) { [void]$g.Children.Add($x) }
-    [void]$Act.Band.Children.Add($g)
-    $t = @{ Value = $val; Detail = $det; Canvas = $cv; Fill = $fill; Line = $line; Line2 = $line2; H1 = [Collections.Generic.List[double]]::new(); H2 = [Collections.Generic.List[double]]::new(); Max = 100.0; Border = $g }
+    [void]$Act.Band.Children.Add($bd)
+    $t = @{ Value = $val; Detail = $det; Canvas = $cv; Fill = $fill; Line = $line; Line2 = $line2; H1 = [Collections.Generic.List[double]]::new(); H2 = [Collections.Generic.List[double]]::new(); Max = 100.0; Border = $bd }
     $cv.Tag = $t; $cv.Add_SizeChanged({ param($s, $e) Update-ActGraph $s.Tag })
     $Act.Tiles[$Key] = $t
 }
-function Update-ActGraph($T) {
+# activité des disques (% du temps occupé, comme le Gestionnaire des tâches) : disque le plus occupé entre 2 relevés de
+# [_OlivM.Perf]::Disk() (octets lus, écrits, puis par disque : numéro, temps d'inactivité, horodatage)
+function Get-DiskBusy($Prev, $Cur) {
+    $old = @{}; for ($i = 2; $i + 2 -lt @($Prev).Count; $i += 3) { $old[[long]$Prev[$i]] = @([double]$Prev[$i + 1], [double]$Prev[$i + 2]) }
+    $mx = [double]0
+    for ($i = 2; $i + 2 -lt @($Cur).Count; $i += 3) {
+        $o = $old[[long]$Cur[$i]]; if (-not $o) { continue }
+        $dq = [double]$Cur[$i + 2] - $o[1]; if ($dq -le 0) { continue }
+        $bz = 100 * (1 - ([double]$Cur[$i + 1] - $o[0]) / $dq)
+        $mx = [math]::Max($mx, [math]::Min([double]100, [math]::Max([double]0, $bz)))
+    }
+    $mx
+}function Update-ActGraph($T) {
     $w = $T.Canvas.ActualWidth; $h = $T.Canvas.ActualHeight; if ($w -le 0 -or $h -le 0) { return }
     $n = $Act.N; $step = $w / ($n - 1); $mx = [math]::Max($T.Max, 1)
     $mk = {
@@ -142,12 +114,17 @@ function Push-ActValue($T, [double]$V, [double]$V2) {
 }
 function Get-NetByteCount {
     $rx = [double]0; $tx = [double]0
-    foreach ($n in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
-        # cartes physiques actives : VPN, Hyper-V, VMware... écartés (le même trafic passerait 2 fois)
-        if ("$($n.OperationalStatus)" -ne 'Up' -or "$($n.NetworkInterfaceType)" -in 'Loopback', 'Tunnel') { continue }
-        if ("$($n.Description) $($n.Name)" -match '(?i)hyper-v|vethernet|virtual|vmware|virtualbox|tap-|wintun|wireguard|tailscale|zerotier|loopback|bluetooth|teredo|isatap|6to4|wan miniport') {
-            continue
-        }
+    # cartes retenues relues toutes les 5 s seulement (énumération et filtre de chaque carte : avant, à chaque seconde)
+    if (-not $Act.Nics -or ([DateTime]::UtcNow - $Act.NicsAt).TotalSeconds -ge 5) {
+        $Act.Nics = @(foreach ($n in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+            # cartes physiques actives : VPN, Hyper-V, VMware... écartés (le même trafic passerait 2 fois)
+            if ("$($n.OperationalStatus)" -ne 'Up' -or "$($n.NetworkInterfaceType)" -in 'Loopback', 'Tunnel') { continue }
+            if ("$($n.Description) $($n.Name)" -match '(?i)hyper-v|vethernet|virtual|vmware|virtualbox|tap-|wintun|wireguard|tailscale|zerotier|loopback|bluetooth|teredo|isatap|6to4|wan miniport') { continue }
+            $n
+        })
+        $Act.NicsAt = [DateTime]::UtcNow
+    }
+    foreach ($n in $Act.Nics) {
         try { $st = $n.GetIPStatistics() } catch { try { $st = $n.GetIPv4Statistics() } catch { continue } }
         $rx += [double]$st.BytesReceived; $tx += [double]$st.BytesSent
     }
@@ -158,7 +135,8 @@ function Update-Activity {
     $now = [DateTime]::UtcNow
     $tm = $null; try { $tm = [_OlivM.Perf]::Times() } catch { Write-Ignored 'Mesure du processeur' $_ }
     $net = Get-NetByteCount
-    $p = $Act.Prev; $Act.Prev = @{ T = $now; Times = $tm; Net = $net }
+    $dsk = $null; if ($Act.Tiles.Disk) { try { $dsk = [_OlivM.Perf]::Disk() } catch { Write-Ignored 'Mesure des disques' $_ } }
+    $p = $Act.Prev; $Act.Prev = @{ T = $now; Times = $tm; Net = $net; Disk = $dsk }
     if (-not $p) { return }
     $dt = ($now - $p.T).TotalSeconds; if ($dt -le 0.2) { return }
     # processeur : 1 - inactif / (noyau + utilisateur) ; GetSystemTimes compte l'inactif dans le temps noyau
@@ -167,36 +145,51 @@ function Update-Activity {
         $cpu = $(if ($tot -gt 0) { [math]::Max([double]0, [math]::Min([double]100, 100 * ($tot - $di) / $tot)) } else { 0 })
         $t = $Act.Tiles.Cpu; Push-ActValue $t $cpu 0
         $t.Value.Text = '{0:N0} %' -f $cpu
-        $t.Detail.Text = 'max 1 min : {0:N0} %' -f (($t.H1 | Measure-Object -Maximum).Maximum)
+        $t.Detail.Text = 'max 1 min : {0:N0} %' -f [Linq.Enumerable]::Max($t.H1)
         Update-ActGraph $t
     }
     $m = $null; try { $m = [_OlivM.Perf]::Mem() } catch { Write-Ignored 'Mesure de la mémoire' $_ }
     if ($m) {
         $total = [double]$m[0]; $used = $total - [double]$m[1]; $pct = $(if ($total) { 100 * $used / $total } else { 0 })
         $t = $Act.Tiles.Mem; Push-ActValue $t $pct 0
-        $t.Value.Text = '{0:N0} %' -f $pct
-        $t.Detail.Text = '{0:N1} Go / {1:N1} Go' -f ($used / 1GB), ($total / 1GB)
+        # 2.0 : mémoire utilisée en Go (grande valeur), total et pourcentage en détail
+        $t.Value.Text = '{0:N1} Go' -f ($used / 1GB)
+        $t.Detail.Text = 'sur {0:N1} Go  ·  {1:N0} %' -f ($total / 1GB), $pct
         Update-ActGraph $t
     }
     # réseau : compteurs remis à zéro (carte reconnectée) = débit ignoré pour ce relevé
     $down = [math]::Max([double]0, ($net[0] - $p.Net[0]) / $dt); $up = [math]::Max([double]0, ($net[1] - $p.Net[1]) / $dt)
     $t = $Act.Tiles.Net; Push-ActValue $t $down $up
-    $t.Max = [math]::Max([double]64KB, [math]::Max((($t.H1 | Measure-Object -Maximum).Maximum), (($t.H2 | Measure-Object -Maximum).Maximum)) * 1.15)
+    # maximum par Linq (Measure-Object : pipeline sur 60 valeurs, deux fois par seconde)
+    $t.Max = [math]::Max([double]64KB, [math]::Max([Linq.Enumerable]::Max($t.H1), [Linq.Enumerable]::Max($t.H2)) * 1.15)
     $t.Value.Text = Format-Rate ($down + $up)
     $t.Detail.Text = '{0} {1}   {2} {3}' -f [char]0x2191, (Format-Rate $up), [char]0x2193, (Format-Rate $down)
     $t.Value.ToolTip = "Réception : $(Format-Rate $down)`nEnvoi : $(Format-Rate $up)"
     Update-ActGraph $t
+    # disques ($dsk : $dk est le temps noyau du processeur, plus haut) : activité du disque le plus occupé (grande valeur), débit total lu et écrit en détail
+    $t = $Act.Tiles.Disk
+    if ($t -and @($dsk).Count -ge 5 -and @($p.Disk).Count -ge 5) {
+        $busy = Get-DiskBusy $p.Disk $dsk
+        $rd = [math]::Max([double]0, ([double]$dsk[0] - [double]$p.Disk[0]) / $dt); $wr = [math]::Max([double]0, ([double]$dsk[1] - [double]$p.Disk[1]) / $dt)
+        Push-ActValue $t $busy 0
+        $t.Value.Text = '{0:N0} %' -f $busy
+        $t.Detail.Text = Format-Rate ($rd + $wr)
+        $t.Border.ToolTip = "Activité du disque le plus occupé`nLecture : $(Format-Rate $rd)`nÉcriture : $(Format-Rate $wr)`nClic : détail par processus (moniteur de ressources)"
+        Update-ActGraph $t
+    } elseif ($t -and -not @($dsk).Count) { $t.Value.Text = 'indisponible'; $t.Detail.Text = '' }
 }
 function Initialize-Activity {
     $Ui.ActGrid.Children.Clear(); $Act.Tiles = @{}; $Act.Prev = $null; $Act.Band = $null
-    New-ActTile 'Cpu' 'Processeur' 'M6,6 H14 V14 H6 Z M8.5,8.5 H11.5 V11.5 H8.5 Z M8,3 V6 M10,3 V6 M12,3 V6 M8,14 V17 M10,14 V17 M12,14 V17 M3,8 H6 M3,10 H6 M3,12 H6 M14,8 H17 M14,10 H17 M14,12 H17' '' 0 $false
-    New-ActTile 'Mem' 'Mémoire' 'M1,4 H19 V11 H1 Z M4,11 V14 M7,11 V14 M10,11 V14 M13,11 V14 M16,11 V14 M3.5,6.5 H6.5 V8.5 H3.5 Z M8.5,6.5 H11.5 V8.5 H8.5 Z M13.5,6.5 H16.5 V8.5 H13.5 Z' '' 2 $false
-    New-ActTile 'Net' 'Réseau' '' ([string][char]0xE774) 4 $true
-    # clic sur Processeur, Mémoire ou Réseau : moniteur de ressources sur l'onglet correspondant (appui et relâchement sur
+    New-ActTile 'Cpu' 'Processeur' 'AccentBrush' $false
+    New-ActTile 'Mem' 'Mémoire' 'MemChartBrush' $false
+    # 2.0 b22 : même ordre que le moniteur de ressources (Processeur, Mémoire, Disque, Réseau)
+    New-ActTile 'Disk' 'Disque' 'DiskChartBrush' $false
+    New-ActTile 'Net' 'Réseau' 'OkFgBrush' $true
+    # clic sur une carte : moniteur de ressources sur l'onglet correspondant (appui et relâchement sur
     # la même zone)
-    foreach ($k in 'Cpu', 'Mem', 'Net') {
+    foreach ($k in 'Cpu', 'Mem', 'Disk', 'Net') {
         $b = $Act.Tiles[$k].Border; $b.Cursor = [Windows.Input.Cursors]::Hand; $b.Tag = $k
-        $b.ToolTip = 'Détail : processus, utilisation et analyse (moniteur de ressources)'
+        $b.ToolTip = 'Clic : détail par processus (moniteur de ressources)'
         $b.Add_MouseLeftButtonDown({ param($s, $e) $Act.Press = $s })
         $b.Add_MouseLeftButtonUp({
             param($s, $e)
@@ -205,10 +198,7 @@ function Initialize-Activity {
             try { Show-ResourceMonitor "$($s.Tag)" } catch { Write-UiLog "Moniteur de ressources : $($_.Exception.Message)" 'ERROR' }
         })
     }
-    # largeurs fixes : la courbe ne change pas de taille quand le texte varie
-    $Act.Tiles.Cpu.Detail.MinWidth = 96; $Act.Tiles.Mem.Detail.MinWidth = 112; $Act.Tiles.Net.Detail.MinWidth = 150; $Act.Tiles.Net.Value.MinWidth = 84
-    foreach ($t in $Act.Tiles.Values) { $t.Detail.TextAlignment = 'Right'; $t.Value.TextAlignment = 'Right' }
-    $Act.Tiles.Net.Border.ToolTip = 'Courbe : réception (bleu), envoi (orange) ; cartes physiques uniquement'
+    $Act.Tiles.Net.Border.ToolTip = "Courbe : réception (vert), envoi (orange) ; cartes physiques uniquement`nClic : détail par processus (moniteur de ressources)"
     Update-Activity
     if (-not $Act.Timer) {
         $Act.Timer = [Windows.Threading.DispatcherTimer]::new(); $Act.Timer.Interval = [TimeSpan]::FromSeconds(1)
@@ -220,7 +210,127 @@ function Initialize-Activity {
         $Act.Timer.Start()
     }
 }
-function Initialize-InfoPage {
+# ---------- 2.0 : fiche Ce PC et tuiles Matériel
+# icônes dessinées du processeur et de la mémoire (mêmes que le moniteur d'activité)
+$IconPathCpu = 'M6,6 H14 V14 H6 Z M8.5,8.5 H11.5 V11.5 H8.5 Z M8,3 V6 M10,3 V6 M12,3 V6 M8,14 V17 M10,14 V17 M12,14 V17 M3,8 H6 M3,10 H6 M3,12 H6 M14,8 H17 M14,10 H17 M14,12 H17'
+$IconPathMem = 'M1,4 H19 V11 H1 Z M4,11 V14 M7,11 V14 M10,11 V14 M13,11 V14 M16,11 V14 M3.5,6.5 H6.5 V8.5 H3.5 Z M8.5,6.5 H11.5 V8.5 H8.5 Z M13.5,6.5 H16.5 V8.5 H13.5 Z'
+# lignes de données masquées d'une carte : gardées pour la copie de la carte (Add-InfoLine) et le rapport
+function New-KvDataPanel { $p = [Windows.Controls.StackPanel]::new(); $p.Visibility = 'Collapsed'; $p.Tag = 'kvdata'; $p }
+# icône d'une tuile : glyphe (nombre) ou tracé (texte)
+function New-TileIcon($Icon, [double]$Size) {
+    if ($Icon -is [string]) {
+        $pa = [Windows.Shapes.Path]::new(); $pa.Data = [Windows.Media.Geometry]::Parse($Icon); $pa.StrokeThickness = 1.4; $pa.Width = 20; $pa.Height = 18; $pa.Stretch = 'Uniform'
+        $pa.SetResourceReference([Windows.Shapes.Shape]::StrokeProperty, 'AccentBrush'); return $pa
+    }
+    $ic = [Windows.Controls.TextBlock]::new(); $ic.Text = [string][char][int]$Icon; $ic.FontFamily = $FontIconUi; $ic.FontSize = $Size
+    $ic.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'AccentBrush'); $ic
+}
+# tuile d'un composant : suit la ligne masquée $Field (texte, couleur, libellé, visibilité, infobulle) par liaisons
+function New-SpecTile($Field, $Icon) {
+    $row = $Field.Parent.Parent; $key = $Field.Parent.Children[0]
+    $b = [Windows.Controls.Border]::new(); $b.CornerRadius = [Windows.CornerRadius]::new(8); $b.Padding = New-Thickness 12 10 12 10; $b.Margin = New-Thickness 4 4 4 4
+    $b.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'BgBrush')
+    $g = [Windows.Controls.Grid]::new(); $b.Child = $g
+    foreach ($w in 'Auto', '*', 'Auto') { $cd = [Windows.Controls.ColumnDefinition]::new(); $cd.Width = $(if ($w -eq '*') { [Windows.GridLength]::new(1, 'Star') } else { [Windows.GridLength]::Auto }); [void]$g.ColumnDefinitions.Add($cd) }
+    $ic = New-TileIcon $Icon 18; $ic.Margin = New-Thickness 0 2 12 0; $ic.VerticalAlignment = 'Top'; [void]$g.Children.Add($ic)
+    $st = [Windows.Controls.StackPanel]::new(); [Windows.Controls.Grid]::SetColumn($st, 1); [void]$g.Children.Add($st)
+    $lab = New-Text '' 'Muted'; $lab.TextWrapping = 'NoWrap'; $lab.TextTrimming = 'CharacterEllipsis'; [void]$st.Children.Add($lab)
+    $val = New-Text ''; $val.FontWeight = [Windows.FontWeights]::SemiBold; $val.Margin = New-Thickness 0 2 0 0; $val.MaxHeight = 40; $val.TextTrimming = 'CharacterEllipsis'; [void]$st.Children.Add($val)
+    $bind = { param($El, $Prop, $Src, [string]$Path) $x = [Windows.Data.Binding]::new($Path); $x.Source = $Src; $x.Mode = 'OneWay'; [void]$El.SetBinding($Prop, $x) }
+    & $bind $lab ([Windows.Controls.TextBlock]::TextProperty) $key 'Text'
+    & $bind $val ([Windows.Controls.TextBlock]::TextProperty) $Field 'Text'
+    & $bind $val ([Windows.Controls.TextBlock]::ForegroundProperty) $Field 'Foreground'
+    & $bind $val ([Windows.FrameworkElement]::ToolTipProperty) $Field 'Text'
+    & $bind $b ([Windows.UIElement]::VisibilityProperty) $row 'Visibility'
+    & $bind $b ([Windows.FrameworkElement]::ToolTipProperty) $Field.Parent 'ToolTip'
+    @{ Root = $b; Grid = $g; Value = $val }
+}
+# fiche d'identité du poste, en tête de l'Accueil (2.0) : icône, nom du poste en grand, modèle et Windows, pastilles d'état
+# (allumé depuis, redémarrage, domaine, compte, date d'installation, dossier des journaux)
+function New-PcHero {
+    $root = [Windows.Controls.StackPanel]::new()
+    $g = [Windows.Controls.Grid]::new(); [void]$root.Children.Add($g)
+    foreach ($w in 'Auto', '*') { $cd = [Windows.Controls.ColumnDefinition]::new(); $cd.Width = $(if ($w -eq '*') { [Windows.GridLength]::new(1, 'Star') } else { [Windows.GridLength]::Auto }); [void]$g.ColumnDefinitions.Add($cd) }
+    $ci = [Windows.Controls.Border]::new(); $ci.Width = 64; $ci.Height = 64; $ci.CornerRadius = [Windows.CornerRadius]::new(16); $ci.Margin = New-Thickness 0 0 18 0
+    $ci.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'AccentSoftBrush')
+    $gl = New-TileIcon 0xE7F8 30; $gl.HorizontalAlignment = 'Center'; $gl.VerticalAlignment = 'Center'; $ci.Child = $gl; [void]$g.Children.Add($ci)
+    $st = [Windows.Controls.StackPanel]::new(); $st.VerticalAlignment = 'Center'; [Windows.Controls.Grid]::SetColumn($st, 1); [void]$g.Children.Add($st)
+    $nm = New-Text $env:COMPUTERNAME; $nm.FontSize = 26; $nm.FontWeight = [Windows.FontWeights]::SemiBold; $nm.TextWrapping = 'NoWrap'; $nm.TextTrimming = 'CharacterEllipsis'; [void]$st.Children.Add($nm)
+    $wn = New-Text '' 'Muted'; $wn.Margin = New-Thickness 0 3 0 0; [void]$st.Children.Add($wn)
+    $wp = [Windows.Controls.WrapPanel]::new(); $wp.Margin = New-Thickness 0 16 0 0; [void]$root.Children.Add($wp)
+    $h = @{ Root = $root; Win = $wn }
+    foreach ($ch in @(@('Up', 0xE823), @('Reboot', 0xE777), @('Dom', 0xE968), @('User', 0xE77B), @('Inst', 0xE787), @('Logs', 0xE8B7))) { $h[$ch[0]] = New-HeroChip $ch[1]; [void]$wp.Children.Add($h[$ch[0]].B) }
+    # pastille Journaux : ouvre le dossier des journaux (avant : ligne soulignée de la carte Ce PC)
+    $lb = $h.Logs.B; $lb.Cursor = [Windows.Input.Cursors]::Hand
+    $lb.Add_MouseEnter({ param($s, $e) $s.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'BtnHoverBrush') })
+    $lb.Add_MouseLeave({ param($s, $e) $s.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'BgBrush') })
+    $lb.Add_MouseLeftButtonUp({ Start-Process explorer.exe -ArgumentList ('"{0}"' -f $LogDir); Show-Toast 'Dossier des journaux ouvert' })
+    Set-HeroChip $h.Logs 'Journaux' '' ('Ouvrir le dossier des journaux' + [Environment]::NewLine + $LogDir)
+    $h
+}
+function New-HeroChip([int]$Glyph) {
+    $b = [Windows.Controls.Border]::new(); $b.CornerRadius = [Windows.CornerRadius]::new(14); $b.Padding = New-Thickness 11 5 13 6; $b.Margin = New-Thickness 0 0 8 8; $b.Visibility = 'Collapsed'
+    $sp = [Windows.Controls.StackPanel]::new(); $sp.Orientation = 'Horizontal'; $b.Child = $sp
+    $i = [Windows.Controls.TextBlock]::new(); $i.Text = [string][char]$Glyph; $i.FontFamily = $FontIconUi; $i.FontSize = 12; $i.Margin = New-Thickness 0 1 7 0; $i.VerticalAlignment = 'Center'; [void]$sp.Children.Add($i)
+    $tx = [Windows.Controls.TextBlock]::new(); $tx.VerticalAlignment = 'Center'; [void]$sp.Children.Add($tx)
+    @{ B = $b; I = $i; T = $tx }
+}
+# pastille : texte vide = masquée ; niveau ok / warn / neutre
+function Set-HeroChip($C, [string]$Text, [string]$Lvl, $Tip) {
+    if (-not $Text) { $C.B.Visibility = 'Collapsed'; return }
+    $C.T.Text = $Text; $C.B.ToolTip = $Tip; $C.B.Visibility = 'Visible'
+    $bg = $(switch ($Lvl) { 'ok' { 'OkBgBrush' } 'warn' { 'WarnBgBrush' } default { 'BgBrush' } }); $fg = $(switch ($Lvl) { 'ok' { 'OkFgBrush' } 'warn' { 'WarnFgBrush' } default { 'FgBrush' } })
+    $C.B.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, $bg)
+    foreach ($x in $C.I, $C.T) { $x.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $fg) }
+}
+# texte de la pastille d'un redémarrage programmé, d'après la ligne « Redémarrage en attente » (Update-InfoFast) ; vide
+# si aucun n'est programmé
+function Get-RebootChipText([string]$Row) {
+    if ($Row -match 'programmé (à \d{2}:\d{2}|le \d{2}/\d{2} à \d{2}:\d{2})( par Windows Update)?') { return 'Redémarrage programmé {0}{1}' -f $Matches[1], $Matches[2] }
+    ''
+}
+function Update-PcHero {
+    $h = $InfoUI.PcHero; $f = $InfoUI.F; if (-not $h -or -not $f) { return }
+    # sous le nom : modèle et Windows
+    $w = (@("$($f['Modèle'].Text)".Trim(), "$($f['Windows'].Text)".Trim()) | Where-Object { $_ }) -join '  ·  '
+    if ($h.Win.Text -ne $w) { $h.Win.Text = $w }; $h.Win.ToolTip = $f['Windows'].ToolTip
+    # allumé depuis : jours et heures seulement (minutes et secondes dans l'infobulle) ; orange à 14 jours
+    $up = "$($f['Allumé depuis'].Text)"; $upShort = ($up -replace '\s+\d+\s*min.*$', '').Trim()
+    $long = $BootTime -and $BootTime -ne [DateTime]::MinValue -and ([DateTime]::Now - $BootTime).Days -ge 14
+    $tip = (@($(if ($f['Dernier démarrage'].Text) { 'Démarré le ' + $f['Dernier démarrage'].Text }), $(if ($up) { 'Allumé depuis ' + $up }), $(if ($long) { 'Un redémarrage régulier applique les mises à jour et libère la mémoire.' })) | Where-Object { $_ }) -join "`n"
+    Set-HeroChip $h.Up $(if ($upShort) { 'Allumé depuis ' + $upShort } else { '' }) $(if ($long) { 'warn' } else { '' }) $tip
+    $rb = "$($f['Redémarrage en attente'].Text)"
+    # 2.0 b33 : redémarrage programmé = pastille « Redémarrage programmé à 14:30 » (avant : « Redémarrage en attente » sans
+    # mention de l'heure prévue)
+    $plan = Get-RebootChipText $rb
+    if ($plan) { Set-HeroChip $h.Reboot $plan $(if ($rb -like 'Oui*') { 'warn' } else { '' }) $rb }
+    elseif ($rb -like 'Oui*') { Set-HeroChip $h.Reboot 'Redémarrage en attente' 'warn' $rb }
+    elseif ($rb) { Set-HeroChip $h.Reboot 'Aucun redémarrage en attente' 'ok' $null }
+    else { Set-HeroChip $h.Reboot '' '' $null }
+    $dm = "$($f['Domaine'].Text)".Trim()
+    Set-HeroChip $h.Dom $(if (-not $dm) { '' } elseif ($dm -match '^(.+?)\s*\(groupe de travail\)$') { 'Groupe de travail ' + $Matches[1] } else { 'Domaine ' + $dm }) '' $null
+    Set-HeroChip $h.User $(if ($UserName) { 'Compte ' + $UserName } else { '' }) '' $f['Compte'].ToolTip
+    $ins = "$($f['Installé le'].Text)".Trim()
+    Set-HeroChip $h.Inst $(if ($ins) { 'Windows installé le ' + $ins } else { '' }) '' $f['Installé le'].ToolTip
+}# en-tête de l'Accueil (2.0) : fiche du poste à gauche, verdict à droite (Initialize-Overview) ; empilés sur une page étroite
+function Initialize-HeroGrid {
+    $g = $Ui.HeroGrid; $g.Children.Clear(); $g.ColumnDefinitions.Clear(); $g.RowDefinitions.Clear(); $InfoUI.HeroStack = $null
+    foreach ($w in 1.4, 14, 1) {
+        $cd = [Windows.Controls.ColumnDefinition]::new()
+        $cd.Width = $(if ($w -eq 14) { [Windows.GridLength]::new(14) } else { [Windows.GridLength]::new($w, 'Star') }); [void]$g.ColumnDefinitions.Add($cd)
+    }
+    foreach ($n in 1, 2) { $rd = [Windows.Controls.RowDefinition]::new(); $rd.Height = [Windows.GridLength]::Auto; [void]$g.RowDefinitions.Add($rd) }
+    $g.Add_SizeChanged({ param($s, $e) Set-HeroLayout ($e.NewSize.Width -lt 760) })
+}
+function Set-HeroLayout([bool]$Stack) {
+    $g = $Ui.HeroGrid; if ($InfoUI.HeroStack -eq $Stack -or $g.Children.Count -lt 2) { return }
+    $InfoUI.HeroStack = $Stack
+    $g.ColumnDefinitions[1].Width = [Windows.GridLength]::new($(if ($Stack) { 0 } else { 14 }))
+    $g.ColumnDefinitions[2].Width = [Windows.GridLength]::new($(if ($Stack) { 0 } else { 1 }), 'Star')
+    $v = $g.Children[1]
+    [Windows.Controls.Grid]::SetColumn($v, $(if ($Stack) { 0 } else { 2 })); [Windows.Controls.Grid]::SetRow($v, $(if ($Stack) { 1 } else { 0 }))
+    [Windows.Controls.Grid]::SetColumnSpan($v, $(if ($Stack) { 3 } else { 1 })); $v.Margin = New-Thickness 0 $(if ($Stack) { 12 } else { 0 }) 0 0
+}function Initialize-InfoPage {
     $Ui.InfoLeft.Children.Clear(); $Ui.InfoMid.Children.Clear(); $Ui.InfoRight.Children.Clear()
     try { Initialize-Activity } catch { Write-FileLog "Moniteur d'activité : $($_.Exception.Message)" 'WARN' }
     foreach ($col in $Ui.InfoLeft, $Ui.InfoMid, $Ui.InfoRight, $Ui.SettingsPanel) { [Windows.Controls.Grid]::SetIsSharedSizeScope($col, $true) }
@@ -228,58 +338,70 @@ function Initialize-InfoPage {
     # Système : Windows, démarrage et session regroupés (une seule carte au lieu de Système + Session). Champs de données
     # masqués (Édition, Version, Dernier démarrage, Allumé depuis, Domaine) gardés pour le rapport d'intervention et
     # recomposés en lignes lisibles par Update-InfoMerged.
+    # 2.0 : Ce PC en fiche d'identité : nom du poste en grand, Windows dessous, pastilles d'état (allumé depuis,
+    # redémarrage, domaine), puis les lignes utiles (Installé le, Compte, Journaux). Lignes d'origine Poste, Windows,
+    # Démarré le, Redémarrage en attente gardées masquées (rapport, copie) et mises à jour comme avant : la fiche les suit
+    # 2.0 (maquette) : fiche en tête de l'Accueil, à gauche du verdict (Initialize-Overview) ; la fiche remplace le titre
+    # de la carte (titre et icône masqués, gardés pour la recherche) ; icône Copier au survol comme les autres cartes.
+    # Lignes d'origine en données masquées (rapport, copie), mises à jour comme avant : la fiche les suit
+    Initialize-HeroGrid
     $c = New-Card 'Ce PC' '' ([string][char]0xE770)
-    foreach ($k in 'Poste', 'Windows', 'Installé le', 'Démarré le', 'Redémarrage en attente', 'Compte') { $f[$k] = Add-KV $c.Body $k '' }
+    $c.Title.Visibility = 'Collapsed'; $c.Body.Children[0].Children[0].Visibility = 'Collapsed'
+    $InfoUI.PcHero = New-PcHero; [void]$c.Title.Parent.Children.Add($InfoUI.PcHero.Root)
+    $hid = New-KvDataPanel; [void]$c.Body.Children.Add($hid)
+    foreach ($k in 'Poste', 'Windows', 'Démarré le', 'Redémarrage en attente', 'Installé le', 'Compte') { $f[$k] = Add-KV $hid $k '' }
     foreach ($k in 'Édition', 'Version', 'Dernier démarrage', 'Allumé depuis', 'Domaine') { $f[$k] = Add-KV $c.Body $k ''; $f[$k].Parent.Parent.Visibility = 'Collapsed'; $f[$k].Tag = 'data' }
+    foreach ($k in 'Windows', 'Allumé depuis', 'Redémarrage en attente', 'Domaine', 'Dernier démarrage', 'Installé le') { $f[$k].Add_TextChanged({ try { Update-PcHero } catch { Write-Ignored 'Fiche Ce PC' $_ } }) }
     $f['Poste'].Text = $env:COMPUTERNAME
     $f['Compte'].Text = $(if ("$env:USERNAME" -ieq ("$UserName" -replace '^.*\\', '')) { $UserName } else { '{0}  (élévation : {1}\{2})' -f $UserName, $env:USERDOMAIN, $env:USERNAME })
     $f['Compte'].ToolTip = "Réglages utilisateur appliqués à ce compte`nSID : $UserSid`nCompte d'élévation (UAC) : $env:USERDOMAIN\$env:USERNAME"
-    $lj = Add-KV $c.Body 'Journaux' $LogDir 'AccentBrush'
-    $lj.FontWeight = [Windows.FontWeights]::Normal; $lj.TextDecorations = [Windows.TextDecorations]::Underline
-    $lj.Cursor = [Windows.Input.Cursors]::Hand; $lj.Focusable = $false; $lj.ToolTip = 'Ouvrir le dossier des journaux'
-    $lj.Add_PreviewMouseLeftButtonUp({ Start-Process explorer.exe -ArgumentList ('"{0}"' -f $LogDir) })
-    Add-InfoCard $c $Ui.InfoLeft
+    [void](Add-KV $hid 'Journaux' $LogDir)
+    Add-CardCopy $c; $c.Body.Children[0].Margin = New-Thickness 22 20 14 12; $c.Card.Margin = New-Thickness 0 0 0 0
+    [void]$Ui.HeroGrid.Children.Add($c.Card)
 
-    # Matériel : fabricant et modèle sur une ligne (Fabricant gardé en donnée masquée pour le rapport)
+    # 2.0 : Matériel en tuiles (icône, composant, valeur) pour l'essentiel : modèle, processeur, mémoire, carte graphique,
+    # batterie ; N° de série et BIOS en lignes dessous. Lignes d'origine gardées masquées (rapport, copie, mises à jour) :
+    # chaque tuile en suit le texte, la couleur et la visibilité. Fabricant : donnée masquée (ligne Modèle composée)
     $c = New-Card 'Matériel' '' ([string][char]0xE7F4)
-    foreach ($k in 'Modèle', 'N° de série', 'BIOS / UEFI', 'Processeur', 'Carte graphique', 'Mémoire', 'Batterie', 'Fabricant') {
-        $f[$k] = Add-KV $c.Body $k ''
-    }
+    $hid = New-KvDataPanel; [void]$c.Body.Children.Add($hid)
+    $tg = [Windows.Controls.Primitives.UniformGrid]::new(); $tg.Columns = 2; $tg.Margin = New-Thickness 34 0 6 8; [void]$c.Body.Children.Add($tg)
+    $tg.Add_SizeChanged({ param($s, $e) $n = $(if ($e.NewSize.Width -lt 360) { 1 } else { 2 }); if ($s.Columns -ne $n) { $s.Columns = $n } })
+    foreach ($k in 'Modèle', 'Processeur', 'Mémoire', 'Carte graphique', 'Batterie') { $f[$k] = Add-KV $hid $k '' }
+    foreach ($k in 'N° de série', 'BIOS / UEFI', 'Fabricant') { $f[$k] = Add-KV $c.Body $k '' }
     $f['Fabricant'].Parent.Parent.Visibility = 'Collapsed'; $f['Fabricant'].Tag = 'data'
     $f['Carte graphique'].Parent.Parent.Visibility = 'Collapsed'
     $f['Batterie'].Parent.Parent.Visibility = 'Collapsed'
-    # barrettes mémoire sous la ligne Mémoire (SMBIOS via Win32_PhysicalMemory, lu en arrière-plan) : emplacement, fabricant,
+    $f['Modèle'].Add_TextChanged({ try { Update-PcHero } catch { Write-Ignored 'Fiche Ce PC' $_ } })
+    $tiles = @{}
+    foreach ($ti in @(@('Modèle', 0xE7F8), @('Processeur', $IconPathCpu), @('Mémoire', $IconPathMem), @('Carte graphique', 0xE7F4), @('Batterie', 0xE83F))) {
+        $tiles[$ti[0]] = New-SpecTile $f[$ti[0]] $ti[1]; [void]$tg.Children.Add($tiles[$ti[0]].Root)
+    }
+    # barrettes mémoire sous les tuiles (SMBIOS via Win32_PhysicalMemory, lu en arrière-plan) : emplacement, fabricant,
     # référence, capacité, vitesse configurée / nominale ; emplacements libres (Win32_PhysicalMemoryArray)
     $InfoUI.RamPanel = [Windows.Controls.StackPanel]::new()
-    $mr = $f['Mémoire'].Parent.Parent; $ix = $c.Body.Children.IndexOf($mr); $c.Body.Children.Insert($ix + 1, $InfoUI.RamPanel)
-    # détail replié : clic sur la ligne Mémoire pour le dérouler / l'enrouler
-    # (curseur main, chevron et infobulle posés seulement quand le détail est lu et non vide : Set-RamFold)
-    $InfoUI.RamPanel.Visibility = 'Collapsed'; $InfoUI.RamRow = $mr
-    # chevron devant le mot Mémoire (comme la ligne du processeur dans Températures) : vers la droite replié, vers le bas déroulé
-    $InfoUI.RamChev = New-FoldChevron $false; $InfoUI.RamChev.HorizontalAlignment = 'Left'; $InfoUI.RamChev.VerticalAlignment = 'Top'; $InfoUI.RamChev.Margin = New-Thickness 0 4 0 0
-    $InfoUI.RamChev.Visibility = 'Hidden'; [void]$mr.Child.Children.Add($InfoUI.RamChev)
-    $mr.Child.Children[0].Margin = New-Thickness 16 0 12 0
-    $mr.Add_PreviewMouseLeftButtonUp({ param($s, $e)
+    $c.Body.Children.Insert($c.Body.Children.IndexOf($tg) + 1, $InfoUI.RamPanel)
+    # détail replié : clic sur la tuile Mémoire pour le dérouler / l'enrouler (main, chevron et infobulle posés seulement
+    # quand le détail est lu et non vide : Set-RamFold)
+    $InfoUI.RamPanel.Visibility = 'Collapsed'; $mr = $tiles['Mémoire'].Root; $InfoUI.RamRow = $mr
+    $InfoUI.RamChev = New-FoldChevron $false; $InfoUI.RamChev.VerticalAlignment = 'Center'; $InfoUI.RamChev.Margin = New-Thickness 8 0 0 0
+    $InfoUI.RamChev.Visibility = 'Hidden'; [Windows.Controls.Grid]::SetColumn($InfoUI.RamChev, 2); [void]$tiles['Mémoire'].Grid.Children.Add($InfoUI.RamChev)
+    $mr.Add_MouseLeftButtonUp({ param($s, $e)
         if (-not $InfoUI.RamFoldOn) { return }
-        # texte sélectionné dans la valeur (pour le copier) : pas de bascule du détail
-        $src = $e.OriginalSource; while ($src -and -not ($src -is [Windows.Controls.TextBox]) -and $src -ne $s) { $src = $(if ($src -is [Windows.Media.Visual]) { [Windows.Media.VisualTreeHelper]::GetParent($src) } else { $null }) }
-        if ($src -is [Windows.Controls.TextBox] -and $src.SelectionLength -gt 0) { return }
         $op = $InfoUI.RamPanel.Visibility -ne 'Visible'
         # dépliage animé comme les autres dépliants (Set-Fold), chevron commun
-        Set-Fold $InfoUI.RamPanel $op; Set-FoldChevron $InfoUI.RamChev $op })
-    # détail des barrettes déjà lu (passe initiale terminée avant la construction de la page) : affiché tout de suite
+        Set-Fold $InfoUI.RamPanel $op; Set-FoldChevron $InfoUI.RamChev $op })    # détail des barrettes déjà lu (passe initiale terminée avant la construction de la page) : affiché tout de suite
     if ($Sync.RamMods) { try { Show-RamModule } catch { Write-Ignored 'Détail de la mémoire' $_ } }
     # températures (processeur, carte graphique) : relevé demandé toutes les 2 s au fil des capteurs quand l'Accueil est
-    # affiché (même relevé que le moniteur d'activité), relevé arrivé affiché au contrôle suivant (500 ms) ; ligne masquée si
+    # affiché (même relevé que le moniteur d'activité), relevé arrivé affiché au contrôle suivant (1 s ; capteurs relus à la seconde) ; ligne masquée si
     # le matériel n'en fournit aucune. Premier relevé au premier passage du minuteur, donc après l'affichage de la fenêtre
     # (avant : lancé pendant la préparation)
-    $InfoUI.TempTimer = [Windows.Threading.DispatcherTimer]::new(); $InfoUI.TempTimer.Interval = [TimeSpan]::FromMilliseconds(500)
+    $InfoUI.TempTimer = [Windows.Threading.DispatcherTimer]::new(); $InfoUI.TempTimer.Interval = [TimeSpan]::FromSeconds(1)
     $InfoUI.TempTimer.Add_Tick({
             Invoke-TickStep 'températures (affichage)' { Show-TempReading }
             $InfoUI.TempN = 1 + [int]$InfoUI.TempN
             # test de charge en cours (ou bilan pas encore affiché) : relevé maintenu quel que soit l'onglet ou l'état de la
             # fenêtre (avant : compte à rebours arrêté et bilan reporté au retour sur l'Accueil)
-            if ($InfoUI.TempN % 4 -eq 1 -and (($Sync.CurPage -eq 'Info' -and $Window.WindowState -ne 'Minimized' -and $Window.IsVisible) -or $InfoUI.StressWas)) { Invoke-TickStep 'températures (demande)' { Request-TempReading } }
+            if ($InfoUI.TempN % 2 -eq 1 -and (($Sync.CurPage -eq 'Info' -and $Window.WindowState -ne 'Minimized' -and $Window.IsVisible) -or $InfoUI.StressWas)) { Invoke-TickStep 'températures (demande)' { Request-TempReading } }
         })
     $InfoUI.TempN = 0; $InfoUI.TempTimer.Start()
     Add-InfoCard $c $Ui.InfoLeft
@@ -299,7 +421,7 @@ function Initialize-InfoPage {
 
     $c = New-Card 'Sécurité et stabilité' '' ([string][char]0xE9D9)
     $InfoUI.DiagPanel = [Windows.Controls.StackPanel]::new(); [void]$c.Body.Children.Add($InfoUI.DiagPanel)
-    [void](Add-KV $InfoUI.DiagPanel 'État' 'analyse en cours...')
+    [void](Add-TileKV $InfoUI.DiagPanel 'État' 'analyse en cours...' '' 0xE895 -Inline)
     $InfoUI.DiagAge = Add-CardLabel $c
     [void](Add-CardIcon $c 0xE72C 'Actualiser' { Start-DiagCollector; Write-FileLog 'Diagnostic rapide relancé.' 'APP' })
     Add-InfoCard $c $Ui.InfoMid
@@ -316,33 +438,20 @@ function Initialize-InfoPage {
     Add-InfoCard $c $Ui.InfoMid
     Update-Printer
 
-    # bandeau « Toutes les mises à jour » (même gabarit que le bandeau Point de restauration) : un seul bouton
-    # qui lance la recherche Windows Update et la recherche constructeur
-    $ab = [Windows.Controls.Border]::new()
-    $ab.Style = $Window.FindResource('Panel')
-    $ab.Padding = New-Thickness 16 8 16 8
-    $ab.Margin = New-Thickness 0 0 0 14
-    $ad = [Windows.Controls.DockPanel]::new(); $ab.Child = $ad
-    $InfoUI.AllSearchBtn = New-Button 'Tout rechercher' 'PrimaryBtn'
-    $InfoUI.AllSearchBtn.Margin = New-Thickness 12 0 0 0
-    $InfoUI.AllSearchBtn.VerticalAlignment = 'Center'
-    $InfoUI.AllSearchBtn.ToolTip = 'Lance en même temps la recherche Windows Update et la recherche constructeur'
-    $InfoUI.AllSearchBtn.Add_Click({ Start-AllUpdateSearch })
-    [Windows.Controls.DockPanel]::SetDock($InfoUI.AllSearchBtn, 'Right'); [void]$ad.Children.Add($InfoUI.AllSearchBtn)
-    # « Tout installer » : Windows Update puis constructeur, à la suite (chaque carte garde son propre bouton d'installation)
-    $InfoUI.AllInstBtn = New-Button 'Tout installer' 'ActionBtn'; $InfoUI.AllInstBtn.IsEnabled = $false
-    $InfoUI.AllInstBtn.Margin = New-Thickness 12 0 0 0; $InfoUI.AllInstBtn.VerticalAlignment = 'Center'
-    $InfoUI.AllInstBtn.ToolTip = 'Installe toutes les mises à jour trouvées : Windows Update d''abord, puis constructeur'
-    $InfoUI.AllInstBtn.Add_Click({ Start-AllUpdateInstall })
-    [Windows.Controls.DockPanel]::SetDock($InfoUI.AllInstBtn, 'Right'); [void]$ad.Children.Add($InfoUI.AllInstBtn)
-    $ai = New-Text ([string][char]0xE895); $ai.Style = $Window.FindResource('CardIcon'); [void]$ad.Children.Add($ai)
-    $at = [Windows.Controls.StackPanel]::new(); $at.VerticalAlignment = 'Center'
-    $t1 = New-Text 'Toutes les mises à jour'; $t1.FontSize = 14; $t1.FontWeight = [Windows.FontWeights]::SemiBold; [void]$at.Children.Add($t1)
-    $t2 = New-Text 'Windows Update et constructeur : une seule recherche, une seule installation' 'Muted'; $t2.TextWrapping = 'Wrap'; [void]$at.Children.Add($t2)
-    [void]$ad.Children.Add($at); [void]$Ui.InfoRight.Children.Add($ab)
-
-    $c = New-Card 'Mises à jour Windows' '' ([string][char]0xE895)
-    $InfoUI.WuAge = Add-CardLabel $c
+    # 2.0 (maquette) : une seule carte « Mises à jour » (avant : bandeau Toutes les mises à jour, cartes Windows et
+    # constructeur) : sections Windows Update et constructeur (titre, dernière recherche, résultat, boutons).
+    # 2.0 b36 : plus de pied « Tout rechercher / Tout installer » (le verdict de l'Accueil fait déjà « Tout vérifier » et
+    # « Tout corriger », et « Tout installer » suivait « Installer tout » de la section, avec un autre effet), plus de
+    # section Logiciels (recopie de la tuile Logiciels de la vue d'ensemble, juste au-dessus)
+    $c = New-Card 'Mises à jour' '' ([string][char]0xE895)
+    # 2.0 b17 : Suspendre et une nouvelle recherche dans l'en-tête de la section (avant : 4 boutons en bloc sous la liste :
+    # Programmer un redémarrage, Installer tout, Rechercher, Suspendre) ; sous la liste : seulement l'action utile du moment
+    $wr = [Windows.Controls.StackPanel]::new(); $wr.Orientation = 'Horizontal'; $wr.VerticalAlignment = 'Center'
+    $InfoUI.WuRefreshBtn = [Windows.Controls.Button]::new(); $InfoUI.WuRefreshBtn.Style = $Window.FindResource('IconBtn'); $InfoUI.WuRefreshBtn.Content = [string][char]0xE72C; $InfoUI.WuRefreshBtn.Width = 32
+    $InfoUI.WuRefreshBtn.ToolTip = 'Rechercher de nouveau les mises à jour Windows'; $InfoUI.WuRefreshBtn.Add_Click({ Start-WuOnlineSearch })
+    $InfoUI.WuPauseBtn = New-Button 'Suspendre'; $InfoUI.WuPauseBtn.Margin = New-Thickness 4 0 0 0; $InfoUI.WuPauseBtn.Padding = New-Thickness 12 0 12 0; $InfoUI.WuPauseBtn.Add_Click({ Switch-WuPause })
+    [void]$wr.Children.Add($InfoUI.WuRefreshBtn); [void]$wr.Children.Add($InfoUI.WuPauseBtn)
+    $InfoUI.WuAge = Add-UpdSection $c.Body 'Windows Update' $false $wr
     $InfoUI.WuPanel = [Windows.Controls.StackPanel]::new(); [void]$c.Body.Children.Add($InfoUI.WuPanel)
     $bar = [Windows.Controls.WrapPanel]::new(); $bar.Margin = New-Thickness 46 6 16 0
     $InfoUI.WuBtn = New-Button 'Installer tout' 'PrimaryBtn'; $InfoUI.WuBtn.IsEnabled = $false
@@ -360,25 +469,17 @@ function Initialize-InfoPage {
     })
     $InfoUI.WuSearchBtn = New-Button 'Rechercher' 'PrimaryBtn'
     $InfoUI.WuSearchBtn.Add_Click({ Start-WuOnlineSearch })
-    $InfoUI.WuCancelBtn = New-Button 'Annuler la recherche' 'WarnBtn'; $InfoUI.WuCancelBtn.Visibility = 'Collapsed'
-    $InfoUI.WuCancelBtn.Add_Click({ Stop-WuSearch })
     $InfoUI.WuRebootBtn = New-Button 'Programmer un redémarrage' 'ActionBtn'; $InfoUI.WuRebootBtn.Visibility = 'Collapsed'
     $InfoUI.WuRebootBtn.Add_Click({ Request-Reboot; Show-WuPending })
-    $InfoUI.WuUnRebootBtn = New-Button 'Annuler le redémarrage' 'WarnBtn'; $InfoUI.WuUnRebootBtn.Visibility = 'Collapsed'
-    $InfoUI.WuUnRebootBtn.Add_Click({ Stop-ScheduledReboot; Show-WuPending })
-    [void]$bar.Children.Add($InfoUI.WuRebootBtn); [void]$bar.Children.Add($InfoUI.WuUnRebootBtn)
+    # annulation d'un redémarrage programmé : bandeau du haut seulement (Show-RebootCountdown)
+    [void]$bar.Children.Add($InfoUI.WuRebootBtn)
     [void]$bar.Children.Add($InfoUI.WuBtn)
     [void]$bar.Children.Add($InfoUI.WuSearchBtn)
-    [void]$bar.Children.Add($InfoUI.WuCancelBtn)
-    # suspension jusqu'à une date (Suspendre / Reprendre selon l'état)
-    $InfoUI.WuPauseBtn = New-Button 'Suspendre'; $InfoUI.WuPauseBtn.Add_Click({ Switch-WuPause })
-    [void]$bar.Children.Add($InfoUI.WuPauseBtn); Update-WuPauseButton
+    Update-WuPauseButton
     [void]$c.Body.Children.Add($bar)
-    Add-InfoCard $c $Ui.InfoRight
     Show-WuPending
 
-    $c = New-Card 'Mises à jour constructeur' '' ([string][char]0xE896)
-    $InfoUI.OemAge = Add-CardLabel $c
+    $InfoUI.OemAge = Add-UpdSection $c.Body 'Constructeur (pilotes, BIOS, firmware)' $true
     $InfoUI.OemPanel = [Windows.Controls.StackPanel]::new(); [void]$c.Body.Children.Add($InfoUI.OemPanel)
     $bar = [Windows.Controls.WrapPanel]::new(); $bar.Margin = New-Thickness 46 6 16 0
     $InfoUI.OemBtn = New-Button 'Rechercher' 'PrimaryBtn'
@@ -402,9 +503,6 @@ function Initialize-InfoPage {
     $InfoUI.OemToolBtn = New-Button 'Installer l''outil' 'PrimaryBtn'; $InfoUI.OemToolBtn.Visibility = 'Collapsed'
     $InfoUI.OemToolBtn.Add_Click({ Start-OemToolInstall })
     [void]$bar.Children.Add($InfoUI.OemToolBtn)
-    $InfoUI.OemCancelBtn = New-Button 'Annuler la recherche' 'WarnBtn'; $InfoUI.OemCancelBtn.Visibility = 'Collapsed'
-    $InfoUI.OemCancelBtn.Add_Click({ Stop-OemScan })
-    [void]$bar.Children.Add($InfoUI.OemCancelBtn)
     [void]$bar.Children.Add($InfoUI.OemBtn); [void]$c.Body.Children.Add($bar)
     Add-InfoCard $c $Ui.InfoRight
     try {
@@ -422,7 +520,7 @@ function Initialize-InfoPage {
     # vue d'ensemble en haut de l'Accueil et mode Simple / Expert (70b-vue-ensemble.ps1)
     try { Initialize-Overview; Initialize-AppMode } catch { Write-FileLog "Vue d'ensemble : $($_.Exception.Message)" 'WARN' }
 
-    $InfoUI.F = $f; $InfoUI.Vols = @{}; $InfoUI.VolSig = ''; $InfoUI.NetSig = ''
+    $InfoUI.F = $f; try { Update-PcHero } catch { Write-Ignored 'Fiche Ce PC' $_ }; $InfoUI.Vols = @{}; $InfoUI.VolSig = ''; $InfoUI.NetSig = ''; $InfoUI.UpBrush = $null
     Set-InfoStatic
     # lecture rapide (redémarrage en attente, réseau) après l'affichage de la fenêtre, plus pendant sa préparation : faite
     # par Show-PageContent si l'Accueil est l'onglet de démarrage (avant : faite 2 fois), sinon ici au premier repos
@@ -552,23 +650,13 @@ function Update-InfoFast([switch]$Force) {
     $sig += "|$($null -ne $Sync.Ssid)"
     if ($sig -ne $InfoUI.NetSig) {
         $InfoUI.NetPanel.Children.Clear()
-        if ($nets.Count -eq 0) { [void](Add-KV $InfoUI.NetPanel 'État' 'Aucune carte connectée' 'WarnFgBrush') }
-        $first = $true
+        # 2.0 : une ligne par carte réseau (Wi-Fi ou filaire) : nom de la carte et du réseau Wi-Fi en gras, adresse,
+        # passerelle et DNS dessous (avant : 4 lignes de tableau par carte)
+        if ($nets.Count -eq 0) { [void](Add-TileKV $InfoUI.NetPanel 'État' 'Aucune carte connectée' 'WarnFgBrush') }
         foreach ($n in $nets) {
-            if (-not $first) {
-                $sep = [Windows.Controls.Border]::new(); $sep.Height = 1; $sep.Margin = New-Thickness 42 6 10 6
-                $sep.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'LineBrush')
-                [void]$InfoUI.NetPanel.Children.Add($sep)
-            }
-            $first = $false
-            $hb = Add-KV $InfoUI.NetPanel $n.Alias $n.Ip
-            try { $hb.Parent.Children[0].FontWeight = [Windows.FontWeights]::SemiBold } catch {}
-            if ($n.Wifi) {
-                $w = if ($null -eq $Sync.Ssid) { 'recherche...' } elseif ($n.Ssid) { $n.Ssid } else { 'nom indisponible' }
-                [void](Add-KV $InfoUI.NetPanel '   Réseau Wi-Fi' $w)
-            }
-            [void](Add-KV $InfoUI.NetPanel '   Passerelle' $n.Gw)
-            [void](Add-KV $InfoUI.NetPanel '   DNS' $n.Dns)
+            $w = $(if (-not $n.Wifi) { '' } elseif ($null -eq $Sync.Ssid) { 'Wi-Fi : recherche...' } elseif ($n.Ssid) { 'Wi-Fi ' + $n.Ssid } else { 'Wi-Fi' })
+            $sub = (@($n.Ip, $(if ($n.Gw) { 'passerelle ' + $n.Gw }), $(if ($n.Dns) { 'DNS ' + $n.Dns })) | Where-Object { $_ }) -join '  ·  '
+            [void](Add-TileKV $InfoUI.NetPanel ((@($n.Alias, $w) | Where-Object { $_ }) -join '  ·  ') $sub '' $(if ($n.Wifi) { 0xE701 } else { 0xE839 }) -Title)
         }
         $InfoUI.NetSig = $sig
     }
@@ -615,15 +703,14 @@ function Set-DefaultPrinter($P) {
 function Add-PrinterDefaultButton($Value, $P) {
     $g = $Value.Parent; $hb = $g.Parent
     $cd = [Windows.Controls.ColumnDefinition]::new(); $cd.Width = [Windows.GridLength]::Auto; [void]$g.ColumnDefinitions.Add($cd)
-    $b = New-Button 'Définir par défaut'; $b.Height = 24; $b.FontSize = 11; $b.Padding = New-Thickness 10 0 10 0; $b.Margin = New-Thickness 10 -2 0 -2
-    $b.VerticalAlignment = 'Center'; $b.Visibility = 'Hidden'; $b.Tag = $P
+    # 2.0 (maquette) : bouton toujours affiché (avant : au survol seulement, place réservée vide le reste du temps)
+    $b = New-Button 'Définir par défaut'; $b.Height = 28; $b.FontSize = 12; $b.Padding = New-Thickness 10 0 10 0; $b.Margin = New-Thickness 10 -2 0 -2
+    $b.VerticalAlignment = 'Center'; $b.Tag = $P
     $b.ToolTip = "Imprimante par défaut de $UserName"
-    [Windows.Controls.Grid]::SetColumn($b, 2); [void]$g.Children.Add($b)
+    [Windows.Controls.Grid]::SetColumn($b, 2); [Windows.Controls.Grid]::SetRowSpan($b, 2); [void]$g.Children.Add($b)
     $b.Add_Click({ param($s, $e) Set-DefaultPrinter $s.Tag })
     # Tag de la ligne réservé (« kv » : copie, recherche) : bouton rangé dans ses ressources
     $hb.Resources['PrnBtn'] = $b
-    $hb.Add_MouseEnter({ param($s, $e) $s.Resources['PrnBtn'].Visibility = 'Visible' })
-    $hb.Add_MouseLeave({ param($s, $e) $s.Resources['PrnBtn'].Visibility = 'Hidden' })
 }
 function Update-Printer {
     if (-not $InfoUI.PrnPanel) { return }
@@ -651,7 +738,7 @@ function Update-Printer {
     $more = [Windows.Controls.StackPanel]::new(); $idx = 0
     foreach ($x in ($list | Sort-Object @{ Expression = { -not (($def -eq $_.Name) -or ($def -eq $_.Source)) } }, @{ Expression = { $_.Name } })) {
         $isDef = ($def -eq $x.Name) -or ($def -eq $x.Source)
-        $v = Add-KV $(if ($idx -lt $ListMax) { $InfoUI.PrnPanel } else { $more }) $x.Name ($x.Source + $(if ($isDef) { '  ·  par défaut' } else { '' }))
+        $v = Add-TileKV $(if ($idx -lt $ListMax) { $InfoUI.PrnPanel } else { $more }) $x.Name ($x.Source + $(if ($isDef) { '  ·  par défaut' } else { '' })) '' 0xE749 -Title
         if (-not $isDef) { Add-PrinterDefaultButton $v $x }
         $idx++
     }
@@ -702,12 +789,13 @@ function Update-StorageLayoutCore {
         } catch { Write-Ignored 'Usure et température des disques' $_ }
         [void]$Parent.Children.Add($wp)
     }
-    # survol comme les lignes clé / valeur (HoverPlain) : même retrait de texte (38 + 8 = 46) et même marge à droite
+    # 2.0 : un volume par tuile (fond propre, coins arrondis), comme les tuiles des autres cartes de l'Accueil
     $hoverWrap = {
         param($Sp)
         [void]$InfoUI.VolPanel.Children.Remove($Sp)
-        $hb = [Windows.Controls.Border]::new(); $hb.Style = $Window.FindResource('HoverPlain'); $hb.Margin = New-Thickness 38 0 10 2
-        $Sp.Margin = New-Thickness 8 4 8 6; $hb.Child = $Sp; [void]$InfoUI.VolPanel.Children.Add($hb)
+        $hb = [Windows.Controls.Border]::new(); $hb.CornerRadius = [Windows.CornerRadius]::new(8); $hb.Margin = New-Thickness 38 3 10 3
+        $hb.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'BgBrush')
+        $Sp.Margin = New-Thickness 12 9 12 10; $hb.Child = $Sp; [void]$InfoUI.VolPanel.Children.Add($hb)
     }
     $used = @{}
     $order = @($vols | Sort-Object {
@@ -822,8 +910,13 @@ function Update-Uptime {
     if (-not $InfoUI.F -or -not $BootTime -or $BootTime -eq [DateTime]::MinValue) { return }
     $up = [DateTime]::Now - $BootTime
     $fld = $InfoUI.F['Allumé depuis']
-    $fld.Text = '{0} j {1:00} h {2:00} min {3:00} s' -f $up.Days, $up.Hours, $up.Minutes, $up.Seconds
-    $fld.SetResourceReference([Windows.Controls.Control]::ForegroundProperty, $(if ($up.Days -ge 14) { 'WarnFgBrush' } else { 'FgBrush' }))
+    # à la minute : la fiche n'affiche que jours et heures, et chaque changement du texte la recompose (Update-PcHero) ;
+    # avant : secondes réécrites chaque seconde, fiche et lignes regroupées recomposées 3 600 fois par heure
+    $txt = '{0} j {1:00} h {2:00} min' -f $up.Days, $up.Hours, $up.Minutes
+    if ($fld.Text -eq $txt) { return }
+    $fld.Text = $txt
+    $br = $(if ($up.Days -ge 14) { 'WarnFgBrush' } else { 'FgBrush' })
+    if ($InfoUI.UpBrush -ne $br) { $InfoUI.UpBrush = $br; $fld.SetResourceReference([Windows.Controls.Control]::ForegroundProperty, $br) }
     try { Update-InfoMerged } catch { Write-Ignored 'Accueil (lignes regroupées)' $_ }
 }
 
@@ -845,7 +938,8 @@ function Add-CopyLine($Sb, [string]$Key, [string]$Val) {
     for ($i = 1; $i -lt $lines.Count; $i++) { [void]$Sb.AppendLine((' ' * ($w + 2)) + $lines[$i]) }
 }
 function Add-InfoLine($El, $Sb) {
-    if ($null -eq $El -or "$($El.Visibility)" -eq 'Collapsed') { return }
+    # lignes de données masquées d'une carte (New-KvDataPanel) : copiées quand même, chaque ligne selon sa propre visibilité
+    if ($null -eq $El -or ("$($El.Visibility)" -eq 'Collapsed' -and "$($El.Tag)" -ne 'kvdata')) { return }
     if ($El -is [Windows.Controls.Border]) {
         $tag = "$($El.Tag)"
         if ($tag -like 'card:*') {
@@ -854,7 +948,7 @@ function Add-InfoLine($El, $Sb) {
             Add-InfoLine $El.Child $Sb
             return
         }
-        if ($tag -eq 'kv') { $g = $El.Child; Add-CopyLine $Sb (Get-ElText $g.Children[0]) (Get-ElText $g.Children[1]); return }
+        if ($tag -eq 'kv') { $g = $El.Child; if ($g -is [Windows.Controls.DockPanel]) { $g = $g.Children[$g.Children.Count - 1] }; Add-CopyLine $Sb (Get-ElText $g.Children[0]) (Get-ElText $g.Children[1]); return }
         if ($El.Child) { Add-InfoLine $El.Child $Sb }
         return
     }

@@ -487,7 +487,7 @@ function Update-SoftStatus {
     $st = $(if ($Sync.WgRunning) { $(if ($Sync.WgCancel) { 'Arrêt de la recherche...' } else { 'Recherche en cours  ·  {0}  ·  {1}' -f (Format-Elapsed ([DateTime]::Now - $Sync.WgStart)), $Sync.WgStatus }) }
         elseif ($upg) { Get-SoftRunSummary $true }
         elseif (-not $r) { 'Aucun inventaire.' }
-        elseif ($r.Error) { 'Recherche impossible : ' + $r.Error }
+        elseif ($r.Error) { 'Recherche impossible : ' + (Format-ErrorText "$($r.Error)") }
         else {
             $age = try { Format-Age ([DateTime](Get-SoftSearchStamp $r)) } catch { '' }
             $(if ($Sync.SoftRun) { (Get-SoftRunSummary $false) + '  ·  ' } else { '' }) + ('Dernière recherche : {0}  ·  winget {1}' -f $age, $(if ($r.WingetVer) { $r.WingetVer } else { '?' })) +
@@ -572,6 +572,8 @@ function Split-SoftCommand([string]$Cmd) {
 }
 function Invoke-SoftModify($App) {
     $nm = Get-SoftShortName "$($App.Name)"
+    # maintenance de l'éditeur ou Paramètres, qui proposent aussi « Supprimer » : ligne retirée si le logiciel disparaît
+    try { Watch-SoftRemoval @(@{ Id = "$($App.Id)"; Name = "$($App.Name)" }) 30 } catch { Write-Ignored 'Suivi des désinstallations' $_ }
     if ($App.Pfn) {
         Start-Process 'ms-settings:appsfeatures'
         Show-Info "$nm est une application du Microsoft Store : dans Paramètres > Applications installées, menu ... de $nm > Options avancées > Réparer (ou Réinitialiser)."
@@ -598,6 +600,12 @@ function Invoke-SoftModify($App) {
             Write-UiLog "$nm : modification depuis Paramètres > Applications installées (programme installé dans le profil, non lancé en administrateur)." 'INFO'
             Show-Info "$nm est installé dans le profil de l'utilisateur : sa modification se fait depuis Paramètres > Applications installées, menu ... de $nm > Modifier (l'application ne lance pas en administrateur un programme déclaré par le profil)."
         }
+        elseif ($mp -and -not $noMod -and -not (Test-SoftExeTrusted (Split-SoftCommand $mp)[0])) {
+            # programme de modification remplaçable sans élévation (dans le profil, dossier modifiable par les utilisateurs) :
+            # jamais lancé en administrateur, modification depuis Paramètres sous le compte de l'utilisateur
+            Start-Process 'ms-settings:appsfeatures'
+            Write-UiLog "$nm : programme de modification dans un dossier modifiable sans droits d'administrateur, non lancé ; modification depuis Paramètres > Applications installées." 'WARN'
+        }
         elseif ($mp -and -not $noMod) {
             $x = Split-SoftCommand $mp
             if ($x[1]) { Start-Process $x[0] $x[1] } else { Start-Process $x[0] }
@@ -605,6 +613,36 @@ function Invoke-SoftModify($App) {
         }
         else { Show-Info "$nm ne propose ni modification ni réparation : pour repartir d'une installation propre, utiliser Réinstaller (clic droit sur la ligne)." }
     } catch { Write-UiLog "$nm : modification impossible : $($_.Exception.Message)" 'ERROR'; Show-Info "Modification de $nm impossible : $($_.Exception.Message)" }
+}
+# Programme déclaré par une entrée de désinstallation, lancé en administrateur : seulement s'il ne peut pas être remplacé
+# sans élévation. Refusé : hors d'un lecteur local, dans le profil, ou fichier (ou dossier qui le contient, ou un dossier
+# parent) modifiable par les utilisateurs ordinaires (Tout le monde, Utilisateurs authentifiés, Utilisateurs, Interactif,
+# Utilisateurs du domaine, compte de la session) ou leur appartenant. Droits « hériter seulement » ignorés (C:\ donne aux
+# utilisateurs le droit de créer des dossiers, pas de remplacer Program Files). Droits illisibles : refusé.
+function Test-SoftExeTrusted([string]$Exe) {
+    try {
+        if (-not $Exe -or $Exe -notmatch '^[A-Za-z]:\\' -or -not [IO.File]::Exists($Exe)) { return $false }
+        $full = [IO.Path]::GetFullPath($Exe)
+        if (Test-SoftDirInProfile $full) { return $false }
+        $bad = { param($s) $s -in 'S-1-1-0', 'S-1-5-11', 'S-1-5-32-545', 'S-1-5-4', 'S-1-5-32-547', 'S-1-2-0' -or $s -match '^S-1-5-21-.+-513$' -or ($UserSid -and $s -eq $UserSid) }
+        $chk = { param($Sec, [int64]$Mask)
+            if (& $bad $Sec.GetOwner([Security.Principal.SecurityIdentifier]).Value) { return $false }
+            foreach ($r in $Sec.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+                if ($r.AccessControlType -ne 'Allow' -or ($r.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly)) { continue }
+                if ((& $bad $r.IdentityReference.Value) -and ([int64][int]$r.FileSystemRights -band $Mask)) { return $false }
+            }
+            $true
+        }
+        # fichier : toute écriture ; dossier du programme : ajout de fichiers aussi (DLL placée à côté de l'exe) ; dossiers
+        # parents : suppression, renommage, droits, propriétaire
+        if (-not (& $chk ([IO.File]::GetAccessControl($full)) 0x500D0156)) { return $false }
+        $d = [IO.Path]::GetDirectoryName($full); $first = $true
+        while ($d) {
+            if (-not (& $chk ([IO.Directory]::GetAccessControl($d)) $(if ($first) { 0x500D0156 } else { 0x100D0040 }))) { return $false }
+            $first = $false; $d = [IO.Path]::GetDirectoryName($d)
+        }
+        $true
+    } catch { Write-Ignored 'Programme de modification (droits)' $_; $false }
 }
 # Désinstaller : winget si le logiciel lui est connu, sinon page Applications installées de Windows
 function Invoke-SoftRowRemove($App) {
@@ -617,7 +655,15 @@ function Invoke-SoftRowRemove($App) {
     }
     if (Get-SoftLocalId $App) { Invoke-SoftRemove @($App) 'uninstall'; return }
     Start-Process 'ms-settings:appsfeatures'
+    # désinstallation faite dans Paramètres : ligne retirée dès que l'entrée disparaît (suivie 30 min)
+    try { Watch-SoftRemoval @(@{ Id = "$($App.Id)"; Name = "$($App.Name)" }) 30 } catch { Write-Ignored 'Suivi des désinstallations' $_ }
     Show-Info ('{0} est inconnu de winget : désinstallation depuis Paramètres > Applications installées.' -f (Get-SoftShortName "$($App.Name)"))
+}
+# écart de version : major si le premier numéro change (1.x -> 2.x), minor sinon, '' si illisible
+function Get-SoftBump([string]$From, [string]$To) {
+    $a = [regex]::Match($From, '\d+'); $b = [regex]::Match($To, '\d+')
+    if (-not $a.Success -or -not $b.Success) { return '' }
+    $(if ([long]$a.Value -ne [long]$b.Value) { 'major' } else { 'minor' })
 }
 function Get-SoftRowEntry($App, [bool]$Avail) {
     $k = Get-SoftKey $App; $ex = [bool]$SoftExcl[$k]
@@ -625,7 +671,7 @@ function Get-SoftRowEntry($App, [bool]$Avail) {
     $rich = $SoftUI.Filter -eq 'All' -and $SoftUI.View -eq 'List'; $meta = Get-SoftMeta $App
     # détails compris (logo, taille, date, éditeur) : seules les lignes dont les détails ont changé sont reconstruites à
     # l'arrivée de la tâche SoftMeta
-    $sig = '{0}|{1}|{2}|{3}|{4}|{5}|{6}|{7}|{8}|{9}' -f $App.Name, $ex, $App.From, $App.To, $App.SrcLabel, $App.Unknown, $App.Orphan, $App.Id, $rich, $(if ($meta) { '{0}|{1}|{2}|{3}' -f $meta.Icon, $meta.Size, $meta.Date, $meta.Pub } else { '' })
+    $sig = '{0}|{1}|{2}|{3}|{4}|{5}|{6}|{7}|{8}|{9}' -f $App.Name, $ex, $App.From, $App.To, $App.SrcLabel, $App.Unknown, $App.Orphan, $App.Id, ('{0}{1}' -f $rich, $Avail), $(if ($meta) { '{0}|{1}|{2}|{3}' -f $meta.Icon, $meta.Size, $meta.Date, $meta.Pub } else { '' })
     $e = $SoftUI.RowCache[$k]
     if ($e -and $e.Sig -eq $sig) {
         # réutilisation : colonne DISPONIBLE selon l'onglet, cellule SOURCE / ÉTAT remise à l'état de l'inventaire
@@ -674,6 +720,13 @@ function Get-SoftRowEntry($App, [bool]$Avail) {
         $nm.VerticalAlignment = 'Center'; [void]$dk.Children.Add($nm)
         $nm = $dk
     }
+    elseif ($Avail -and $hasUp) {
+        # 2.0 b18 : onglet Mettre à jour : logo de l'application devant le nom (comme Mes applications)
+        if ($App.Id -and $App.Id -ne $App.Name) { $t2 = New-Text "$($App.Id)" 'Muted'; $t2.FontSize = 11; $t2.TextWrapping = 'NoWrap'; $t2.TextTrimming = 'CharacterEllipsis'; [void]$nm.Children.Add($t2) }
+        $dk = [Windows.Controls.DockPanel]::new()
+        $lg = Get-SoftLogo $App 24; $lg.Margin = New-Thickness 2 0 10 0; [Windows.Controls.DockPanel]::SetDock($lg, 'Left'); [void]$dk.Children.Add($lg)
+        $nm.VerticalAlignment = 'Center'; [void]$dk.Children.Add($nm); $nm = $dk
+    }
     elseif ($App.Id -and $App.Id -ne $App.Name) {
         $t2 = New-Text "$($App.Id)" 'Muted'
         $t2.FontSize = 11
@@ -682,7 +735,16 @@ function Get-SoftRowEntry($App, [bool]$Avail) {
         [void]$nm.Children.Add($t2)
     }
     $c2 = New-Text "$($App.From)"; [Windows.Controls.Grid]::SetColumn($c2, 1)
-    $c3 = New-Text $(if ($hasUp) { "$($App.To)" } else { '' }); [Windows.Controls.Grid]::SetColumn($c3, 2)
+    # 2.0 b18 : « -> 1.3.0 », et « majeure » quand le premier numéro change (nouveautés, parfois licence ou réglages revus)
+    $c3 = New-Text ''; [Windows.Controls.Grid]::SetColumn($c3, 2)
+    if ($hasUp) {
+        $ar = [Windows.Documents.Run]::new([string][char]0x2192 + ' '); $ar.SetResourceReference([Windows.Documents.TextElement]::ForegroundProperty, 'MutedBrush'); [void]$c3.Inlines.Add($ar)
+        [void]$c3.Inlines.Add([Windows.Documents.Run]::new("$($App.To)"))
+        if ((Get-SoftBump "$($App.From)" "$($App.To)") -eq 'major') {
+            $mj = [Windows.Documents.Run]::new('  majeure'); $mj.FontSize = 11; $mj.FontWeight = [Windows.FontWeights]::Normal; $mj.SetResourceReference([Windows.Documents.TextElement]::ForegroundProperty, 'MutedBrush'); [void]$c3.Inlines.Add($mj)
+            $c3.ToolTip = 'Nouvelle version majeure : nouveautés, parfois réglages ou licence revus'
+        }
+    }
     # mise à jour du Store sans numéro dans le catalogue public : libellé court, explication en info-bulle
     if ("$($App.To)" -eq 'non publiée') { $c3.ToolTip = 'Le Microsoft Store propose une mise à jour pour ce poste mais ne publie pas son numéro de version (catalogue public). Version réelle affichée après installation.' }
     if ($hasUp -and -not $App.Unknown) {
@@ -697,6 +759,13 @@ function Get-SoftRowEntry($App, [bool]$Avail) {
     if ($App.Orphan) { $c4.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'WarnFgBrush'); $c4.ToolTip = $SoftOrphanTip }
     if ($App.Match) { $c4.ToolTip = "Rattaché par le nom au paquet winget $($App.Id)" }
     $c5 = New-Text $(if ($ex) { 'exclu' } else { '' }) 'Muted'; [Windows.Controls.Grid]::SetColumn($c5, 4)
+    # 2.0 b18 : bouton « Mettre à jour » sur la ligne (avant : double clic ou menu seulement)
+    $bUp = $null
+    if ($Avail -and $hasUp -and -not $ex) {
+        $bUp = [Windows.Controls.Button]::new(); $bUp.Style = $Window.FindResource('IconBtn'); $bUp.Content = [string][char]0xE896; $bUp.Width = 32; $bUp.HorizontalAlignment = 'Right'
+        $bUp.ToolTip = 'Mettre à jour cette application'; $bUp.DataContext = $App; [Windows.Controls.Grid]::SetColumn($bUp, 4)
+        $bUp.Add_Click({ param($s, $e) $e.Handled = $true; try { Invoke-SoftUpgrade @($s.DataContext) } catch { Write-UiLog "Mise à jour : $($_.Exception.Message)" 'ERROR' } })
+    }
     foreach ($x in $c2, $c3, $c4, $c5) { $x.VerticalAlignment = 'Center'; $x.TextWrapping = 'NoWrap'; $x.TextTrimming = 'CharacterEllipsis' }
     # actions de la ligne (Mes applications) : clic sur un bouton sans changer la sélection
     $acts = [Windows.Controls.StackPanel]::new(); $acts.Orientation = 'Horizontal'; $acts.HorizontalAlignment = 'Right'; $acts.VerticalAlignment = 'Center'
@@ -708,6 +777,7 @@ function Get-SoftRowEntry($App, [bool]$Avail) {
     if ($rich) { $bMod.Visibility = 'Collapsed'; $bRm.Visibility = 'Collapsed'; [void]$acts.Children.Add((New-SoftDotsButton $row $true)) }
     $cc = [Windows.Controls.Grid]::new(); [void]$cc.Children.Add($c4); [void]$cc.Children.Add($acts); [Windows.Controls.Grid]::SetColumn($cc, 3)
     foreach ($x in $nm, $c2, $c3, $cc, $c5) { [void]$g.Children.Add($x) }
+    if ($bUp) { [void]$g.Children.Add($bUp) }
     if ($ex) { $g.Opacity = 0.6 }
     $row.Child = $g
     # survol, sélection maintenue (surbrillance), double clic = mettre à jour, clic droit = menu
@@ -873,7 +943,7 @@ function Update-SoftView {
     $SoftUI.List.Children.Clear(); $SoftUI.Rows = @{}; $SoftUI.Order = [Collections.ArrayList]::new(); $SoftUI.SrcCells = @{}
     $SoftUI.TileHost = $null
     if ($SoftUI.Filter -eq 'All' -and $SoftUI.View -in 'Tiles', 'Table') { $SoftUI.TileHost = [Windows.Controls.WrapPanel]::new(); [void]$SoftUI.List.Children.Add($SoftUI.TileHost); $SoftUI.Head.Visibility = 'Collapsed' }
-    $SoftUI.H0.Text = $(if ($SoftUI.Filter -eq 'All' -and $SoftUI.View -eq 'List') { 'NOM  ·  VERSION, ÉDITEUR, DATE D''INSTALLATION, TAILLE' } else { 'NOM' })
+    $SoftUI.H0.Text = $(if ($SoftUI.Filter -eq 'All' -and $SoftUI.View -eq 'List') { 'NOM  ·  ÉDITEUR, INSTALLATION, TAILLE' } else { 'NOM' })
     if (-not $SoftUI.SelSet) { $SoftUI.SelSet = [Collections.Generic.HashSet[string]]::new() }
     # nouvel inventaire : lignes conservées de l'inventaire précédent libérées
     # lignes gardées d'un inventaire à l'autre (signature : nom, versions, source...) ; lignes des logiciels disparus libérées
@@ -903,7 +973,7 @@ function Update-SoftView {
     Update-SoftRunRow
     Update-SoftSelection
     $SoftUI.EmptyCtx = @{ Src = [bool]$sf; Q = $q; Upd = $upd.Count; All = $apps.Count; Hist = $false; Err = [bool]($r -and $r.Error); NoInv = -not $r; Run = [bool]($Sync.WgRunning -and -not $apps.Count) }
-    $SoftUI.Hint.Text = $(if ($Sync.WgRunning -and -not $apps.Count) { $(if ($Sync.WgListOnly) { 'Lecture des applications installées...' } else { 'Recherche en cours...' }) } elseif ($r -and $r.Error) { 'Recherche impossible : ' + $r.Error } elseif (-not $r) { 'Aucun inventaire.' } elseif (-not $show.Count -and $sf -and -not $q) { 'Aucun logiciel {0} dans cet onglet.' -f $(switch ($sf) { 'wg' { 'géré par winget' } 'ms' { 'géré par le Microsoft Store' } default { 'non géré' } }) } elseif (-not $show.Count) { $(switch ($SoftUI.Filter) { 'Upd' { $(if ($q) { 'Aucune mise à jour pour cette recherche.' } else { 'Tous les logiciels sont à jour.' }) } 'Excl' { 'Aucun logiciel exclu.' } default { 'Aucun logiciel pour cette recherche.' } }) } else { '' })
+    $SoftUI.Hint.Text = $(if ($Sync.WgRunning -and -not $apps.Count) { $(if ($Sync.WgListOnly) { 'Lecture des applications installées...' } else { 'Recherche en cours...' }) } elseif ($r -and $r.Error) { 'Recherche impossible : ' + (Format-ErrorText "$($r.Error)") } elseif (-not $r) { 'Aucun inventaire.' } elseif (-not $show.Count -and $sf -and -not $q) { 'Aucun logiciel {0} dans cet onglet.' -f $(switch ($sf) { 'wg' { 'géré par winget' } 'ms' { 'géré par le Microsoft Store' } default { 'non géré' } }) } elseif (-not $show.Count) { $(switch ($SoftUI.Filter) { 'Upd' { $(if ($q) { 'Aucune mise à jour pour cette recherche.' } else { 'Tous les logiciels sont à jour.' }) } 'Excl' { 'Aucun logiciel exclu.' } default { 'Aucun logiciel pour cette recherche.' } }) } else { '' })
     Update-SoftEmpty
     Update-SoftStatus
 }

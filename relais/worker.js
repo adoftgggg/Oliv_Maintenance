@@ -44,7 +44,7 @@ export default {
     }
     const titre = r.titre.trim().slice(0, MAX_TITRE);
     const texte = r.texte.slice(0, MAX_TEXTE);
-    const version = String(r.version || '').replace(/[^0-9.]/g, '').slice(0, 20);
+    const version = String(r.version || '').replace(/[^0-9A-Za-z.-]/g, '').slice(0, 20);
     if (!titre || !texte) return reponse(400, { ok: false, erreur: 'rapport vide' });
 
     if (env.LIMITES) {

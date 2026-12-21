@@ -23,7 +23,7 @@ function Test-ResetKeep([string]$Path) {
     # Avant : effacées par la réinitialisation (stratégie locale d'origine, entrées de démarrage retirées, exports .reg des
     # entrées de désinstallation retirées), alors que la confirmation promettait de garder ce qui permet d'annuler.
     $etat = (Get-LogPath 'Etat').TrimEnd('\') + '\'
-    foreach ($d in @(($HostsBakDir.TrimEnd('\') + '\'), ($etat + 'entrees-retirees\'),((Get-LogPath 'Demarrage').TrimEnd('\') + '\'))) {
+    foreach ($d in @(($HostsBakDir.TrimEnd('\') + '\'), ($etat + 'entrees-retirees\'),((Get-LogPath 'Demarrage').TrimEnd('\') + '\'), ((Get-LogPath 'TachesSuppr').TrimEnd('\') + '\'), ($etat + 'restes-sauvegardes\'))) {
         if ($Path.StartsWith($d, [StringComparison]::OrdinalIgnoreCase)) { return $true }
     }
     $Path.StartsWith($etat + 'gpo-sauvegarde\', [StringComparison]::OrdinalIgnoreCase) -and [IO.Path]::GetFileName($Path) -match '^(Registry|gpt)_origine\.'
@@ -46,6 +46,9 @@ function Get-ActiveWork {
     if ($Sync.WgRunning) { $l += 'Recherche des mises à jour des logiciels' }
     if ($TreeUI.Job) { $l += "Analyse de l'espace disque ($($TreeUI.Target))" }
     if ($TreeUI.DelJob -or $BgJobs.ContainsKey('TreeDel')) { $l += "Suppression en cours dans l'analyseur d'espace disque" }
+    # 2.0 b36 : suppression des restes de logiciels, action sur une menace de Microsoft Defender
+    if ($BgJobs.ContainsKey('LeftDel')) { $l += 'Suppression des restes de logiciels' }
+    if ($BgJobs.ContainsKey('AvAct')) { $l += 'Action sur une menace (Microsoft Defender)' }
     , $l
 }
 function Invoke-AppReset {
@@ -99,7 +102,10 @@ function Complete-AppReset {
     # relance : lancée par l'exe, par l'exe (sinon l'instance relancée se croyait lancée par le .cmd : mise à jour dans
     # Téléchargements, exe stable non synchronisé) ; sinon même commande que l'auto-relance du démarrage, empreinte du script
     # comprise (déjà administrateur, donc sans RunAs)
-    $exe = "$env:_OLIVM_EXE"
+    # exe relancé en administrateur : la copie du dossier protégé seulement (même empreinte que l'exe lancé) ; jamais l'exe de
+    # Téléchargements, remplaçable sans élévation pendant que l'application tournait. Sinon : relance du script vérifié.
+    $exe = ''
+    try { if ($env:_OLIVM_EXE_SHA256 -and [IO.File]::Exists($StableExe) -and (Get-FileSha256 $StableExe) -eq $env:_OLIVM_EXE_SHA256) { $exe = $StableExe } } catch { Write-Ignored 'Relance (exe stable)' $_ }
     try {
         if ($exe -and (Test-Path -LiteralPath $exe)) { $np = Start-Process -FilePath $exe -PassThru }
         else {
@@ -142,6 +148,10 @@ function Get-CloseWarning {
         if ($head) { $more += "Une suppression est aussi en cours dans l'analyseur d'espace disque." }
         else { $head = "Une suppression est en cours dans l'analyseur d'espace disque, $q"; $more += 'Elle sera interrompue.' }
     }
+    foreach ($x in @(@('LeftDel', 'Une suppression de restes de logiciels'), @('AvAct', 'Une action sur une menace de Microsoft Defender'))) {
+        if (-not $BgJobs.ContainsKey($x[0])) { continue }
+        if ($head) { $more += "$($x[1]) est aussi en cours." } else { $head = "$($x[1]) est en cours, $q"; $more += 'Elle sera interrompue.' }
+    }
     # file d'attente (en attente de la tâche en cours ou d'un redémarrage programmé annulé) : perdue à la fermeture
     $qn = Get-QueueNote
     if ($qn) {
@@ -183,7 +193,7 @@ $Window.Add_Closing({
     try { Save-TweakReference } catch { Write-Ignored 'Réglages de référence' $_ }
     Save-WindowPlacement 'Principale' $Window
     # fenêtres secondaires sans propriétaire : fermées explicitement
-    foreach ($cw in @($TreeUI.Win, $SoftUI.Win, $MonUI.Win)) { if ($cw) { try { $cw.Close() } catch {} } }
+    foreach ($cw in @($TreeUI.Win, $SoftUI.Win, $MonUI.Win, $DupUI.Win, $EnvUI.Win, $LeftUI.Win, $AvUI.Win)) { if ($cw) { try { $cw.Close() } catch {} } }
     # processus d'aperçu de la webcam (test ouvert) : arrêté, tué s'il ne répond pas dans la demi-seconde
     try { [_OlivM.CamProxy]::Stop(500) } catch { Write-Ignored 'Aperçu de la webcam' $_ }
     $Sync.InfoStop = $true

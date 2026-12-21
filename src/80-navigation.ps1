@@ -1,25 +1,29 @@
 $cvTop = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
 $OsCaption = "$($cvTop.ProductName)"; if ([int]$cvTop.CurrentBuild -ge 22000) { $OsCaption = $OsCaption -replace '^Windows 10', 'Windows 11' }
 $verTop = if ($cvTop.DisplayVersion) { $cvTop.DisplayVersion } else { $cvTop.ReleaseId }
-$Ui.AppInfo.Text = ('Oliv_Maintenance v{0}   ·   Poste {1}   ·   {2} {3} (build {4}.{5})   ·   Utilisateur ciblé : {6}' -f `
-    $AppVersion, $env:COMPUTERNAME, $OsCaption, $verTop, $cvTop.CurrentBuild, $cvTop.UBR, $UserName)
+# poste en bas de la barre latérale (2.0 ; avant : ligne sous les onglets) : nom, Windows, utilisateur ciblé ; version dans
+# l'info-bulle et les Paramètres
+$Ui.AppInfo.Text = ("{0}`n{1} {2}`n{3}" -f $env:COMPUTERNAME, ($OsCaption -replace '^Microsoft ', ''), $verTop, (("$UserName" -split '\\')[-1]))
+$Ui.AppInfo.ToolTip = ('Oliv_Maintenance {0}  ·  Poste {1}  ·  {2} {3} (build {4}.{5})  ·  Utilisateur ciblé : {6}' -f `
+    $AppVersionLabel, $env:COMPUTERNAME, $OsCaption, $verTop, $cvTop.CurrentBuild, $cvTop.UBR, $UserName)
 
 # onglets dans l'ordre (Ctrl+1 à Ctrl+9) ; Journal sans onglet depuis la 1.21.50 (icône de l'en-tête, $NoTabPages)
 $PageNames = 'Info', 'Maint', 'Perf', 'Secu', 'Perso', 'Hw', 'Apps', 'Svc', 'Net', 'Log'
-# Trait sous l'onglet actif : glisse d'un onglet à l'autre (animation de Canvas.Left, 260 ms, décélération)
+# Repère de la page en cours : trait bleu vertical à gauche de l'entrée de la barre latérale, qui glisse d'une entrée à
+# l'autre (animation de Canvas.Top, 280 ms, décélération ; avant : trait sous l'onglet, animation de Canvas.Left)
 function Move-TabIndicator([string]$Name, [bool]$Animate = $true) {
     $b = $Ui["Nav$Name"]; $ind = $Ui.TabIndicator; $cv = $Ui.TabCanvas
-    if (-not $b -or $b.ActualWidth -le 0) { return }
+    if (-not $b -or $b.ActualHeight -le 0 -or $b.Visibility -ne 'Visible') { return }
     $p = $b.TranslatePoint([Windows.Point]::new(0, 0), $cv)
-    $x = $p.X + ($b.ActualWidth - $ind.Width) / 2
-    [Windows.Controls.Canvas]::SetTop($ind, $p.Y + $b.ActualHeight - 6)
-    $from = [Windows.Controls.Canvas]::GetLeft($ind)
+    $y = $p.Y + ($b.ActualHeight - $ind.Height) / 2
+    [Windows.Controls.Canvas]::SetLeft($ind, $p.X + 1)
+    $from = [Windows.Controls.Canvas]::GetTop($ind)
     if ($Animate -and $ind.Visibility -eq 'Visible' -and -not [double]::IsNaN($from)) {
-        $ind.BeginAnimation([Windows.Controls.Canvas]::LeftProperty, (New-Anim $from $x 280))
+        $ind.BeginAnimation([Windows.Controls.Canvas]::TopProperty, (New-Anim $from $y 280))
         Lock-Anim 280
     } else {
-        $ind.BeginAnimation([Windows.Controls.Canvas]::LeftProperty, $null)
-        [Windows.Controls.Canvas]::SetLeft($ind, $x)
+        $ind.BeginAnimation([Windows.Controls.Canvas]::TopProperty, $null)
+        [Windows.Controls.Canvas]::SetTop($ind, $y)
     }
     $ind.Visibility = 'Visible'
 }
@@ -35,6 +39,9 @@ function Show-PageCore([string]$Name) {
     if (-not (Test-PageAllowed $Name $OvUI.Mode)) { Set-AppMode 'Expert' }
     foreach ($p in $PageNames) { $Ui["Nav$p"].Tag = $(if ($p -eq $Name) { 'on' } else { '' }) }
     $Sync.CurPage = $Name
+    if ($Name -eq 'Net') { try { Add-WifiCardLate } catch { Write-Ignored 'Carte Wi-Fi ajoutée' $_ } }
+    # 2.0 b36 : bandeau des logiciels à mettre à jour relu à chaque changement d'onglet (masqué sur l'Accueil, qui le dit déjà)
+    if ($UpdBanner.N -or $UpdBanner.Row) { try { Update-SoftUpdBanner } catch { Write-Ignored 'Bandeau des mises à jour des logiciels' $_ } }
     Update-Footer
     if ($Name -eq 'Settings') { $Ui.TabIndicator.Opacity = 0; Show-PageContent $Name; return }
     $Sync.LastPage = $Name
@@ -61,6 +68,8 @@ function Show-PageContent([string]$Name) {
     if ($Name -eq 'Maint' -and -not $Sync.CleanScanAt -and $Sync.Started) { try { Start-CleanScan } catch { Write-Ignored 'Calcul du nettoyage' $_ } }
     if ($Name -eq 'Settings' -and -not $SetUI.Built) { New-SettingsPage }
     if ($Name -eq 'Svc' -and -not $SvcUI.Fresh -and -not $SvcUI.Reading) { Start-SvcRead }
+    # logiciels installés ou désinstallés depuis la dernière lecture : applications au démarrage relues
+    if ($Name -eq 'Perf' -and $Sync.StartupDirty -and $Lazy.Done) { $Sync.StartupDirty = $false; try { Update-StartupList } catch { Write-Ignored 'Applications au démarrage' $_ } }
     if ($Name -eq 'Hw' -and -not $HwUI.Built) { New-HwPage }
     if ($Name -eq 'Net') { New-NetPage }
     # Applications : ouverture sur les applications installées (Mes applications)

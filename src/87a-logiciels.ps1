@@ -36,7 +36,16 @@ function Get-WgCliList([string]$Wg) {
     $psi = [Diagnostics.ProcessStartInfo]::new($Wg, 'list --accept-source-agreements --disable-interactivity'); $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
     $psi.RedirectStandardOutput = $true; $psi.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
     $p = [Diagnostics.Process]::Start($psi)
-    try { $txt = $p.StandardOutput.ReadToEnd(); $p.WaitForExit() } finally { $p.Dispose() }
+    # lecture asynchrone, annulation et délai de 180 s : winget bloqué (proxy, source) laissait la recherche « en cours » sans
+    # fin (appel .NET non interrompu par l'arrêt du runspace) et toute nouvelle recherche refusée
+    $txt = ''
+    try {
+        $rd = $p.StandardOutput.ReadToEndAsync(); $sw = [Diagnostics.Stopwatch]::StartNew()
+        while (-not $p.WaitForExit(500)) {
+            if ($Sync.WgCancel -or $sw.Elapsed.TotalSeconds -ge 180) { try { $p.Kill() } catch { $null = $_ }; break }
+        }
+        if ($rd.Wait(5000)) { $txt = $rd.Result }
+    } finally { $p.Dispose() }
     ConvertFrom-WgTable @($txt -split "`n" | ForEach-Object { ("$_".TrimEnd("`r") -split "`r")[-1] })
 }
 # tableau de « winget list » (lignes de texte) en objets. Colonne tronquée par winget (points de suspension finaux, console trop étroite) :
@@ -73,7 +82,10 @@ try {
     catch {
         if (Get-Module -ListAvailable -Name Microsoft.WinGet.Client) { throw }
         $Sync.WgStatus = 'installation du module PowerShell Microsoft.WinGet.Client'
-        if (-not (Get-PackageProvider -ListAvailable -Name NuGet -ErrorAction SilentlyContinue | Where-Object { $_.Version -ge [version]'2.8.5.201' })) { Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force -Scope AllUsers | Out-Null }
+        # fournisseur NuGet installé puis chargé dans la session : sans Import-PackageProvider, PowerShellGet 1.0 (Windows
+        # PowerShell 5.1) ne le voit pas et demande une confirmation impossible ici (« ShouldContinue », poste neuf)
+        if (-not (Get-PackageProvider -ListAvailable -Name NuGet -ErrorAction SilentlyContinue | Where-Object { $_.Version -ge [version]'2.8.5.201' })) { Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force -Scope AllUsers -ErrorAction Stop | Out-Null }
+        try { Import-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force -ErrorAction Stop | Out-Null } catch { $r.NuGetNote = "$($_.Exception.Message)" }
         Install-Module -Name Microsoft.WinGet.Client -Repository PSGallery -Scope AllUsers -Force -AllowClobber -ErrorAction Stop
         $r.Installed += 'module Microsoft.WinGet.Client'
         Import-Module Microsoft.WinGet.Client -ErrorAction Stop
@@ -317,8 +329,9 @@ try {
     if ($Sync.WgListOnly -and $prev -and -not $prev.Error -and @($prev.Apps).Count) {
         $old = @{}; foreach ($o in @($prev.Apps)) { if ($o -and $o.LocalId) { $old["$($o.LocalId)"] = $o } }
         $drop = @{}; foreach ($d in @($prev.Dropped)) { if ($d) { $drop["$d"] = 1 } }
-        $gone = $Sync.SoftGone
-        $keep = [Collections.ArrayList]::new()
+        # logiciels retirés depuis moins de 10 min seulement (lecture commencée pendant la désinstallation) ; avant : pour
+        # toute la session, un logiciel désinstallé puis réinstallé restait absent de la liste
+        $gone = @{}; if ($Sync.SoftGone) { foreach ($gk in @($Sync.SoftGone.Keys)) { if (([DateTime]::Now - [DateTime]$Sync.SoftGone[$gk]).TotalMinutes -lt 10) { $gone[$gk] = 1 } } }        $keep = [Collections.ArrayList]::new()
         foreach ($n in @($r.Apps)) {
             $lid = "$($n.LocalId)"
             if ($drop.ContainsKey($lid)) { continue }
@@ -334,7 +347,14 @@ try {
         $r.ListMerge = $true
         foreach ($k in 'StoreUpd', 'StoreNotes') { if ($null -ne $prev.$k) { $r[$k] = $prev.$k } }
     }
-} catch { $r.Error = $_.Exception.Message }
+} catch {
+    # message montré à l'utilisateur : nos propres messages (français) tels quels ; erreur technique d'un module (anglais,
+    # souvent très longue) remplacée par l'étape en échec, détail complet gardé pour le fichier journal
+    $r.ErrorDetail = "$($_.Exception.Message)"
+    $r.Error = $(if ($r.ErrorDetail -match '[éèàêç]' -and $r.ErrorDetail.Length -le 200) { $r.ErrorDetail }
+                 elseif ("$($Sync.WgStatus)" -like 'installation du module*') { 'module PowerShell de winget non installé (PowerShell Gallery ou fournisseur NuGet indisponible)' }
+                 elseif ($Sync.WgStatus) { "échec à l'étape « $($Sync.WgStatus) »" } else { 'erreur inattendue' })
+}
 $r.Stamp = [DateTime]::Now
 # inventaire sérialisé ici (ConvertTo-Json de ~130 tables : lent en 5.1, avant fait sur le fil d'interface), enregistré tel
 # quel par Save-SoftInventory -Arrived à l'arrivée du résultat
@@ -454,6 +474,7 @@ function Update-SoftCard {
                 $up = @(Get-SoftUpdate)
                 $sum = $(if ($r.Error) { "Inventaire des logiciels impossible : $($r.Error)" } else { 'Inventaire des logiciels : {0} {1}, {2} {3}{4}.' -f @($r.Apps).Count, (Get-Plural @($r.Apps).Count 'logiciel' 'logiciels'), $up.Count, (Get-Plural $up.Count 'mise à jour disponible' 'mises à jour disponibles'), $(if (@($r.Installed).Count) { ' (installé au préalable : ' + (@($r.Installed) -join ', ') + ')' } else { '' }) })
                 Write-UiLog $sum $(if ($r.Error) { 'WARN' } else { 'INFO' })
+                if ($r.ErrorDetail) { Write-FileLog "Inventaire des logiciels, détail : $($r.ErrorDetail)" 'WARN' }
                 # échec du Store : une ligne au Journal par session, les suivantes dans le fichier seulement
                 if ($r.StoreError) {
                     $sm = "Microsoft Store : recherche des mises à jour impossible ($($r.StoreError))."
@@ -488,7 +509,9 @@ function Update-SoftCard {
     # résumé (carte de Maintenance, bouton de l'onglet Applications, bandeau) : recalculé si l'inventaire, la recherche ou
     # les exclusions ont changé, sinon seulement quand Maintenance ou Applications est affiché, fenêtre visible (âge de la
     # dernière recherche). Avant : chaque seconde, fenêtre réduite ou masquée comprise.
-    if (-not (Test-SoftCardDue (Get-SoftCardSig $r ([bool]$Sync.WgRunning) $SoftExcl) (Test-SoftCardShown))) { return }
+    # 2.0 b24 : affichage de l'onglet compris dans la signature : recalcul quand il apparaît, plus à chaque seconde
+    # tant qu'il reste affiché (le libellé ne dépend que de l'inventaire et des exclusions)
+    if (-not (Test-SoftCardDue ((Get-SoftCardSig $r ([bool]$Sync.WgRunning) $SoftExcl) + '|' + (Test-SoftCardShown)) $false)) { return }
     $up = @(Get-SoftUpdate | Where-Object { -not $SoftExcl[(Get-SoftKey $_)] })
     $mt = $(if ($up.Count) { "Mettre à jour ($($up.Count))" } else { 'Mettre à jour' }); if ($Ui.AppsModeUpdTxt.Text -ne $mt) { $Ui.AppsModeUpdTxt.Text = $mt }
     if (-not $Sync.WgRunning -and $up.Count -ne [int]$UpdBanner.N) { try { Update-SoftUpdBanner } catch { Write-Ignored 'Bandeau des mises à jour des logiciels' $_ } }
@@ -502,27 +525,27 @@ $SoftXaml = @'
     <DockPanel Margin="0,0,0,10">
       <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
         <!-- Mes applications : filtre des applications préinstallées par Windows (bloatwares), bouton bascule -->
-        <Button x:Name="FBloat" Style="{DynamicResource ActionBtn}" Height="30" Padding="12,0" Margin="0,0,10,0" Visibility="Collapsed"
+        <Button x:Name="FBloat" Style="{DynamicResource ActionBtn}" Height="32" Padding="12,0" Margin="0,0,10,0" Visibility="Collapsed"
                 ToolTip="Afficher seulement les applications préinstallées par Windows (Actualités, Clipchamp, Copilot...) ; nouveau clic : tout afficher"/>
         <!-- même champ que la recherche globale : pastille arrondie, loupe, contour bleu au focus -->
-        <Border x:Name="FindBox" Width="240" Height="30" CornerRadius="15" Background="{DynamicResource BgBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1.5" VerticalAlignment="Center" Cursor="IBeam">
+        <Border x:Name="FindBox" Width="240" Height="32" CornerRadius="16" Background="{DynamicResource BgBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1.5" VerticalAlignment="Center" Cursor="IBeam">
           <Grid>
             <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-            <TextBlock Text="&#xE721;" FontFamily="Segoe MDL2 Assets" FontSize="12" Foreground="{DynamicResource AccentBrush}" Margin="12,0,8,0" VerticalAlignment="Center"/>
+            <TextBlock Text="&#xE721;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" Foreground="{DynamicResource AccentBrush}" Margin="12,0,8,0" VerticalAlignment="Center"/>
             <TextBox x:Name="Find" Grid.Column="1" BorderThickness="0" Background="Transparent" Foreground="{DynamicResource FgBrush}" CaretBrush="{DynamicResource FgBrush}" VerticalAlignment="Center" Margin="0,0,12,0" FontSize="13">
               <TextBox.Template><ControlTemplate TargetType="TextBox"><ScrollViewer x:Name="PART_ContentHost" Focusable="False" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden" Background="Transparent"/></ControlTemplate></TextBox.Template>
             </TextBox>
             <TextBlock x:Name="FindHint" Grid.Column="1" Text="Rechercher dans la liste" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" IsHitTestVisible="False"/>
           </Grid>
         </Border>
-        <Button x:Name="Stop" Content="Annuler la recherche" Style="{DynamicResource WarnBtn}" Height="30" Margin="6,0,0,0" Visibility="Collapsed"/>
-        <Button x:Name="Go" Content="Rechercher" Style="{DynamicResource PrimaryBtn}" Height="30" MinWidth="110" Margin="6,0,0,0"/>
+        <Button x:Name="Stop" Content="Annuler la recherche" Style="{DynamicResource WarnBtn}" Height="32" Margin="6,0,0,0" Visibility="Collapsed"/>
+        <Button x:Name="Go" Content="Rechercher" Style="{DynamicResource PrimaryBtn}" Height="32" MinWidth="110" Margin="6,0,0,0"/>
       </StackPanel>
       <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-        <Button x:Name="FUpd" Style="{DynamicResource ActionBtn}" Height="30" Padding="12,0" Margin="0,0,6,0"/>
-        <Button x:Name="FAll" Style="{DynamicResource ActionBtn}" Height="30" Padding="12,0" Margin="0,0,6,0" Visibility="Collapsed"/>
-        <Button x:Name="FExcl" Style="{DynamicResource ActionBtn}" Height="30" Padding="12,0" Margin="0,0,6,0"/>
-        <Button x:Name="FHist" Style="{DynamicResource ActionBtn}" Height="30" Padding="12,0" Margin="0,0,6,0"/>
+        <Button x:Name="FUpd" Style="{DynamicResource ActionBtn}" Height="32" Padding="12,0" Margin="0,0,6,0"/>
+        <Button x:Name="FAll" Style="{DynamicResource ActionBtn}" Height="32" Padding="12,0" Margin="0,0,6,0" Visibility="Collapsed"/>
+        <Button x:Name="FExcl" Style="{DynamicResource ActionBtn}" Height="32" Padding="12,0" Margin="0,0,6,0"/>
+        <Button x:Name="FHist" Style="{DynamicResource ActionBtn}" Height="32" Padding="12,0" Margin="0,0,6,0"/>
       </StackPanel>
     </DockPanel>
     <!-- encart : répartition des logiciels par gestionnaire de mises à jour -->
@@ -549,7 +572,7 @@ $SoftXaml = @'
         <!-- en-tête : mêmes marges que les lignes (liste 4 + liseré 3 + marge 6) et place de la barre de défilement réservée -->
         <Grid x:Name="Head" Margin="13,8,27,6">
           <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="150"/><ColumnDefinition Width="150"/><ColumnDefinition Width="170"/><ColumnDefinition Width="80"/></Grid.ColumnDefinitions>
-          <TextBlock x:Name="H0" Text="NOM" Foreground="{DynamicResource MutedBrush}" FontSize="11" FontWeight="SemiBold"/>
+          <TextBlock x:Name="H0" Text="NOM" TextTrimming="CharacterEllipsis" Margin="0,0,12,0" Foreground="{DynamicResource MutedBrush}" FontSize="11" FontWeight="SemiBold"/>
           <TextBlock x:Name="H1" Grid.Column="1" Text="VERSION INSTALLÉE" Foreground="{DynamicResource MutedBrush}" FontSize="11" FontWeight="SemiBold"/>
           <TextBlock x:Name="H2" Grid.Column="2" Text="DISPONIBLE" Foreground="{DynamicResource MutedBrush}" FontSize="11" FontWeight="SemiBold"/>
           <TextBlock x:Name="H3" Grid.Column="3" Text="SOURCE" Foreground="{DynamicResource MutedBrush}" FontSize="11" FontWeight="SemiBold"/>
@@ -558,20 +581,20 @@ $SoftXaml = @'
         <ScrollViewer x:Name="Scroll" Grid.Row="1" VerticalScrollBarVisibility="Visible" Focusable="False"><StackPanel x:Name="List" Margin="4"/></ScrollViewer>
         <!-- liste vide : icône d'état, message, action utile (voir tous les logiciels, effacer la recherche, relancer) -->
         <StackPanel x:Name="Empty" Grid.Row="1" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="20" Visibility="Collapsed">
-          <TextBlock x:Name="HintIcon" FontFamily="Segoe MDL2 Assets" FontSize="34" HorizontalAlignment="Center" Margin="0,0,0,12" Foreground="{DynamicResource MutedBrush}"/>
+          <TextBlock x:Name="HintIcon" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="34" HorizontalAlignment="Center" Margin="0,0,0,12" Foreground="{DynamicResource MutedBrush}"/>
           <TextBlock x:Name="Hint" Foreground="{DynamicResource FgBrush}" FontSize="14" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" MaxWidth="460"/>
-          <Button x:Name="HintLink" Style="{DynamicResource ActionBtn}" Height="30" Margin="0,14,0,0" HorizontalAlignment="Center" Visibility="Collapsed"/>
+          <Button x:Name="HintLink" Style="{DynamicResource ActionBtn}" Height="32" Margin="0,14,0,0" HorizontalAlignment="Center" Visibility="Collapsed"/>
         </StackPanel>
       </Grid>
     </Border>
     <DockPanel Grid.Row="3" Margin="0,10,0,0">
       <ProgressBar x:Name="Prog" DockPanel.Dock="Bottom" Height="4" Margin="0,6,0,0" IsIndeterminate="True" Visibility="Collapsed" Foreground="{DynamicResource AccentBrush}" Background="Transparent" BorderThickness="0"/>
       <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-        <Button x:Name="HistClear" Content="Vider l'historique" Style="{DynamicResource WarnBtn}" Height="30" Margin="6,0,0,0" Visibility="Collapsed"/>
-        <Button x:Name="Run" Style="{DynamicResource PrimaryBtn}" Height="30" Margin="6,0,0,0" IsEnabled="False" MaxWidth="440"/>
+        <Button x:Name="HistClear" Content="Vider l'historique" Style="{DynamicResource WarnBtn}" Height="32" Margin="6,0,0,0" Visibility="Collapsed"/>
+        <Button x:Name="Run" Style="{DynamicResource PrimaryBtn}" Height="32" Margin="6,0,0,0" IsEnabled="False" MaxWidth="440"/>
       </StackPanel>
       <!-- zoom propre à la fenêtre (Ctrl + molette, Ctrl + / Ctrl -, Ctrl + 0, clic sur le pourcentage : 100 %) -->
-      <Border DockPanel.Dock="Left" Height="30" Padding="2,0" Margin="0,0,12,0" CornerRadius="6" Background="{DynamicResource BgBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" VerticalAlignment="Center"
+      <Border DockPanel.Dock="Left" Height="32" Padding="2,0" Margin="0,0,12,0" CornerRadius="6" Background="{DynamicResource BgBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" VerticalAlignment="Center"
               ToolTip="Taille du texte de la liste (80 à 150 %) : Ctrl + molette ou Ctrl + / Ctrl -, clic sur le pourcentage ou Ctrl + 0 pour revenir à 100 %">
         <StackPanel Orientation="Horizontal">
           <Button x:Name="ZoomOut" Style="{DynamicResource IconBtn}" Width="28" Height="26" FontSize="12" Content="&#xE71F;" ToolTip="Réduire le texte"/>

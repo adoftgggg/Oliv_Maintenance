@@ -79,7 +79,9 @@ function Add-WindowAnim($W, [switch]$NoClose) {
     })
 }
 # Changement de page : la nouvelle page glisse depuis le côté de l'onglet choisi
-function Show-PageTransition($Page, [double]$Dx) { Start-Transition $Page -Dx $Dx -Ms 240 }
+# 2.0 : navigation verticale (barre latérale) : la page arrive par le bas quand on descend dans le menu, par le haut
+# sinon (avant : glissement horizontal, onglets en haut)
+function Show-PageTransition($Page, [double]$Dx) { Start-Transition $Page -Dy ([math]::Sign($Dx) * 14) -Ms 220 }
 # Dépliage / repliage (comme l'Expander de WinUI) : le contenu apparaît en glissant, le reste de la page se décale d'un coup
 function Set-Fold($El, [bool]$Open) {
     if ($Open) { $El.Visibility = 'Visible'; Start-Transition $El -Dy -8 -Ms 200 }

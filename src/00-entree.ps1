@@ -4,14 +4,23 @@ set "_OLIVM_SELF=%~f0"
 set "_OLIVM_HIDDEN=1"
 set "_OLIVM_EXE="
 set "_OLIVM_EXE_SHA256="
-start "" /min "%windir%\System32\conhost.exe" "%windir%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -Command "$global:_OlivMScriptPath=$env:_OLIVM_SELF; Invoke-Expression ([IO.File]::ReadAllText($env:_OLIVM_SELF, [Text.Encoding]::UTF8))"
+set "_OLIVM_SCRIPT_SHA256="
+set "PSModulePath=%windir%\System32\WindowsPowerShell\v1.0\Modules;%ProgramFiles%\WindowsPowerShell\Modules"
+start "" /min "%windir%\System32\conhost.exe" "%windir%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -Command "$global:_OlivMScriptPath=$env:_OLIVM_SELF; . ([scriptblock]::Create([IO.File]::ReadAllText($env:_OLIVM_SELF, [Text.Encoding]::UTF8)))"
 exit /b
 #>
 
 $AppVersion = '0.99.31'
 $BuildDate  = '2026-11-16 10:45'
+# libellé affiché : version bêta « 2.0.0-beta.1 » écrite « 2.0.0 bêta 1 »
+$AppVersionLabel = $AppVersion -replace '-beta\.(\d+)$', ' bêta $1'
 
 $SelfPath = if ($PSCommandPath) { $PSCommandPath } elseif ($global:_OlivMScriptPath) { $global:_OlivMScriptPath } else { $null }
+# variables de l'exe lanceur crues seulement pour le script écrit par le lanceur dans le dossier protégé : lancé autrement
+# (.cmd, copie .ps1), elles peuvent venir de HKCU\Environment (modifiable sans élévation) et désigner un exe quelconque
+if (-not $SelfPath -or -not [string]::Equals($SelfPath, (Join-Path $env:ProgramData 'Oliv_Maintenance\App\Oliv_Maintenance.ps1'), [StringComparison]::OrdinalIgnoreCase)) {
+    $env:_OLIVM_EXE = $null; $env:_OLIVM_EXE_SHA256 = $null
+}
 
 # Commande du processus relancé (administrateur, Windows PowerShell 5.1 64 bits, STA). Le script est relu dans son dossier
 # (souvent Téléchargements, modifiable sans élévation) : il n'est exécuté que si son empreinte SHA-256 est celle du fichier
@@ -21,7 +30,12 @@ $SelfPath = if ($PSCommandPath) { $PSCommandPath } elseif ($global:_OlivMScriptP
 function Get-RelaunchCommand([string]$Path) {
     $sha = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes($Path))).Replace('-', '')
     $q = [regex]::Replace($Path, ("['" + [char]0x2018 + [char]0x2019 + [char]0x201A + [char]0x201B + ']'), '$0$0')
-    '-NoProfile -STA -ExecutionPolicy Bypass -Command "$env:_OLIVM_HIDDEN=''1''; $global:_OlivMScriptPath=''{0}''; $b=[IO.File]::ReadAllBytes($global:_OlivMScriptPath); if ([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($b)).Replace(''-'','''') -ne ''{1}'') {{ [void](New-Object -ComObject WScript.Shell).Popup(''Oliv_Maintenance : le fichier a été modifié depuis son lancement, exécution refusée. Relancer l''''application.'',0,''Oliv_Maintenance'',16); exit 1 }}; Invoke-Expression ([Text.Encoding]::UTF8.GetString($b).TrimStart([char]65279))"' -f $q, $sha
+    # processus élevé : environnement relu dans le registre de l'utilisateur (HKCU\Environment, modifiable sans élévation).
+    # Modules de Windows seulement avant toute commande (un module déposé dans Documents\WindowsPowerShell\Modules remplaçait
+    # évaluation de texte ou création d'objet COM par cmdlet, exécutées en administrateur), variables de l'exe lanceur vidées (sinon un exe désigné par
+    # l'utilisateur devenait l'exe stable lancé en administrateur), aucune cmdlet avant le contrôle d'empreinte
+    $mp = "$env:windir\System32\WindowsPowerShell\v1.0\Modules;$env:ProgramFiles\WindowsPowerShell\Modules".Replace("'", "''")
+    '-NoProfile -STA -ExecutionPolicy Bypass -Command "$env:PSModulePath=''{2}''; $env:_OLIVM_EXE=$null; $env:_OLIVM_EXE_SHA256=$null; $env:_OLIVM_SCRIPT_SHA256=$null; $env:_OLIVM_HIDDEN=''1''; $global:_OlivMScriptPath=''{0}''; $b=[IO.File]::ReadAllBytes($global:_OlivMScriptPath); if ([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($b)).Replace(''-'','''') -ne ''{1}'') {{ [void][Activator]::CreateInstance([type]::GetTypeFromProgID(''WScript.Shell'')).Popup(''Oliv_Maintenance : le fichier a été modifié depuis son lancement, exécution refusée. Relancer l''''application.'',0,''Oliv_Maintenance'',16); exit 1 }}; . ([scriptblock]::Create([Text.Encoding]::UTF8.GetString($b).TrimStart([char]65279)))"' -f $q, $sha, $mp
 }
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 $need64  = [Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess
@@ -54,10 +68,10 @@ if ('é'.Length -ne 1) {
         if ([Text.Encoding]::Default.GetString($b) -cne $a.Extent.Text) {
             # texte lu en ANSI ici : lettres accentuées écrites par leur code
             $m = 'Oliv_Maintenance : le fichier a {0}t{0} modifi{0} depuis son lancement, ex{0}cution refus{0}e. Relancer l''application.' -f [char]0xE9
-            try { [void](New-Object -ComObject WScript.Shell).Popup($m, 0, 'Oliv_Maintenance', 16 + 0x40000 + 0x10000) } catch { $null = $_ }
+            try { [void][Activator]::CreateInstance([type]::GetTypeFromProgID('WScript.Shell')).Popup($m, 0, 'Oliv_Maintenance', 16 + 0x40000 + 0x10000) } catch { $null = $_ }
             return
         }
-        $global:_OlivMScriptPath = $SelfPath; Invoke-Expression ([Text.Encoding]::UTF8.GetString($b).TrimStart([char]65279))
+        $global:_OlivMScriptPath = $SelfPath; . ([scriptblock]::Create([Text.Encoding]::UTF8.GetString($b).TrimStart([char]65279)))
     }
     return
 }

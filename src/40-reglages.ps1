@@ -67,9 +67,10 @@ function Set-RowDisplay($R, $Value) {
         $R.Shown = "$Value"
         if ($R.DdText) {
             $R.DdText.Inlines.Clear(); $first = $true
-            # plus de 3 options (DNS...) : valeur en vigueur seule, liste complète dans le menu (ligne lisible en colonne étroite)
+            # plus de 3 options (DNS...) ou libellés longs (plan d'alimentation : plus de 30 caractères en tout) : valeur en
+            # vigueur seule, liste complète dans le menu (2.0 : avec la barre latérale, la ligne coupait le libellé du réglage)
             $vis = @($R.Tweak.Options | Where-Object { -not $_.H -or "$($_.V)" -eq "$Value" })
-            if ($vis.Count -gt 3) {
+            if ($vis.Count -gt 3 -or (($vis | ForEach-Object { "$($_.L)".Length } | Measure-Object -Sum).Sum -gt 30)) {
                 $o = @($vis | Where-Object { "$($_.V)" -eq "$Value" })[0]
                 $run = [Windows.Documents.Run]::new($(if ($o) { "$($o.L)" } else { "valeur $Value" })); $run.FontWeight = [Windows.FontWeights]::SemiBold
                 $run.SetResourceReference([Windows.Documents.TextElement]::ForegroundProperty, 'FgBrush'); $R.DdText.Inlines.Add($run)
@@ -125,7 +126,7 @@ function Show-ChoiceMenu($Btn) {
         $it.Background = [Windows.Media.Brushes]::Transparent; $it.Tag = @{ Row = $r; V = $o.V; Pop = $pop }
         $g = [Windows.Controls.StackPanel]::new(); $g.Orientation = 'Horizontal'
         $ck = New-Text $(if ($on) { [string][char]0xE73E } else { '' })
-        $ck.FontFamily = [Windows.Media.FontFamily]::new('Segoe MDL2 Assets')
+        $ck.FontFamily = [Windows.Media.FontFamily]::new('Segoe Fluent Icons, Segoe MDL2 Assets')
         $ck.FontSize = 12
         $ck.Width = 22
         $ck.VerticalAlignment = 'Center'
@@ -178,8 +179,9 @@ function Complete-TweakChange($R, $Want, $Now) {
     Set-RowDisplay $R $Now
     if ("$Now" -ne "$Want") {
         Write-UiLog ('{0} : écrit mais relu « {1} » (stratégie de groupe prioritaire ?)' -f $tw.Label, (Format-TweakValue $tw $Now)) 'WARN'
-        Set-Badge $R 'warn'
+        Set-Badge $R 'warn'; $R.LastResult = 'warn'
     } else {
+        $R.LastResult = 'ok'
         $fx = $EffectInfo[$eff].Idle; $fx = $fx.Substring(0, 1).ToLower() + $fx.Substring(1)
         Write-UiLog ('{0} : {1} - {2}' -f $tw.Label, (Format-TweakValue $tw $Now), $fx) 'OK'
         Add-SessionEvent 'Réglages' $tw.Label ('{0} > {1}' -f (Format-TweakValue $tw $R.Orig), (Format-TweakValue $tw $Now)) 'ok' $fx
@@ -193,23 +195,31 @@ function Complete-TweakChange($R, $Want, $Now) {
     }
     # nouvelle référence des réglages (comparaison de la prochaine ouverture, 81z-surveillance-reglages.ps1)
     try { Update-TweakReference @("$($tw.Id)") } catch { Write-Ignored 'Réglages de référence' $_ }
+    # réglage porté par un service (Windows Search, télémétrie...) : liste des services à relire à sa prochaine ouverture
+    if ("$($tw.Set)" -match '(?i)Service\b|sc\.exe') { $SvcUI.Fresh = $false }
+    # bilan des recommandations recalculé (avant : resté sur l'ancienne valeur pour un réglage de stratégie locale, terminé
+    # plus tard par Update-GpRow)
+    try { Request-RecSummary } catch { Write-Ignored 'Bilan des réglages' $_ }
 }
 function Invoke-TweakChange($R, $Want) {
     Write-PerfMark 'tweak' "$($R.Tweak.Id)"; Write-PerfIdle 'tweak-idle' "$($R.Tweak.Id)"
     $tw = $R.Tweak
     # serveurs DNS : appliqués en arrière-plan, état « en cours » sur la ligne et bandeau d'activité, fin dans $BgJobDone['Dns']
+    # résultat lu par les restaurations groupées (rétablir, instantané, usine, import) : ok, warn (relu différent), wait
+    # (stratégie de groupe ou DNS en cours), error
+    $R.LastResult = 'wait'
     if ($tw.Id -eq 'DnsProvider') {
         # changement déjà en cours : demande refusée sans toucher à la ligne suivie ni au bandeau (avant : ligne perdue,
         # pastille « Erreur » même si le 1er changement réussissait)
         if ($BgJobs.ContainsKey('Dns')) { $R.Staged = $null; Set-RowDisplay $R $R.Current; Show-Info 'Un changement des serveurs DNS est déjà en cours : attendre sa fin avant d''en demander un autre.'; Update-PendingBar; return }
         try { $R.Staged = $null; $DnsUI.Row = $R; Set-Badge $R 'wait'; Set-DnsProvider "$Want" }
-        catch { $DnsUI.Row = $null; Write-UiLog ('{0} : {1}' -f $tw.Label, $_.Exception.Message) 'ERROR'; Set-Badge $R 'error'; Remove-BgActivity 'Dns' }
+        catch { $DnsUI.Row = $null; $R.LastResult = 'error'; Write-UiLog ('{0} : {1}' -f $tw.Label, $_.Exception.Message) 'ERROR'; Set-Badge $R 'error'; Remove-BgActivity 'Dns' }
         Update-PendingBar; return
     }
     try {
-        $GpState.Started = $false
+        $GpState.Started = $false; $GpState.Batch = [guid]::NewGuid().ToString('N')
         $TweakFx.Effect = $null
-        Set-TweakValue $tw $Want
+        try { Set-TweakValue $tw $Want } finally { $GpState.Batch = $null }
         $R.FxOnce = $TweakFx.Effect; $TweakFx.Effect = $null
         $now = Get-TweakValue $tw
         $R.Staged = $null
@@ -220,12 +230,22 @@ function Invoke-TweakChange($R, $Want) {
             Set-Badge $R 'wait'
         } else { Complete-TweakChange $R $Want $now }
     } catch {
+        $R.LastResult = 'error'
         Write-UiLog ('{0} : {1}' -f $tw.Label, $_.Exception.Message) 'ERROR'
         $R.Staged = $null
         try { $R.Current = Get-TweakValue $tw; Set-RowDisplay $R $R.Current } catch { Write-Ignored "Lecture du réglage « $($tw.Label) »" $_ }
         Set-Badge $R 'error'
     }
     Update-PendingBar
+}
+# changements groupés : bilan au Journal (réussis, en échec avec leur nom) ; renvoie les lignes en échec ou relues différentes
+function Write-TweakBatchResult($Diff, [string]$What) {
+    $bad = @($Diff | Where-Object { $_.R.LastResult -in 'error', 'warn' })
+    $ok = @($Diff).Count - $bad.Count
+    if ($bad.Count) {
+        Write-UiLog ('{0} : {1} {2}, {3} en échec ou non pris en compte ({4}).' -f $What, $ok, (Get-Plural $ok 'réglage appliqué' 'réglages appliqués'), $bad.Count, ((@($bad | ForEach-Object { $_.R.Tweak.Label })) -join ', ')) 'WARN'
+    } else { Write-UiLog ('{0} : {1} {2}.' -f $What, $ok, (Get-Plural $ok 'réglage appliqué' 'réglages appliqués')) 'OK' }
+    , $bad
 }
 function Update-GpRow {
     foreach ($r in @($GpRows)) {
@@ -243,6 +263,8 @@ function Set-Staged($R, $Want) {
         $R.Staged = $Want
         Set-Badge $R 'staged'
     }
+    # pastille de la ligne cliquée tout de suite ; bilan de l'onglet et des autres lignes regroupé (Request-RecSummary)
+    try { Update-RowMeta $R } catch { Write-Ignored 'Ligne de réglage' $_ }
     # sélection groupée (recommandations) : compteurs recalculés une seule fois à la fin (revue 1.20.16, P-05 : avant, un
     # recomptage de toutes les lignes par réglage sélectionné)
     if (-not $script:StageBatch) { Update-ApplyButton }
@@ -258,25 +280,40 @@ function Update-Footer {
     $run = [bool]$Sync.Running -or $oem
     # sélection présente : bouton Appliquer gardé pendant une tâche (réglages appliqués tout de suite, nettoyage et
     # désinstallation mis en file d'attente ; avant : bouton masqué, rien ne pouvait être ajouté à la file)
-    $sel = [int]$Sync.SelCount -gt 0 -and $Sync.CurPage -notin 'Info', 'Settings'
+    # 2.0 b36 : seulement là où se prépare une sélection (réglages, Maintenance) ; avant : « Appliquer la sélection (3) »
+    # aussi sur Applications, Services, Réseau..., sans rapport avec la page
+    $sel = [int]$Sync.SelCount -gt 0 -and $Sync.CurPage -in 'Perf', 'Perso', 'Secu', 'Maint'
     $keep = (-not $run) -and [bool]$Sync.FooterKeep
     $set = { param($el, [bool]$on) $v = $(if ($on) { 'Visible' } else { 'Collapsed' }); if ("$($el.Visibility)" -ne $v) { $el.Visibility = $v } }
-    # onglets de réglages : pied de page toujours là pour « Appliquer les recommandations », même sans sélection
+    # onglets de réglages : pied de page toujours là (« Appliquer la sélection » et ce qui attend), même sans sélection
     $rec = $Sync.CurPage -in 'Perf', 'Perso', 'Secu'
-    & $set $Ui.Footer ($run -or $sel -or $keep -or $rec)
+    # opérations en arrière-plan (95-activites) : pied de page affiché sur tous les onglets tant qu'il y en a
+    $act = [bool]($Ui.FooterActs -and $Ui.FooterActs.Children.Count)
+    & $set $Ui.Footer ($run -or $sel -or $keep -or $rec -or $act)
     & $set $Ui.RunBtn ($sel -or ($rec -and -not $run))
-    if ($Ui.RecBtn) { & $set $Ui.RecBtn $rec }
     # Interrompre : tâches du worker seulement (une installation constructeur, BIOS compris, ne s'interrompt pas)
     & $set $Ui.StopBtn ([bool]$Sync.Running)
     & $set $Ui.AutoReboot ($run -and [bool]$Sync.RebootPossible)
     & $set $Ui.FooterStatus ($run -or $keep)
     & $set $Ui.FooterClose $keep
+    # 2.0 b13 (maquette) : sur les onglets de réglages, ce qui attend « Appliquer » écrit à côté du bouton, et « Annuler les
+    # changements » quand il y en a (avant : bouton grisé seul, sans dire comment préparer un changement)
+    $hint = $rec -and -not $run -and -not $keep
+    # 2.0 b36 : réglages seulement (avant : cases du nettoyage comptées comme « changements », et décochées par « Annuler
+    # les changements ») ; cases du nettoyage cochées signalées à part, puisque « Appliquer la sélection » les lance aussi
+    $nSt = [int]$Sync.SelStaged; $nCl = [int]$Sync.SelClean
+    & $set $Ui.SelHint $hint; & $set $Ui.UndoSelBtn ($hint -and $nSt -gt 0)
+    if ($hint) {
+        $n = $nSt
+        $ht = Format-SelHint $nSt $nCl
+        if ($Ui.SelHint.Text -ne $ht) { $Ui.SelHint.Text = $ht; $Ui.SelHint.FontWeight = $(if ($n) { [Windows.FontWeights]::SemiBold } else { [Windows.FontWeights]::Normal }); $Ui.SelHint.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $(if ($n) { 'WarnFgBrush' } else { 'MutedBrush' })) }
+    }
     $m = New-Thickness $(if ($sel -or $rec) { 0 } else { 14 }) 10 8 10
     if ("$($Ui.StopBtn.Margin)" -ne "$m") { $Ui.StopBtn.Margin = $m }
     # sans bouton à gauche : même marge que le contenu des pages
     $sm = New-Thickness $(if ($sel -or $run -or $rec) { 10 } else { 20 }) 12 16 12
     if ("$($Ui.FooterStatus.Margin)" -ne "$sm") { $Ui.FooterStatus.Margin = $sm }
-    # pendant une tâche : barre cliquable (ouvre la fenêtre Logiciels ou l'onglet Journal, voir 87-logiciels.ps1)
+    # pendant une tâche : barre cliquable (ouvre la fenêtre Logiciels ou l'onglet Journal, voir 87c-logiciels-actions.ps1)
     $soft = $run -and $Sync.Selected -contains 'SoftUpgrade'
     $tip = $(if ($soft) { 'Afficher la mise à jour des logiciels' } elseif ($run) { 'Afficher le détail dans le Journal' } else { $null })
     if ("$($Ui.FooterStatus.ToolTip)" -ne "$tip") {
@@ -285,25 +322,27 @@ function Update-Footer {
         $Ui.FooterStatus.Background = [Windows.Media.Brushes]::Transparent
     }
 }
+# texte du pied des onglets de réglages : réglages préparés, puis nettoyage coché (lancé aussi par « Appliquer la sélection »)
+function Format-SelHint([int]$Staged, [int]$Clean) {
+    $t = $(if ($Staged) { '{0} {1} · les réglages d''avant sont gardés en instantané' -f $Staged, (Get-Plural $Staged 'changement à appliquer' 'changements à appliquer') } else { 'Aucun changement en attente · cliquer un interrupteur pour préparer un changement' })
+    if ($Clean) { $t += ' · + {0} {1} du nettoyage (Maintenance)' -f $Clean, (Get-Plural $Clean 'élément coché' 'éléments cochés') }
+    $t
+}
 function Update-ApplyButton {
     $nStaged = @(Get-StagedRow).Count
     $nClean  = 0
     if ($CleanUI -and $CleanUI.Count) { $nClean = @(Get-CleanSelection).Count }
-    $nAppx = @(Get-AppxChecked).Count
-    $n = $nStaged + $nClean + $nAppx
-    # libellé selon le contenu : uniquement du nettoyage -> Nettoyer ; uniquement des applications -> Désinstaller ; sinon Appliquer
-    if ($nAppx -and -not $nStaged -and -not $nClean) {
-        $Ui.RunBtn.Content = $(if ($Resp.Short) { 'Désinstaller' } elseif ($nAppx -eq 1) { 'Désinstaller l''application sélectionnée' } else { "Désinstaller les $nAppx applications sélectionnées" })
-    } else {
-        $verb = $(if ($nClean -and -not $nStaged) { 'Nettoyer' } else { 'Appliquer' })
-        $lbl = $(if ($Resp.Short) { $verb } else { "$verb la sélection" })
-        $Ui.RunBtn.Content = $(if ($n) { "$lbl ($n)" } else { $lbl })
-    }
-    # pendant une tâche : réglages appliqués tout de suite, nettoyage et désinstallation mis en file d'attente
+    $n = $nStaged + $nClean
+    # libellé selon le contenu : uniquement du nettoyage -> Nettoyer ; sinon Appliquer
+    $verb = $(if ($nClean -and -not $nStaged) { 'Nettoyer' } else { 'Appliquer' })
+    $lbl = $(if ($Resp.Short) { $verb } else { "$verb la sélection" })
+    $Ui.RunBtn.Content = $(if ($n) { "$lbl ($n)" } else { $lbl })
+    # pendant une tâche : réglages appliqués tout de suite, nettoyage mis en file d'attente
     $Ui.RunBtn.IsEnabled  = $n -gt 0
     $Ui.RunBtn.ToolTip = $(if ($Sync.Running -and $n) { 'Une tâche est en cours : nettoyage et désinstallation seront mis en file d''attente' } elseif (-not $n) { 'Aucun élément sélectionné' } else { $null })
-    $Sync.SelCount = $n
+    $Sync.SelCount = $n; $Sync.SelStaged = $nStaged; $Sync.SelClean = $nClean
     try { Update-TabBadge } catch { Write-Ignored 'Compteurs des onglets' $_ }
+    Request-RecSummary
     Update-Footer
 }
 
@@ -495,6 +534,7 @@ function Add-TweakCardCore([string]$Page, $LeftPanel, $RightPanel, [string[]]$Ri
         if (-not $list.Count) { continue }
         $c = New-Card $grp '' $info.Glyph
         if ($grp -eq 'Intelligence artificielle') { Add-LocalAiInfo $c.Body }
+        $cardRows = [Collections.ArrayList]::new()
         foreach ($tw in $list) {
             # réglages absents de cette version de Windows déjà écartés par le filtre MinBuild : toujours disponibles ici
             $desc = ''
@@ -526,25 +566,40 @@ function Add-TweakCardCore([string]$Page, $LeftPanel, $RightPanel, [string[]]$Ri
             if ($null -ne $r.Orig) { Set-RowDisplay $r $r.Orig }
             Restore-PendingRow $r $r.Key
             [void]$c.Body.Children.Add($r.Row)
-            [void]$TweakRows.Add($r)
+            [void]$TweakRows.Add($r); [void]$cardRows.Add($r)
         }
         Add-Spacer $c.Body; Add-EffectHeader $c
+        Add-CardRecButton $c $cardRows
         if ($RightGroups -contains $grp) { [void]$RightPanel.Children.Add($c.Card) } else { [void]$LeftPanel.Children.Add($c.Card) }
     }
 }
 
 
+# 2.0 b13 : titre du bandeau selon l'action la plus forte qui reste à faire
+function Format-PendingTitle([int]$E, [int]$L, [int]$R) {
+    $n = $E + $L + $R
+    $what = $(if ($R) { 'Redémarrage du poste' } elseif ($L) { 'Déconnexion' } else { 'Redémarrage de l''Explorateur' })
+    '{0} nécessaire pour {1} {2}' -f $what, $n, $(if ($n -gt 1) { 'réglages' } else { 'réglage' })
+}
 function Update-PendingBar {
     $counts = @{}
     foreach ($r in @($TweakRows) + @($StartupRows)) {
         if ($r.Pending -and $EffectInfo[$r.Pending].Bar) { $counts[$r.Pending] = 1 + [int]$counts[$r.Pending] }
     }
+    # nombre de réglages « au redémarrage » changé : état du redémarrage de l'Accueil recalculé (cache de 20 s)
+    if ([int]$counts.R -ne [int]$Sync.PendingR) { $Sync.PendingR = [int]$counts.R; $Sync.RebootState = $null }
+    # 2.0 b33 : redémarrage programmé par l'application : réglages « au redémarrage » annoncés dans son compte à rebours
+    # (Update-RebootCountdown), plus ici (avant : « Redémarrage du poste nécessaire » en orange juste au-dessus de
+    # « Redémarrage du poste dans 1 h 05 »)
+    if (Test-RebootPlanned) { [void]$counts.Remove('R') }
+    try { Update-RebootCountdown } catch { Write-Ignored 'Compte à rebours du redémarrage' $_ }
     if ($counts.Count -eq 0) { $Ui.PendingBar.Visibility = 'Collapsed'; return }
+    $Ui.PendingTitle.Text = Format-PendingTitle ([int]$counts.E) ([int]$counts.L) ([int]$counts.R)
     $parts = @()
-    if ($counts.E) { $parts += "redémarrer l'Explorateur ($($counts.E))" }
-    if ($counts.L) { $parts += "déconnecter l'utilisateur ($($counts.L))" }
-    if ($counts.R) { $parts += "redémarrer le poste ($($counts.R))" }
-    $Ui.PendingText.Text = 'Changements en attente : ' + ($parts -join '  ·  ')
+    if ($counts.R) { $parts += '{0} {1} au redémarrage du poste' -f [int]$counts.R, (Get-Plural ([int]$counts.R) 'réglage' 'réglages') }
+    if ($counts.L) { $parts += '{0} {1} à la reconnexion' -f [int]$counts.L, (Get-Plural ([int]$counts.L) 'réglage' 'réglages') }
+    if ($counts.E) { $parts += '{0} {1} au redémarrage de l''Explorateur (quelques secondes, rien ne se ferme)' -f [int]$counts.E, (Get-Plural ([int]$counts.E) 'réglage' 'réglages') }
+    $Ui.PendingText.Text = 'Appliqué, prend effet : ' + ($parts -join '  ·  ')
     $Ui.PendingExplorer.Visibility = $(if ($counts.E) { 'Visible' } else { 'Collapsed' })
     $Ui.PendingLogoff.Visibility   = $(if ($counts.L) { 'Visible' } else { 'Collapsed' })
     $Ui.PendingReboot.Visibility   = $(if ($counts.R) { 'Visible' } else { 'Collapsed' })
@@ -707,7 +762,9 @@ function Get-RegExportPath([string]$Reg) {
 function Remove-StartupEntry($Entry) {
     $bak = Get-LogPath 'Demarrage'
     [void][IO.Directory]::CreateDirectory($bak)
-    $stamp = '{0:yyyyMMdd-HHmmss}' -f (Get-Date)
+    # horodatage à la milliseconde : deux entrées de même nom (« OneDrive » dans Run utilisateur et machine) supprimées dans
+    # la même seconde écrasaient la sauvegarde de la première, plus restaurable
+    $stamp = '{0:yyyyMMdd-HHmmss-fff}' -f (Get-Date)
     $safe = ($Entry.Name -replace '[\\/:*?"<>|]', '_')
     $appr = @()
     $ak = Open-RegKey $Entry.Approved
@@ -780,23 +837,13 @@ function Update-StartupList {
     foreach ($r in $StartupRows) { if ($null -ne $r.Staged) { $keep[$r.Key] = $r.Staged } }
     $StartupList.Children.Clear()
     $StartupRows.Clear()
-    # Oliv_Maintenance lui-même : tâche planifiée (absente des listes de démarrage de Windows), réglage appliqué tout de suite
-    $ra = New-SettingRow 'Oliv_Maintenance' ('Tâche planifiée \Oliv_Maintenance\{0}  ·  ouverture de session, sans demande d''autorisation' -f $AutoTaskName) 'Lancement de l''application à l''ouverture de session. Windows ne montre pas cette tâche dans le Gestionnaire des tâches (onglet Démarrage) : elle se règle ici, dans Paramètres > Démarrage et raccourcis, ou par clic droit sur l''icône de la zone de notification.' 'I'
+    # 2.0 b36 : plus de ligne Oliv_Maintenance (lancement à l'ouverture de session : Paramètres > Général et menu de la zone
+    # de notification ; avant : aussi ici, mélangé aux applications de Windows)
     $imp = @{}; try { $imp = Get-StartupImpactMap } catch { Write-Ignored 'Impact au démarrage' $_ }
-    # impact de l'application elle-même : lanceur Oliv_Maintenance_<version>.exe, toutes versions confondues
-    $ia = @($imp.Keys | Where-Object { $_ -like 'oliv_maintenance*.exe' } | ForEach-Object { $imp[$_] } | Sort-Object N -Descending)[0]
-    $ra.BadgeText.Text = $(if ($ia) { "Impact $($ia.Level.ToLower())" } else { 'Impact non mesuré' })
-    $bk = $(if ($ia) { switch ($ia.Level) { 'Élevé' { 'ErrFgBrush' } 'Moyen' { 'WarnFgBrush' } default { 'OkFgBrush' } } } else { 'MutedBrush' })
-    $ra.Badge.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, $bk); $ra.BadgeText.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $bk)
-    $ra.Badge.ToolTip = $(if ($ia) { 'Mesuré par Windows aux dernières ouvertures de session : {0} ms de processeur, {1} lus ou écrits sur le disque.' -f $ia.CpuMs, (Format-SizeUi $ia.Disk) } else { 'Windows n''a pas de mesure pour l''application aux dernières ouvertures de session.' })
-    $ta = New-Toggle ([bool](Get-AutoStartTask))
-    $ta.Add_Click({ param($s, $e) if (-not (Switch-AutoStart ([bool]$s.IsChecked))) { $s.IsChecked = -not $s.IsChecked } })
-    [void]$ra.Host.Children.Add($ta); $AutoRowUI.Toggle = $ta
-    [void]$StartupList.Children.Add($ra.Row)
     $entries = @(Get-StartupEntry)
     if ($StartupSort -eq 'Etat') { $entries = @($entries | Sort-Object @{ Expression = { $_.Enabled }; Descending = $true }, Name) }
     if ($entries.Count -eq 0) {
-        $t = New-Text 'Aucune entrée.'; $t.Margin = New-Thickness 50 8 16 8
+        $t = New-Text 'Aucune application ne se lance à l''ouverture de session.' 'Muted'; $t.Margin = New-Thickness 50 8 16 8
         [void]$StartupList.Children.Add($t); return
     }
     # 4 entrées affichées, les suivantes dans un panneau déplié par « Afficher tout (N) »
@@ -1012,27 +1059,25 @@ function Start-RdpFirewall([bool]$On) {
 }
 
 # ---------- « Appliquer les recommandations » : sélection d'un coup des réglages selon leur pastille ($TweakRec), valeur
-# conseillée de $TweakRecValue, sur les onglets Système, Personnalisation et Sécurité (pages construites). Rien n'est
-# écrit : les lignes passent en « à appliquer » et la confirmation habituelle d'« Appliquer la sélection » liste tout
-function Show-RecMenu($Btn) {
+# conseillée de $TweakRecValue, sur l'onglet affiché. Rien n'est écrit : les lignes passent en « à appliquer » et la
+# confirmation habituelle d'« Appliquer la sélection » liste tout.
+# 2.0 b36 : onglet affiché seulement (avant : les 3 onglets, alors que le bilan au-dessus du bouton ne compte que le sien) ;
+# plus d'option « besoins précis (rouges) » (décision d'Olivier : une ligne rouge dit de ne la changer que pour un besoin
+# précis) ; plus d'« Annuler la sélection en attente » (même action que « Annuler les changements » du pied de page)
+function Show-RecMenu($Btn, [string]$Page) {
     Write-PerfMark 'win' 'RecMenu'; Write-PerfIdle 'win-idle' 'RecMenu'
     if (-not $Lazy.Done) { New-DeferredPage }
     # au-dessus du bouton : marge transparente de 12 px sous le cadre (place de l'ombre, modèle des menus) compensée, menu
     # à 4 px du bouton (avant : il flottait 12 px au-dessus)
     $cm = [Windows.Controls.ContextMenu]::new(); $cm.PlacementTarget = $Btn; $cm.Placement = 'Top'; $cm.VerticalOffset = 8
-    foreach ($o in @(@('Recommandé (pastilles vertes)', @('V')), @('Recommandé et selon l''usage (vertes et orange)', @('V', 'O')), @('Tout, besoins précis compris (vertes, orange et rouges)', @('V', 'O', 'R')))) {
-        $n = @(Get-RecTarget $o[1]).Count; $tot = @(Get-RecTarget $o[1] -All).Count
+    foreach ($o in @(@('Conseillé (pastilles vertes)', @('V')), @('Conseillé et selon l''usage (vertes et orange)', @('V', 'O')))) {
+        $n = @(Get-RecTarget $o[1] -Page $Page).Count; $tot = @(Get-RecTarget $o[1] -All -Page $Page).Count
         # 0 à changer = tous les réglages de ces pastilles sont déjà à la valeur conseillée sur ce poste (dit clairement)
-        $mi = [Windows.Controls.MenuItem]::new(); $mi.Tag = $o[1]; $mi.IsEnabled = $n -gt 0
+        $mi = [Windows.Controls.MenuItem]::new(); $mi.Tag = @{ L = $o[1]; P = $Page }; $mi.IsEnabled = $n -gt 0
         $mi.Header = $(if ($n) { '{0}  ·  {1} à changer sur {2}' -f $o[0], $n, $tot } else { '{0}  ·  déjà appliqué ({1} sur {1})' -f $o[0], $tot })
-        $mi.Add_Click({ param($s, $e) Select-RecLevel @($s.Tag) })
+        $mi.Add_Click({ param($s, $e) Select-RecLevel @($s.Tag.L) $s.Tag.P })
         [void]$cm.Items.Add($mi)
     }
-    [void]$cm.Items.Add([Windows.Controls.Separator]::new())
-    $n = @(Get-StagedRow).Count + @(Get-CleanSelection).Count + @(Get-AppxChecked).Count
-    $mi = [Windows.Controls.MenuItem]::new(); $mi.Header = $(if ($n) { 'Annuler la sélection en attente  ·  {0} {1}' -f $n, (Get-Plural $n 'élément' 'éléments') } else { 'Annuler la sélection en attente' }); $mi.IsEnabled = $n -gt 0
-    $mi.Add_Click({ Clear-StagedSelection })
-    [void]$cm.Items.Add($mi)
     $cm.IsOpen = $true
 }
 # avertissements des réglages désactivés qui suppriment des données de l'utilisateur ($TweakDataLoss : Recall), pour les
@@ -1041,10 +1086,12 @@ function Get-TweakDataLossLine($Diff) {
     foreach ($d in @($Diff)) { $id = "$($d.R.Tweak.Id)"; if ($id -and $TweakDataLoss.ContainsKey($id) -and "$($d.V)" -eq 'False') { $TweakDataLoss[$id] } }
 }
 # lignes de réglage à changer pour ces niveaux : valeur conseillée connue et différente de la valeur actuelle
-function Get-RecTarget([string[]]$Levels, [switch]$All) {
+# $Page : onglet (Perf, Secu, Perso), vide = tous
+function Get-RecTarget([string[]]$Levels, [switch]$All, [string]$Page) {
     foreach ($r in @($TweakRows)) {
         # ligne affichée seulement pour retirer une valeur sans effet (Leftover) : jamais réécrite par les recommandations
         if (-not $r.Tweak -or -not $r.Enabled -or $r.Leftover) { continue }
+        if ($Page -and "$($r.Tweak.Page)" -ne $Page) { continue }
         $id = "$($r.Tweak.Id)"
         if ($TweakRec[$id] -notin $Levels -or -not $TweakRecValue.ContainsKey($id)) { continue }
         $v = $TweakRecValue[$id]
@@ -1052,33 +1099,34 @@ function Get-RecTarget([string[]]$Levels, [switch]$All) {
         if ($All -or "$v" -ne "$($r.Current)") { @{ Row = $r; V = $v } }
     }
 }
-function Select-RecLevel([string[]]$Levels) {
+function Select-RecLevel([string[]]$Levels, [string]$Page) {
     Write-PerfMark 'rec' ($Levels -join ','); Write-PerfIdle 'rec-idle' ($Levels -join ',')
-    $t = @(Get-RecTarget $Levels)
+    $t = @(Get-RecTarget $Levels -Page $Page)
     if (-not $t.Count) { Show-Toast 'Rien à changer : ces réglages sont déjà comme conseillé'; return }
     $script:StageBatch = $true
     try { foreach ($x in $t) { Set-RowDisplay $x.Row $x.V; Set-Staged $x.Row $x.V } } finally { $script:StageBatch = $false; Update-ApplyButton }
-    $lbl = $(if ($Levels -contains 'R') { 'tout' } elseif ($Levels -contains 'O') { 'vertes et orange' } else { 'vertes' })
+    $lbl = $(if ($Levels -contains 'O') { 'vertes et orange' } else { 'vertes' })
     Write-UiLog ('Recommandations ({0}) : {1} {2} en attente, à valider par « Appliquer la sélection ».' -f $lbl, $t.Count, (Get-Plural $t.Count 'réglage' 'réglages')) 'APP'
     Show-Toast ('{0} {1} : valider par « Appliquer la sélection »' -f $t.Count, (Get-Plural $t.Count 'réglage sélectionné' 'réglages sélectionnés'))
 }
-$Ui.RecBtn.Add_Click({ param($s, $e) Show-RecMenu $s })
+$Ui.UndoSelBtn.Add_Click({ Clear-StagedSelection -SettingsOnly })
 # « Annuler la sélection en attente » : tout ce qui serait appliqué par « Appliquer la sélection » est retiré pour de bon
 # (réglages et applications au démarrage remis à leur valeur actuelle, cases du nettoyage et des applications décochées),
 # vérifié ensuite : le bouton du bas repasse à « Appliquer la sélection » grisé
-function Clear-StagedSelection {
+# -SettingsOnly : « Annuler les changements » du pied des onglets de réglages, réglages seulement (le nettoyage coché reste)
+function Clear-StagedSelection([switch]$SettingsOnly) {
     $n = 0
     foreach ($r in @(Get-StagedRow)) {
         $r.Staged = $null; $n++
         try { Set-RowDisplay $r $r.Current } catch { Write-Ignored 'Annulation de la sélection (affichage)' $_ }
         Set-Badge $r $(if ($r.Pending) { 'pending' } elseif ($r.BadgeState) { $r.BadgeState } else { 'idle' })
     }
-    foreach ($k in @(Get-CleanSelection)) { $CleanUI[$k].Check.IsChecked = $false; $n++ }
+    if (-not $SettingsOnly) { foreach ($k in @(Get-CleanSelection)) { $CleanUI[$k].Check.IsChecked = $false; $n++ } }
     if ($GroupUI) { foreach ($g in @($GroupUI.Keys)) { try { Update-GroupState $g } catch { Write-Ignored 'Annulation de la sélection (nettoyage)' $_ } } }
-    foreach ($a in @(Get-AppxChecked)) { $a.Tag.Check.IsChecked = $false; $n++ }
     try { Update-CleanSummary } catch { Write-Ignored 'Annulation de la sélection (résumé du nettoyage)' $_ }
     Update-ApplyButton
-    $left = @(Get-StagedRow).Count + @(Get-CleanSelection).Count + @(Get-AppxChecked).Count
+    $left = @(Get-StagedRow).Count + $(if ($SettingsOnly) { 0 } else { @(Get-CleanSelection).Count })
     if ($left) { Write-UiLog ("Annulation de la sélection : $left " + (Get-Plural $left 'élément encore sélectionné.' 'éléments encore sélectionnés.')) 'WARN'; Show-Toast 'Sélection incomplètement annulée (voir le Journal)' $false }
+    elseif ($SettingsOnly) { Write-UiLog ('Changements annulés : {0} {1} remis à leur valeur actuelle.' -f $n, (Get-Plural $n 'réglage' 'réglages')) 'APP'; Show-Toast 'Changements annulés : réglages inchangés' }
     else { Write-UiLog ('Sélection annulée : {0} {1} retiré{2}, rien ne sera appliqué.' -f $n, (Get-Plural $n 'élément' 'éléments'), $(if ($n -gt 1) { 's' } else { '' })) 'APP'; Show-Toast 'Sélection annulée : rien ne sera appliqué' }
 }

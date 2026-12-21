@@ -105,42 +105,131 @@ public static class CpuTemp {
             throw new Exception(fn + " : erreur " + Marshal.GetLastWin32Error());
         long[] o = new long[ret / 8]; Buffer.BlockCopy(outB, 0, o, 0, (int)(o.Length * 8)); return o;
     }
-    // °C par cœur (NaN : cœur absent ou désactivé) ; null si version de table non prise en charge
-    public static double[] ReadCores(byte[] module) {
+    // version de table inconnue : emplacement des températures trouvé par Find (PmIdx, PmLen), gardé pour la session ;
+    // revérifié à chaque lecture (3 lectures invraisemblables de suite : nouvelle recherche)
+    static int PmIdx = -1, PmLen = 0, PmBad = 0;
+    // emplacements actifs relevés à la détection (cœur en sommeil profond lu plus tard à 0 W et 0 V : gardé, noms non décalés)
+    static bool[] PmOn;
+    public static bool PmAuto;
+    // table PM lue (flottants) ; taille connue pour les versions répertoriées, sinon la plus grande lecture acceptée
+    static float[] ReadPm() {
+        // première mise à jour après l'ouverture parfois refusée (erreur 1359, SMU occupé) : 2e essai 50 ms plus tard
+        try { Exec(S, "ioctl_update_pm_table", new long[0], 0); }
+        catch { System.Threading.Thread.Sleep(50); Exec(S, "ioctl_update_pm_table", new long[0], 0); }
+        long[] rd = null;
+        if (PmSize > 0) rd = Exec(S, "ioctl_read_pm_table", new long[0], (int)((PmSize + 7) / 8));
+        else {
+            foreach (int sz in new int[] { 0x1000, 0xC00, 0x800, 0x600, 0x400 }) {
+                try { rd = Exec(S, "ioctl_read_pm_table", new long[0], sz / 8); if (rd.Length > 0) { PmSize = (uint)(rd.Length * 8); break; } } catch { rd = null; }
+            }
+            if (rd == null) throw new Exception("table PM 0x" + PmVer.ToString("X6") + " illisible");
+        }
+        float[] t = new float[rd.Length * 2]; Buffer.BlockCopy(rd, 0, t, 0, rd.Length * 8);
+        return t;
+    }
+    static bool Opened(byte[] module) {
+        if (S != null && !S.IsInvalid && !S.IsClosed) return true;
+        SafeFileHandle h = Open();
+        if (h.IsInvalid) { SmuDiag = "pilote PawnIO non ouvrable"; return false; }
+        uint r0;
+        if (!DeviceIoControl(h, LOAD, module, (uint)module.Length, null, 0, out r0, IntPtr.Zero)) { SmuDiag = "module SMU refusé (erreur " + Marshal.GetLastWin32Error() + ")"; h.Dispose(); return false; }
+        // échec de la résolution : handle fermé tout de suite (plus de handle perdu jusqu'au finaliseur)
+        long[] rv;
+        try { rv = Exec(h, "ioctl_resolve_pm_table", new long[0], 2); if (rv.Length < 1) throw new Exception("table PM : réponse vide"); }
+        catch { h.Dispose(); throw; }
+        PmVer = (uint)rv[0];
+        switch (PmVer) {
+            case 0x380904: PmSize = 0x5A4; break; case 0x380905: PmSize = 0x5D0; break;
+            case 0x380804: PmSize = 0x8A4; break; case 0x380805: PmSize = 0x8F0; break;
+            default: PmSize = 0; break;
+        }
+        PmIdx = -1; PmLen = 0; PmBad = 0; PmOn = null;
+        S = h;
+        return true;
+    }
+    // Recherche des températures par cœur dans une table PM de version inconnue. Toutes les tables des Ryzen (Zen 2 à Zen 5,
+    // bureau et portables, d'après ryzen_monitor, ryzen_smu et ZenStates) rangent les mesures par cœur en blocs consécutifs
+    // de même longueur (nombre d'emplacements de cœurs) : puissance (W), tension (V), température (°C), puis fréquences...
+    // Bloc retenu : le premier triplet puissance / tension / température vraisemblable dont le nombre d'emplacements actifs
+    // égale le nombre de cœurs, et dont les températures encadrent Tctl (moyenne au plus Tctl + 5, maximum au plus Tctl + 8,
+    // moyenne au moins Tctl - 30). Emplacement vide (cœur absent ou désactivé) : puissance et tension à 0, sa température
+    // pouvant rester renseignée (Ryzen AI 300, table 0x650007 : 8 emplacements, 6 cœurs, températures aux indices 602 à 609)
+    // Renvoie l'indice du bloc des températures, ou -1 ; len = longueur des blocs
+    public static int Find(float[] t, int cores, double tctl, out int len) {
+        len = 0;
+        int[] lens = new int[] { cores, 8, 16, 12, 6, 4, 10, 24, 32 };
+        for (int li = 0; li < lens.Length; li++) {
+            int L = lens[li];
+            if (L < 2 || L < cores) continue;
+            bool dup = false; for (int k = 0; k < li; k++) if (lens[k] == L) dup = true;
+            if (dup) continue;
+            for (int i = 0; i + 3 * L <= t.Length; i++) {
+                int act = 0; bool ok = true; double sum = 0, max = 0;
+                for (int j = 0; j < L; j++) {
+                    double p = t[i + j], v = t[i + L + j], c = t[i + 2 * L + j];
+                    if (v == 0 && p == 0) continue;
+                    if (!(c >= 15 && c <= 115) || !(v >= 0.15 && v <= 1.75) || !(p >= 0 && p <= 80)) { ok = false; break; }
+                    act++; sum += c; if (c > max) max = c;
+                }
+                if (!ok || act < 2 || (cores > 0 && act != cores)) continue;
+                double avg = sum / act;
+                if (!double.IsNaN(tctl) && (avg > tctl + 5 || avg < tctl - 30 || max > tctl + 8)) continue;
+                len = L; return i + 2 * L;
+            }
+        }
+        return -1;
+    }
+    // °C par cœur, emplacements vides retirés (même ordre que les cœurs du processeur) ; null si non lu.
+    // cores : nombre de cœurs physiques (0 si inconnu), tctl : température du processeur (NaN si inconnue)
+    public static double[] ReadCores(byte[] module) { return ReadCores(module, 0, double.NaN); }
+    public static double[] ReadCores(byte[] module, int cores, double tctl) {
         lock (L) {
         System.Threading.Mutex mx = null; bool got = false;
         try {
             mx = PciEnter(out got);
-            if (S == null || S.IsInvalid || S.IsClosed) {
-                SafeFileHandle h = Open();
-                if (h.IsInvalid) { SmuDiag = "pilote PawnIO non ouvrable"; return null; }
-                uint r0;
-                if (!DeviceIoControl(h, LOAD, module, (uint)module.Length, null, 0, out r0, IntPtr.Zero)) { SmuDiag = "module SMU refusé (erreur " + Marshal.GetLastWin32Error() + ")"; h.Dispose(); return null; }
-                // échec de la résolution : handle fermé tout de suite (plus de handle perdu jusqu'au finaliseur)
-                long[] rv;
-                try { rv = Exec(h, "ioctl_resolve_pm_table", new long[0], 2); if (rv.Length < 1) throw new Exception("table PM : réponse vide"); }
-                catch { h.Dispose(); throw; }
-                PmVer = (uint)rv[0];
-                switch (PmVer) {
-                    case 0x380904: PmSize = 0x5A4; break; case 0x380905: PmSize = 0x5D0; break;
-                    case 0x380804: PmSize = 0x8A4; break; case 0x380805: PmSize = 0x8F0; break;
-                    default: PmSize = 0; break;
-                }
-                S = h;
-            }
-            int idx, n;
+            if (!Opened(module)) return null;
+            int idx, n; PmAuto = false;
             switch (PmVer) {
                 case 0x380904: idx = 185; n = 8; break; case 0x380905: idx = 188; n = 8; break;
                 case 0x380804: idx = 201; n = 16; break; case 0x380805: idx = 204; n = 16; break;
-                default: SmuDiag = "table PM 0x" + PmVer.ToString("X6") + " non prise en charge"; return null;
+                default: idx = PmIdx; n = PmLen; PmAuto = true; break;
             }
-            Exec(S, "ioctl_update_pm_table", new long[0], 0);
-            long[] rd = Exec(S, "ioctl_read_pm_table", new long[0], (int)((PmSize + 7) / 8));
-            float[] t = new float[rd.Length * 2]; Buffer.BlockCopy(rd, 0, t, 0, rd.Length * 8);
-            double[] o = new double[n];
-            for (int i = 0; i < n; i++) { double v = idx + i < t.Length ? t[idx + i] : double.NaN; o[i] = (v > 1 && v < 125) ? v : double.NaN; }
-            SmuDiag = "table PM 0x" + PmVer.ToString("X6");
-            return o;
+            float[] t = ReadPm();
+            if (PmAuto && idx < 0) {
+                idx = Find(t, cores, tctl, out n);
+                if (idx < 0) { SmuDiag = "table PM 0x" + PmVer.ToString("X6") + " : températures par cœur non trouvées"; return null; }
+                PmIdx = idx; PmLen = n; PmBad = 0;
+                PmOn = new bool[n]; for (int i = 0; i < n; i++) PmOn[i] = !(t[idx - n + i] == 0 && t[idx - 2 * n + i] == 0);
+            }
+            var o = new System.Collections.Generic.List<double>();
+            int bad = 0;
+            for (int i = 0; i < n && idx + i < t.Length; i++) {
+                // emplacement vide : table détectée = puissance et tension à 0 ; table connue = température à 0
+                double v = t[idx + i];
+                if (PmAuto ? (PmOn != null && i < PmOn.Length && !PmOn[i]) : v == 0) continue;
+                if (v > 1 && v < 125) o.Add(v); else { o.Add(double.NaN); bad++; }
+            }
+            // emplacement trouvé devenu invraisemblable (autre table après une mise à jour du BIOS...) : nouvelle recherche
+            if (PmAuto && (o.Count == 0 || bad * 2 > o.Count)) { if (++PmBad >= 3) { PmIdx = -1; PmLen = 0; PmBad = 0; PmOn = null; } return null; }
+            PmBad = 0;
+            SmuDiag = "table PM 0x" + PmVer.ToString("X6") + (PmAuto ? " (emplacement détecté : indice " + idx + ", " + n + " emplacements)" : "");
+            return o.ToArray();
+        } catch (Exception e) { SmuDiag = e.Message; if (S != null) { S.Dispose(); S = null; } return null; }
+        finally { PciLeave(mx, got); }
+        }
+    }
+    // table PM brute (diagnostic) : « version;taille;flottants séparés par des espaces » ; null si non lue
+    public static string Dump(byte[] module) {
+        lock (L) {
+        System.Threading.Mutex mx = null; bool got = false;
+        try {
+            mx = PciEnter(out got);
+            if (!Opened(module)) return null;
+            float[] t = ReadPm();
+            var b = new StringBuilder();
+            b.Append("0x").Append(PmVer.ToString("X6")).Append(';').Append(PmSize).Append(';');
+            for (int i = 0; i < t.Length; i++) { if (i > 0) b.Append(' '); b.Append(t[i].ToString("R", System.Globalization.CultureInfo.InvariantCulture)); }
+            return b.ToString();
         } catch (Exception e) { SmuDiag = e.Message; if (S != null) { S.Dispose(); S = null; } return null; }
         finally { PciLeave(mx, got); }
         }

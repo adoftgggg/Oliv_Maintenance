@@ -193,7 +193,16 @@ function Show-SearchResult {
 # titre avec les mots de la recherche en gras et en couleur d'accent (comparaison sans accents ni majuscules)
 # un caractère par caractère d'origine (positions identiques) ; moitié d'une paire de substitution (emoji...) gardée telle
 # quelle : Normalize levait une exception sur un caractère isolé et la recherche échouait à chaque frappe
-function Get-FlatText([string]$T) { -join ($T.ToCharArray() | ForEach-Object { if ([char]::IsSurrogate($_)) { "$_" } else { $d = "$_".Normalize([Text.NormalizationForm]::FormD); "$($d[0])".ToLowerInvariant() } }) }
+# un caractère par caractère d'origine (positions gardées pour le surlignage), sans accent ni casse ; boucle simple (avant :
+# un ForEach-Object par caractère, à chaque frappe et pour chaque résultat)
+function Get-FlatText([string]$T) {
+    $sb = [Text.StringBuilder]::new($T.Length)
+    foreach ($c in $T.ToCharArray()) {
+        if ([char]::IsSurrogate($c) -or $c -lt [char]0x80) { [void]$sb.Append([char]::ToLowerInvariant($c)) }
+        else { [void]$sb.Append([char]::ToLowerInvariant($c.ToString().Normalize([Text.NormalizationForm]::FormD)[0])) }
+    }
+    $sb.ToString()
+}
 function Add-SearchRun($Tb, [string]$Text, [string]$Query) {
     $flat = Get-FlatText $Text
     $mark = New-Object bool[] $Text.Length

@@ -19,6 +19,8 @@ $CfgParts = [ordered]@{
     AppData   = @('Identifiants Windows et signatures', 'Gestionnaire d''identifiants, coffre, clés de chiffrement du compte, signatures Outlook', 'file')
     Folders   = @('Dossiers personnels', 'Copie des dossiers cochés ci-dessous (peut être volumineux)', 'file')
 }
+# 2.0 b20 : icône de chaque élément dans la fenêtre de choix
+$CfgPartGlyph = @{ Self = 0xE90F; Reglages = 0xE713; Interface = 0xE771; Apps = 0xE71D; Browsers = 0xE774; Wifi = 0xE701; Printers = 0xE749; Pst = 0xE715; AppData = 0xE8D7; Folders = 0xE8B7 }
 $CfgFolders = [ordered]@{ Desktop = @('Bureau', $true); Documents = @('Documents', $true); Pictures = @('Images', $true); Music = @('Musique', $false); Videos = @('Vidéos', $false); Downloads = @('Téléchargements', $false) }
 # décochés seulement les composants déjà fournis par Windows 11 ou réinstallés tout seuls avec les applications du Store
 # (App Installer, Edge, OneDrive, VCLibs, UI.Xaml, Windows App Runtime, .NET Native, WebView2) ; les runtimes dont
@@ -36,6 +38,20 @@ function Get-CfgUiData {
     @{ Reglages = $tw; Interface = (Get-AppPref); OngletsMasques = @($HiddenTabs); CartesMasquees = @($HiddenCards) }
 }
 # applications de ce PC : réinstallables (Id winget ou Microsoft Store) et autres (noms) ; $null si l'inventaire n'est pas prêt
+# 2.0 b14 : inventaire des applications pas encore prêt = attente automatique (relu chaque seconde, 2 minutes au plus),
+# fenêtre ouverte dès qu'il l'est (avant : message demandant de refaire la commande plus tard)
+$CfgWait = @{}
+function Wait-AppsInventory([scriptblock]$Then) {
+    if ($CfgWait.Timer) { $CfgWait.Timer.Stop() }
+    $CfgWait.Then = $Then; $CfgWait.T0 = [DateTime]::Now
+    Show-Toast 'Inventaire des applications installées en cours : la fenêtre s''ouvre dès qu''il est terminé'
+    $tm = [Windows.Threading.DispatcherTimer]::new(); $tm.Interval = [TimeSpan]::FromSeconds(1); $CfgWait.Timer = $tm
+    $tm.Add_Tick({
+            if (Test-AppsInventoryReady) { $CfgWait.Timer.Stop(); $CfgWait.Timer = $null; try { & $CfgWait.Then } catch { Write-UiLog "Configuration : $(Format-ErrorText $_.Exception.Message)" 'ERROR' }; return }
+            if (([DateTime]::Now - $CfgWait.T0).TotalSeconds -gt 120) { $CfgWait.Timer.Stop(); $CfgWait.Timer = $null; Show-Info 'L''inventaire des applications installées n''a pas abouti en 2 minutes : ouvrir la page Applications pour voir où il en est, puis recommencer.' }
+        })
+    $tm.Start()
+}
 function Get-CfgAppList {
     if (-not $AppsUI.Built) { try { New-AppsPage } catch { Write-Ignored 'Catalogue Applications' $_ } }
     if (-not (Test-AppsInventoryReady)) { return $null }
@@ -108,13 +124,20 @@ function Show-CfgDialog([string]$Mode, $Man, [string]$Title, [string]$Intro) {
       </DockPanel>
     </Border>
     <StackPanel DockPanel.Dock="Top" Margin="22,18,22,8">
-      <TextBlock x:Name="Head" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap"/>
-      <TextBlock x:Name="Intro" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="0,4,0,0"/>
-      <DockPanel x:Name="DestRow" Margin="0,12,0,0">
-        <TextBlock Text="Destination" VerticalAlignment="Center" Width="96"/>
-        <Button x:Name="DestBtn" DockPanel.Dock="Right" Content="Parcourir..." Style="{DynamicResource ActionBtn}" MinWidth="100" Height="30" Margin="8,0,0,0"/>
-        <TextBox x:Name="Dest" IsReadOnly="True" Padding="6,5" Background="{DynamicResource PanelBrush}" Foreground="{DynamicResource FgBrush}" BorderBrush="{DynamicResource LineBrush}"/>
-      </DockPanel>
+      <!-- 2.0 b20 : en-tête comme les pages ; destination en tuile (dossier, espace libre du volume, bouton Choisir) -->
+      <TextBlock x:Name="Head" FontSize="20" FontWeight="SemiBold" TextWrapping="Wrap"/>
+      <TextBlock x:Name="Intro" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+      <Border x:Name="DestRow" Margin="0,14,0,0" Padding="14,10,10,10" CornerRadius="10" BorderThickness="1" Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource LineBrush}">
+        <DockPanel>
+          <TextBlock DockPanel.Dock="Left" Text="&#xE8B7;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="20" Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Center" Margin="0,0,14,0"/>
+          <Button x:Name="DestBtn" DockPanel.Dock="Right" Content="Choisir..." Style="{DynamicResource ActionBtn}" MinWidth="100" Margin="10,0,0,0" VerticalAlignment="Center"/>
+          <StackPanel VerticalAlignment="Center">
+            <TextBlock Text="Destination" FontWeight="SemiBold"/>
+            <TextBox x:Name="Dest" IsReadOnly="True" BorderThickness="0" Background="Transparent" Padding="0" Foreground="{DynamicResource MutedBrush}" Text="" ToolTip="Clé USB, disque externe ou partage réseau"/>
+            <TextBlock x:Name="DestFree" Foreground="{DynamicResource MutedBrush}" FontSize="11.5" Visibility="Collapsed"/>
+          </StackPanel>
+        </DockPanel>
+      </Border>
     </StackPanel>
     <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="22,4,10,10">
       <StackPanel x:Name="Body" Margin="0,0,12,0"/>
@@ -130,12 +153,13 @@ function Show-CfgDialog([string]$Mode, $Man, [string]$Title, [string]$Intro) {
     $dlg.Title = $Title
     Set-ChildWindow $dlg 'Configuration'
     $u = @{ Win = $dlg; Mode = $Mode; Checks = [ordered]@{}; Apps = [Collections.Generic.List[object]]::new(); Fold = [ordered]@{}; Res = $null; Others = @() }
-    foreach ($n in 'Ok', 'Cancel', 'Sum', 'Head', 'Intro', 'DestRow', 'DestBtn', 'Dest', 'Body') { $u[$n] = $dlg.FindName($n) }
+    foreach ($n in 'Ok', 'Cancel', 'Sum', 'Head', 'Intro', 'DestRow', 'DestBtn', 'Dest', 'DestFree', 'Body') { $u[$n] = $dlg.FindName($n) }
     $CfgUI.D = $u
     $u.Head.Text = $Title; $u.Intro.Text = $Intro
     $u.Ok.Content = @{ Save = 'Sauvegarder'; Deploy = 'Valider'; Restore = 'Restaurer' }[$Mode]
     if ($Mode -ne 'Save') { $u.DestRow.Visibility = 'Collapsed' }
-    $u.DestBtn.Add_Click({ $d = Select-Folder 'Dossier de destination (clé USB, disque externe, partage réseau)' '' $CfgUI.D.Win; if ($d) { $CfgUI.D.Dest.Text = $d; Update-CfgSum } })
+    $u.DestBtn.Add_Click({ $d = Select-Folder 'Dossier de destination (clé USB, disque externe, partage réseau)' '' $CfgUI.D.Win; if ($d) { $CfgUI.D.Dest.Text = $d; Update-CfgDestFree; Update-CfgSum } })
+    $u.Dest.Text = ''; Update-CfgDestFree
     # éléments proposés : tous (sauvegarde, déploiement) ou ceux de la sauvegarde (restauration)
     $have = $(if ($Mode -eq 'Restore') { @(Get-CfgManPart $Man) } else { @($CfgParts.Keys) })
     $apps = @(); $extra = @(); $inst = $null
@@ -147,29 +171,39 @@ function Show-CfgDialog([string]$Mode, $Man, [string]$Title, [string]$Intro) {
         foreach ($m in @($Man.Manuels)) { if ($m -and "$($m.Name)") { $u.ManSaved["$($m.Name)"] = $m; if ($u.Others -notcontains "$($m.Name)") { $u.Others += "$($m.Name)" } } }
     } else {
         $l = Get-CfgAppList
-        if (-not $l) { Show-Info 'Inventaire des applications installées en cours : recommencer dans un instant.'; return $null }
+        if (-not $l) { Wait-AppsInventory $(if ($Mode -eq 'Deploy') { { Show-CfgDeployChoice } } else { { Show-CfgSave } }); return $null }
         $apps = @($l.Auto); $u.Others = @($l.Others)
         if ($Mode -eq 'Deploy') { $extra = @(Get-CfgCatalogExtra @($apps | ForEach-Object { $_.Id })) }
     }
     $mk = {
-        param($Text, $Sub, [bool]$On, [bool]$Enabled = $true)
+        param($Text, $Sub, [bool]$On, [bool]$Enabled = $true, [int]$Glyph = 0)
         $cb = New-CfgCheck; $cb.IsChecked = $On; $cb.IsEnabled = $Enabled; $cb.Margin = New-Thickness 0 6 0 6
-        $sp = [Windows.Controls.StackPanel]::new()
+        # 2.0 b20 : icône de l'élément devant le titre, centrée comme la case (TaskCheck : case centrée sur le contenu)
+        $row = [Windows.Controls.DockPanel]::new()
+        if ($Glyph) { $gl = New-Text ([string][char]$Glyph); $gl.FontFamily = $FontIconUi; $gl.FontSize = 16; $gl.Margin = New-Thickness 2 0 12 0; $gl.VerticalAlignment = 'Center'; $gl.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'AccentBrush'); [Windows.Controls.DockPanel]::SetDock($gl, 'Left'); [void]$row.Children.Add($gl) }
+        $sp = [Windows.Controls.StackPanel]::new(); [void]$row.Children.Add($sp)
         $t1 = New-Text $Text; $t1.FontWeight = [Windows.FontWeights]::SemiBold; $t1.TextWrapping = 'Wrap'; [void]$sp.Children.Add($t1)
         if ($Sub) { $t2 = New-Text $Sub 'Muted'; $t2.TextWrapping = 'Wrap'; [void]$sp.Children.Add($t2) }
-        $cb.Content = $sp; $cb.SetResourceReference([Windows.Controls.Control]::ForegroundProperty, 'FgBrush')
+        $cb.Content = $row; $cb.SetResourceReference([Windows.Controls.Control]::ForegroundProperty, 'FgBrush')
         $cb.Add_Click({ Update-CfgSum })
         $cb
     }
+    $lastKind = ''
     foreach ($k in $CfgParts.Keys) {
         if ($have -notcontains $k) { continue }
+        # 2.0 b20 : deux groupes (Réglages et applications, puis Fichiers), titre comme les sections des pages
+        $kind = "$($CfgParts[$k][2])"
+        if ($kind -ne $lastKind) {
+            $sh = New-Text $(if ($kind -eq 'file') { 'Fichiers et données' } else { 'Réglages et applications' }); $sh.FontSize = 15; $sh.FontWeight = [Windows.FontWeights]::SemiBold
+            $sh.Margin = New-Thickness 0 $(if ($lastKind) { 16 } else { 4 }) 0 2; $sh.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'HeadBrush'); [void]$u.Body.Children.Add($sh); $lastKind = $kind
+        }
         # coché par défaut : tout sauf les dossiers personnels (volumineux) ; restauration d'un déploiement : choix faits sur la clé
         $on = $(if ($Man -and $Man.Deploy) { @($Man.Deploy.Parts) -contains $k } else { $k -ne 'Folders' })
         $sub = $CfgParts[$k][1]
         if ($k -eq 'Reglages' -and $Mode -eq 'Restore') { $sub = '{0} réglages enregistrés, seuls ceux qui diffèrent de ce PC sont modifiés (instantané pris avant)' -f @($Man.Reglages.PSObject.Properties).Count }
         if ($k -eq 'Self' -and $Mode -eq 'Deploy') { $sub = 'Toujours copiée sur la clé (elle lance la restauration) ; cochée : installée sur le nouveau PC avec ses raccourcis' }
         if ($k -eq 'Self' -and $Mode -eq 'Restore') { $sub = 'Installée sur ce PC : raccourcis Bureau et menu Démarrer, ouverture de session selon les paramètres' }
-        $cb = & $mk $CfgParts[$k][0] $sub $on
+        $cb = & $mk $CfgParts[$k][0] $sub $on $true ([int]$CfgPartGlyph[$k])
         [void]$u.Body.Children.Add($cb); $u.Checks[$k] = $cb
         if ($k -eq 'Folders') {
             $wp = [Windows.Controls.WrapPanel]::new(); $wp.Margin = New-Thickness 28 0 0 8
@@ -189,14 +223,14 @@ function Show-CfgDialog([string]$Mode, $Man, [string]$Title, [string]$Intro) {
             $bs = [Windows.Controls.StackPanel]::new(); $box.Child = $bs
             $bar = [Windows.Controls.WrapPanel]::new(); $bar.Margin = New-Thickness 0 0 0 6
             foreach ($bx in @(@('Tout cocher', $true), @('Tout décocher', $false))) {
-                $b = New-Button $bx[0]; $b.Height = 26; $b.Margin = New-Thickness 0 0 8 0; $b.Tag = $bx[1]
+                $b = New-Button $bx[0]; $b.Height = 32; $b.MinWidth = 0; $b.Padding = New-Thickness 12 0 12 0; $b.Margin = New-Thickness 0 0 8 0; $b.Tag = $bx[1]
                 $b.Add_Click({ param($s, $e) foreach ($c in $CfgUI.D.Apps) { if ($c.Cb.IsEnabled -and $c.Cb.Visibility -eq 'Visible') { $c.Cb.IsChecked = [bool]$s.Tag } }; Update-CfgSum })
                 [void]$bar.Children.Add($b)
             }
-            $q = [Windows.Controls.TextBox]::new(); $q.Width = 220; $q.Height = 26; $q.Padding = New-Thickness 6 3 6 3; $q.ToolTip = 'Rechercher dans la liste'
-            foreach ($pp in @(@([Windows.Controls.Control]::BackgroundProperty, 'BgBrush'), @([Windows.Controls.Control]::ForegroundProperty, 'FgBrush'), @([Windows.Controls.Control]::BorderBrushProperty, 'LineBrush'), @([Windows.Controls.Primitives.TextBoxBase]::CaretBrushProperty, 'FgBrush'))) { $q.SetResourceReference($pp[0], $pp[1]) }
+            # 2.0 b20 : même champ de recherche que les pages (loupe, texte d'aide, cadre arrondi)
+            $fb = New-FindBox 'Rechercher une application' 240; $q = $fb.Text
             $q.Add_TextChanged({ param($s, $e) $t = "$($s.Text)".Trim(); foreach ($c in $CfgUI.D.Apps) { $c.Cb.Visibility = $(if (-not $t -or (Test-TextHas "$($c.A.Name)" $t) -or (Test-TextHas "$($c.A.Id)" $t)) { 'Visible' } else { 'Collapsed' }) } })
-            [void]$bar.Children.Add($q)
+            [void]$bar.Children.Add($fb.Box)
             [void]$bs.Children.Add($bar)
             $addList = {
                 param($List, $Head, [bool]$Default)
@@ -498,8 +532,20 @@ function Update-CfgManualRow($M) {
 function Get-CfgSelection {
     $d = $CfgUI.D
     @{ Parts = @($d.Checks.Keys | Where-Object { $d.Checks[$_].IsChecked }); Apps = @($d.Apps | Where-Object { $_.Cb.IsChecked } | ForEach-Object { $_.A })
-       Folders = @($d.Fold.Keys | Where-Object { $d.Fold[$_].IsChecked }); Dest = "$($d.Dest.Text)"; Others = @($d.Others)
+       Folders = @($d.Fold.Keys | Where-Object { $d.Fold[$_].IsChecked }); Dest = $(if ($d.Dest.Tag) { '' } else { "$($d.Dest.Text)" }); Others = @($d.Others)
        Manual = @(if ($d.OtherRows) { foreach ($m in $d.OtherRows.Values) { @{ Name = $m.Name; Msi = $m.Msi; File = $m.File; Url = $m.Url; Fichier = $m.Fichier; Site = $m.Site; Install = [bool]($m.Src -and $m.Cb.IsChecked) } } }) }
+}
+# 2.0 b20 : espace libre du volume de destination (lecteur local ou clé ; partage réseau : rien affiché)
+function Get-CfgFreeText([string]$Path) {
+    if (-not $Path -or $Path -like '\\*') { return '' }
+    try { $dr = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($Path)); if (-not $dr.IsReady) { return '' }; '{0} libres sur {1}' -f (Format-Size $dr.AvailableFreeSpace), (Format-Size $dr.TotalSize) }
+    catch { Write-Ignored 'Espace libre de la destination' $_; '' }
+}
+function Update-CfgDestFree {
+    $d = $CfgUI.D; if (-not $d -or -not $d.DestFree) { return }
+    if (-not "$($d.Dest.Text)") { $d.Dest.Text = 'Aucun dossier choisi' ; $d.Dest.Tag = 'vide' } else { $d.Dest.Tag = $null }
+    $t = $(if ($d.Dest.Tag) { '' } else { Get-CfgFreeText "$($d.Dest.Text)" })
+    $d.DestFree.Text = $t; $d.DestFree.Visibility = $(if ($t) { 'Visible' } else { 'Collapsed' })
 }
 function Update-CfgSum {
     $d = $CfgUI.D; if (-not $d) { return }
@@ -525,7 +571,7 @@ function New-CfgBackupParam($R, [string]$Dest, [bool]$Exact) {
        OngletsMasques = $(if ($R.Parts -contains 'Interface') { $ui.OngletsMasques } else { @() }); CartesMasquees = $(if ($R.Parts -contains 'Interface') { $ui.CartesMasquees } else { @() })
        Apps = $(if ($R.Parts -contains 'Apps') { @($R.Apps | ForEach-Object { @{ Id = $_.Id; Name = $_.Name; Source = $_.Source } }) } else { @() }); Others = @($R.Others)
        Manual = $(if ($R.Parts -contains 'Apps') { @($R.Manual) } else { @() })
-       Exe = $(if ($R.Parts -contains 'Self' -or $Exact) { "$env:_OLIVM_EXE" } else { '' }) }
+       Exe = $(if ($R.Parts -contains 'Self' -or $Exact) { Get-SelfExe } else { '' }) }
 }
 # fin de la sauvegarde (83-execution.ps1) : dossier ouvert
 function Complete-CfgBackup {
@@ -596,7 +642,7 @@ function Invoke-CfgRestore($Man, [string]$Src, $R, [bool]$Deploy) {
     $man = $(if ($parts -contains 'Apps') { @($R.Manual) } else { @() })
     $ids = @(); if ($files.Count -or $soft.Count -or $man.Count) { $ids += 'CfgRestore' }; if ($soft.Count) { $ids += 'AppInstall' }; if ($man.Count) { $ids += 'CfgManual' }
     if (-not $ids.Count) { Show-Toast 'Configuration restaurée'; return }
-    $prm = @{ Cfg = @{ Src = $Src; Parts = $files; Sid = $UserSid; Deploy = $Deploy; Manual = $man; Tools = $GameDir }; Soft = $soft }
+    $prm = @{ Cfg = @{ Src = $Src; Parts = $files; Sid = $UserSid; Deploy = $Deploy; Manual = $man; Tools = $AppToolsDir }; Soft = $soft }
     if ($soft.Count) {
         $AppsUI.Sel.Clear(); foreach ($a in $R.Apps) { if ($AppsUI.Tiles.ContainsKey("$($a.Id)")) { [void]$AppsUI.Sel.Add("$($a.Id)") } }
         foreach ($t in $AppsUI.Tiles.Values) { Set-AppTileLook $t }
@@ -621,9 +667,8 @@ function Start-CfgDeploy([string]$Root) {
     $dir = Join-Path $Root 'sources\$OEM$\$1\Oliv_Deploiement'
     try {
         [void][IO.Directory]::CreateDirectory($dir)
-        $exe = "$env:_OLIVM_EXE"
-        if (-not $exe -or -not [IO.File]::Exists($exe)) { $exe = $StableExe }
-        if (-not [IO.File]::Exists($exe)) { throw 'exe de l''application introuvable (lancée par le fichier .cmd) : lancer l''exe pour préparer le déploiement' }
+        $exe = Get-SelfExe
+        if (-not $exe) { throw 'exe de l''application introuvable (lancée par le fichier .cmd) : lancer l''exe pour préparer le déploiement' }
         [IO.File]::Copy($exe, (Join-Path $dir 'Oliv_Maintenance.exe'), $true)
         $dep = [ordered]@{ Application = 'Oliv_Maintenance'; Type = 'Deploiement'; Date = (Get-Date).ToString('o'); Poste = $env:COMPUTERNAME; Etat = 'a faire'; Parts = @($r.Parts); Apps = @($r.Apps | ForEach-Object { "$($_.Id)" }) }
         [IO.File]::WriteAllText((Join-Path $dir 'deploiement.json'), (ConvertTo-Json -InputObject $dep -Depth 4), [Text.UTF8Encoding]::new($false))

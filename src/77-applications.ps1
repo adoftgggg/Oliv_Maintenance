@@ -197,7 +197,16 @@ function Invoke-AppsPortable {
     if ($Sync.PortRunning) { return }
     $items = @(foreach ($id in @($AppsUI.Sel)) { if ($AppPortable.Contains("$id")) { @{ Id = "$id"; Name = "$($AppsUI.Tiles["$id"].A[0])"; Exe = $AppPortable["$id"] } } })
     if (-not $items.Count) { return }
-    $Sync.PortParams = @{ Items = $items; Root = $PortableRoot; Base = (Join-Path $UserProfilePath 'AppData\Local'); Stage = (Join-Path $GameDir 'Portables') }; $Sync.Port = [hashtable]::Synchronized(@{ Name = ''; Phase = ''; T0 = [DateTime]::Now; Res = $null })
+    # lancement par l'Explorateur de la session : sans droits d'administrateur seulement si l'application tourne sous le compte
+    # de la session et que son Explorateur est ouvert ; sinon explorer.exe démarrait sous le compte administrateur et lançait
+    # en administrateur un exécutable du profil (remplaçable sans élévation)
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $shell = @(Get-Process -Name explorer -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq [Diagnostics.Process]::GetCurrentProcess().SessionId }).Count
+    if ($me -ne $UserSid -or -not $shell) {
+        Show-Info ("Version portable : lancement impossible ici.`n`n" + $(if ($me -ne $UserSid) { "L'application tourne sous le compte administrateur $env:USERDOMAIN\$env:USERNAME : le programme s'ouvrirait avec ses droits. Lancer l'application depuis la session de $UserName." } else { 'L''Explorateur Windows n''est pas ouvert dans cette session : le programme s''ouvrirait avec les droits d''administrateur.' })) 'Warn'
+        return
+    }
+    $Sync.PortParams = @{ Items = $items; Root = $PortableRoot; Base = (Join-Path $UserProfilePath 'AppData\Local'); Stage = (Join-Path $AppToolsDir 'Portables') }; $Sync.Port = [hashtable]::Synchronized(@{ Name = ''; Phase = ''; T0 = [DateTime]::Now; Res = $null })
     $Sync.PortRunning = $true; Update-AppsSelection
     Write-UiLog ('Ouverture en version portable : {0}.' -f (($items | ForEach-Object { $_.Name }) -join ', ')) 'APP'
     Start-BgJob 'Port' $PortScript
@@ -227,6 +236,17 @@ $AppsUI = @{ Built = $false; Tiles = @{}; Sel = [Collections.Generic.HashSet[str
 # couleurs des pastilles d'initiales (choisies par l'identifiant : toujours la même pour une application)
 $AppsPalette = @('#2563EB', '#7C3AED', '#DB2777', '#EA580C', '#16A34A', '#0891B2', '#CA8A04', '#DC2626', '#4F46E5', '#0D9488')
 
+# largeur des vignettes : autant de colonnes de 248 px au moins que la largeur le permet, puis partage du reste (10 px d'écart)
+function Get-AppTileWidth([double]$Avail) {
+    if ($Avail -le 0) { return [double]248 }
+    # chaque vignette garde sa marge droite de 10 px, la dernière comprise (sinon la 3e passe à la ligne)
+    $n = [math]::Max([double]1, [math]::Floor($Avail / 258))
+    [math]::Floor($Avail / $n) - 10
+}
+function Set-AppTileWidth([double]$Avail) {
+    $w = Get-AppTileWidth ($Avail - 2); if ($AppsUI.TileW -eq $w) { return }; $AppsUI.TileW = $w
+    foreach ($o in @($AppsUI.Tiles.Values)) { $o.Tile.Width = $w }
+}
 function New-AppTile($A, [string]$Cat) {
     $id = "$($A[1])"
     $t = [Windows.Controls.Border]::new(); $t.Width = 248; $t.Height = 70; $t.Margin = New-Thickness 0 0 10 10
@@ -257,7 +277,7 @@ function New-AppTile($A, [string]$Cat) {
     $ck = [Windows.Controls.Border]::new(); $ck.Width = 20; $ck.Height = 20; $ck.CornerRadius = [Windows.CornerRadius]::new(10)
     $ck.HorizontalAlignment = 'Right'; $ck.VerticalAlignment = 'Top'; $ck.Margin = New-Thickness 0 7 8 0; $ck.BorderThickness = New-Thickness 1.5 1.5 1.5 1.5
     $ck.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'LineBrush')
-    $cg = New-Text ''; $cg.FontFamily = [Windows.Media.FontFamily]::new('Segoe MDL2 Assets'); $cg.FontSize = 10; $cg.Foreground = [Windows.Media.Brushes]::White
+    $cg = New-Text ''; $cg.FontFamily = [Windows.Media.FontFamily]::new('Segoe Fluent Icons, Segoe MDL2 Assets'); $cg.FontSize = 10; $cg.Foreground = [Windows.Media.Brushes]::White
     $cg.HorizontalAlignment = 'Center'; $cg.VerticalAlignment = 'Center'; $ck.Child = $cg
     [void]$root.Children.Add($ck)
     $t.ToolTip = '{0}  ·  winget {1}{2}{3}' -f $A[0], $id, $(if ($A.Count -gt 4) { ' (Microsoft Store)' } else { '' }), $(if ($AppPortable.Contains($id)) { "`nVersion portable disponible : ouverture sans installation" } else { '' })
@@ -307,7 +327,7 @@ function New-AppsPage {
         New-AppsChip $cat $cat
         $sec = [Windows.Controls.StackPanel]::new(); $sec.Tag = $cat; $sec.Margin = New-Thickness 0 6 0 8
         $hd = [Windows.Controls.StackPanel]::new(); $hd.Orientation = 'Horizontal'; $hd.Margin = New-Thickness 2 0 0 10
-        $gl = New-Text ([string][char]$AppCatalog[$cat].G); $gl.FontFamily = [Windows.Media.FontFamily]::new('Segoe MDL2 Assets'); $gl.FontSize = 16
+        $gl = New-Text ([string][char]$AppCatalog[$cat].G); $gl.FontFamily = [Windows.Media.FontFamily]::new('Segoe Fluent Icons, Segoe MDL2 Assets'); $gl.FontSize = 16
         $gl.VerticalAlignment = 'Center'; $gl.Margin = New-Thickness 0 0 10 0; $gl.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'AccentBrush')
         $ht = New-Text $cat; $ht.FontSize = 17; $ht.FontWeight = [Windows.FontWeights]::SemiBold; $ht.VerticalAlignment = 'Center'
         $hc = New-Text ('{0}' -f @($AppCatalog[$cat].A).Count) 'Muted'; $hc.FontSize = 12.5; $hc.Margin = New-Thickness 8 2 0 0; $hc.VerticalAlignment = 'Center'
@@ -316,7 +336,10 @@ function New-AppsPage {
         foreach ($a in $AppCatalog[$cat].A) { [void]$wp.Children.Add((New-AppTile $a $cat)) }
         [void]$sec.Children.Add($wp); [void]$Ui.AppsPanel.Children.Add($sec)
     }
-    $Ui.AppsFind.Add_TextChanged({ $Ui.AppsFindHint.Visibility = $(if ($Ui.AppsFind.Text) { 'Collapsed' } else { 'Visible' }); Update-AppsFilter })
+    # filtre 250 ms après la dernière frappe (comme Services, Tâches et Journal ; avant : liste filtrée à chaque lettre)
+    $AppsUI.FindTimer = [Windows.Threading.DispatcherTimer]::new(); $AppsUI.FindTimer.Interval = [TimeSpan]::FromMilliseconds(250)
+    $AppsUI.FindTimer.Add_Tick({ $AppsUI.FindTimer.Stop(); try { Update-AppsFilter } catch { Write-Ignored 'Recherche des applications' $_ } })
+    $Ui.AppsFind.Add_TextChanged({ $Ui.AppsFindHint.Visibility = $(if ($Ui.AppsFind.Text) { 'Collapsed' } else { 'Visible' }); $AppsUI.FindTimer.Stop(); $AppsUI.FindTimer.Start() })
     $Ui.AppsFind.Add_GotKeyboardFocus({ $Ui.AppsFindBox.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'AccentBrush') })
     $Ui.AppsFind.Add_LostKeyboardFocus({ $Ui.AppsFindBox.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'LineBrush') })
     # clic sur la loupe ou le bord arrondi : saisie dans le champ (comme les autres filtres)
@@ -324,6 +347,8 @@ function New-AppsPage {
     $Ui.AppsClear.Add_Click({ $AppsUI.Sel.Clear(); foreach ($o in $AppsUI.Tiles.Values) { Set-AppTileLook $o }; Update-AppsSelection })
     $Ui.AppsInstall.Add_Click({ Invoke-AppsInstall })
     $Ui.AppsPortable.Add_Click({ Invoke-AppsPortable })
+    # 2.0 b18 : vignettes étirées sur toute la largeur (avant : 248 px fixes, vide à droite de la dernière colonne)
+    $Ui.AppsPanel.Add_SizeChanged({ param($s, $e) Set-AppTileWidth $e.NewSize.Width })
     Update-AppsFilter; Update-AppsSelection
     Set-AppsIcon; Start-AppsIconDownload
     Start-AppsInventory
@@ -348,8 +373,15 @@ function Update-AppsFilter {
     }
     $Ui.AppsScroll.ScrollToTop()
 }
-# icônes : fichiers déjà téléchargés appliqués aux vignettes (pastille d'initiales remplacée)
-# icône d'une vignette : icône réelle du programme installé (extraite de son exécutable, fichier <id>.app.png) en priorité,
+# largeur d'une image PNG (en-tête IHDR, octets 16 à 19, gros-boutiste) ; 0 si illisible ou autre format
+function Get-PngWidth([string]$Path) {
+    try {
+        $fs = [IO.File]::OpenRead($Path)
+        try { $b = [byte[]]::new(24); if ($fs.Read($b, 0, 24) -lt 24 -or $b[1] -ne 0x50 -or $b[2] -ne 0x4E -or $b[3] -ne 0x47) { return 0 } } finally { $fs.Dispose() }
+        ([int]$b[16] -shl 24) -bor ([int]$b[17] -shl 16) -bor ([int]$b[18] -shl 8) -bor [int]$b[19]
+    } catch { 0 }
+}
+# icônes : fichiers déjà téléchargés appliqués aux vignettes (pastille d'initiales remplacée)# icône d'une vignette : icône réelle du programme installé (extraite de son exécutable, fichier <id>.app.png) en priorité,
 # sinon favicon du site de l'éditeur (<id>.png), sinon initiales
 function Set-AppsIcon {
     foreach ($o in $AppsUI.Tiles.Values) {
@@ -361,7 +393,7 @@ function Set-AppsIcon {
         $fresh = "$b.bank.png"; $hasFresh = [IO.File]::Exists($fresh) -and ([IO.FileInfo]::new($fresh)).Length -gt 200
         if (-not $real -and -not $o.IconSet -and ($hasFresh -or $AppIconBank.ContainsKey($o.Id))) {
             try {
-                $bi = [Windows.Media.Imaging.BitmapImage]::new(); $bi.BeginInit(); $bi.CacheOption = 'OnLoad'; $bi.DecodePixelWidth = 128
+                $bi = [Windows.Media.Imaging.BitmapImage]::new(); $bi.BeginInit(); $bi.CacheOption = 'OnLoad'; $bi.DecodePixelWidth = 72
                 if ($hasFresh) { $bi.UriSource = [Uri]::new($fresh) } else { $bi.StreamSource = [IO.MemoryStream]::new([Convert]::FromBase64String($AppIconBank[$o.Id])) }
                 $bi.EndInit(); $bi.Freeze()
                 $im = [Windows.Controls.Image]::new(); $im.Source = $bi; $im.Width = 34; $im.Height = 34; [Windows.Media.RenderOptions]::SetBitmapScalingMode($im, 'HighQuality')
@@ -373,8 +405,10 @@ function Set-AppsIcon {
         $f = $(if ($real) { "$b.app.png" } else { "$b.png" })
         if (-not [IO.File]::Exists($f) -or (Get-Item -LiteralPath $f).Length -lt 200) { continue }
         try {
-            $bi = [Windows.Media.Imaging.BitmapImage]::new(); $bi.BeginInit(); $bi.CacheOption = 'OnLoad'; $bi.UriSource = [Uri]::new($f); $bi.DecodePixelWidth = 128; $bi.EndInit(); $bi.Freeze()
-            if ($bi.PixelWidth -lt 32 -and -not $real) { continue }   # icône générique 16 px du service = site sans icône : initiales gardées
+            $bi = [Windows.Media.Imaging.BitmapImage]::new(); $bi.BeginInit(); $bi.CacheOption = 'OnLoad'; $bi.UriSource = [Uri]::new($f); $bi.DecodePixelWidth = 72; $bi.EndInit(); $bi.Freeze()
+            # icône générique 16 px du service = site sans icône : initiales gardées (largeur lue dans l'en-tête PNG : PixelWidth
+            # vaut DecodePixelWidth, image agrandie comprise)
+            if (-not $real -and (Get-PngWidth $f) -lt 32) { continue }
             $im = [Windows.Controls.Image]::new(); $im.Source = $bi; $im.Width = 34; $im.Height = 34; [Windows.Media.RenderOptions]::SetBitmapScalingMode($im, 'HighQuality')
             $o.Icon.Background = [Windows.Media.Brushes]::White; $o.Icon.Child = $im; $o.IconSet = $true; $o.IconReal = $real
         } catch { Write-Ignored 'Icône d''application' $_ }
@@ -547,19 +581,19 @@ function Complete-AppsInstall {
 # modes de l'onglet : Installer (catalogue) / Mettre à jour (logiciels installés, vue intégrée construite à la 1re ouverture)
 function Set-AppsMode([string]$Mode) {
     $AppsUI.Mode = $Mode
-    $Ui.AppsModeInst.Tag = $(if ($Mode -eq 'Inst') { 'on' } else { '' }); $Ui.AppsModeMine.Tag = $(if ($Mode -eq 'Mine') { 'on' } else { '' }); $Ui.AppsModeUpd.Tag = $(if ($Mode -eq 'Upd') { 'on' } else { '' }); $Ui.AppsModePre.Tag = $(if ($Mode -eq 'Pre') { 'on' } else { '' })
+    $Ui.AppsModeInst.Tag = $(if ($Mode -eq 'Inst') { 'on' } else { '' }); $Ui.AppsModeMine.Tag = $(if ($Mode -eq 'Mine') { 'on' } else { '' }); $Ui.AppsModeUpd.Tag = $(if ($Mode -eq 'Upd') { 'on' } else { '' })
     # Préinstallées : applications fournies avec Windows ou le constructeur, à désinstaller (cases + bandeau Appliquer)
-    $Ui.AppsPreHost.Visibility = $(if ($Mode -eq 'Pre') { 'Visible' } else { 'Collapsed' })
     $Ui.AppsInstView.Visibility = $(if ($Mode -eq 'Inst') { 'Visible' } else { 'Collapsed' })
     $Ui.AppsUpdHost.Visibility = $(if ($Mode -in 'Upd', 'Mine') { 'Visible' } else { 'Collapsed' })
     if ($Mode -eq 'Inst' -and -not $AppsUI.Built) { New-AppsPage }
+    # 2.0 b22 : bandeau « mises à jour des logiciels » retiré dès que leur liste s'affiche
+    if ($Mode -eq 'Upd') { try { Update-SoftUpdBanner } catch { Write-Ignored 'Bandeau des mises à jour des logiciels' $_ } }
     if ($Mode -in 'Upd', 'Mine') {
         # vue des logiciels installés partagée : « Mes applications » = liste complète, « Mettre à jour » = mises à jour, exclus, historique
         if (-not $SoftUI.Win) { Initialize-SoftView }
         Set-SoftScope $Mode
     }
 }
-$Ui.AppsModePre.Add_Click({ try { Set-AppsMode 'Pre' } catch { Write-UiLog "Applications préinstallées : $($_.Exception.Message)" 'ERROR' } })
 $Ui.AppsModeInst.Add_Click({ try { Set-AppsMode 'Inst' } catch { Write-UiLog "Applications : $($_.Exception.Message)" 'ERROR' } })
 $Ui.AppsModeMine.Add_Click({ try { Set-AppsMode 'Mine' } catch { Write-UiLog "Mes applications : $($_.Exception.Message)" 'ERROR' } })
 $Ui.AppsModeUpd.Add_Click({ try { Set-AppsMode 'Upd' } catch { Write-UiLog "Mises à jour des logiciels : $($_.Exception.Message)" 'ERROR' } })

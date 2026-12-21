@@ -157,11 +157,14 @@ $Sync.WuSearching = $false
 '@
 # fichier des durées de recherche (ancienne estimation au temps, v0.99.23 à v0.99.31) : retiré
 try { Remove-Item -LiteralPath (Join-Path (Get-LogPath 'Etat') 'durees-recherche.json') -Force -ErrorAction SilentlyContinue } catch {}
+# 2.0 b36 : avancement de la recherche dans le pied de page, avec les autres opérations (avant : barre dans la carte et
+# bouton « Annuler la recherche » sous la liste)
 function Update-WuProgress {
-    $g = $InfoUI.WuProg; if (-not $g -or -not $Sync.WuSearching -or $Sync.WuCancel -or -not $Sync.WuStartT) { return }
+    if (-not $Sync.WuSearching -or -not $Sync.WuStartT) { Remove-BgActivity 'WuSearch'; return }
+    $el = Format-Elapsed ([DateTime]::Now - $Sync.WuStartT)
+    if ($Sync.WuCancel) { Set-BgActivity 'WuSearch' ('Windows Update : arrêt de la recherche...  ·  {0}' -f $el) -1 ''; return }
     $p = Get-JobProgress 'Wu' 'Wu'
-    $g.Text.Text = '{0}{1}  ·  {2}' -f (Format-Pct $p.Pct), $p.Text, (Format-Elapsed ([DateTime]::Now - $Sync.WuStartT))
-    $g.Bar.Value = $p.Pct
+    Set-BgActivity 'WuSearch' ('Windows Update : {0}{1}  ·  {2}' -f (Format-Pct $p.Pct), $p.Text, $el) $p.Pct 'Recherche des mises à jour Windows' { Stop-WuSearch }
 }
 function Start-WuSearch {
     Close-BgJob
@@ -190,6 +193,8 @@ function Watch-WuHistory {
         if ($null -ne $Sync.WuHistSeen -and $n -gt $Sync.WuHistSeen) {
             Write-UiLog ('Windows Update : {0} {1} en dehors de l''application, liste des mises à jour relue.' -f ($n - $Sync.WuHistSeen), (Get-Plural ($n - $Sync.WuHistSeen) 'installation faite' 'installations faites')) 'APP'
             $Sync.WuOnline = $false; $Sync.WuShown = $null; [void](Start-WuSearch)
+            # « Dernière mise à jour installée » (diagnostic) relue aussi
+            Start-DiagCollector
         }
         $Sync.WuHistSeen = $n
     }
@@ -272,6 +277,10 @@ function Get-RebootState([switch]$Force) {
     $wr = @($Sync.WuPending.Reboot | Where-Object { $_ })
     if ($wr.Count) { $why.Add('Windows Update : ' + ((@($wr | ForEach-Object { if ($_.KB) { $_.KB } else { "$($_.Title)" } }) | Select-Object -Unique) -join ', ') + ' installée(s), finalisée(s) au redémarrage') }
     if ($Sync.OemReboot) { $why.Add('mises à jour constructeur installées') }
+    # réglages appliqués par l'application qui prennent effet au redémarrage (barre des réglages en attente) : même
+    # réponse sur l'Accueil (avant : « Aucun redémarrage en attente » sous la barre « Redémarrage du poste nécessaire »)
+    $tr = @(@($TweakRows) + @($StartupRows) | Where-Object { $_ -and $_.Pending -eq 'R' }).Count
+    if ($tr) { $why.Add(('{0} {1} de l''application, pris en compte au redémarrage' -f $tr, (Get-Plural $tr 'réglage' 'réglages'))) }
     # PendingFileRenameOperations : paires (source, destination) ; destination vide = simple suppression de fichier temporaire
     # au démarrage (restes d'installation Windows Installer *.rbf dans Config.Msi, fichiers temporaires), sans redémarrage
     # nécessaire : seules les substitutions de fichiers (destination renseignée) comptent, avec le programme concerné
@@ -344,8 +353,8 @@ $TimePickXaml = @'
     <Grid Grid.Row="1" Grid.ColumnSpan="2">
       <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
       <Border Grid.ColumnSpan="2" Height="1" VerticalAlignment="Top" Background="{DynamicResource LineBrush}"/>
-      <Button x:Name="Ok" Style="{DynamicResource IconBtn}" Width="Auto" Margin="4" Height="36" HorizontalAlignment="Stretch" FontFamily="Segoe MDL2 Assets" FontSize="14" Content="&#xE8FB;" ToolTip="Valider"/>
-      <Button x:Name="No" Grid.Column="1" Style="{DynamicResource IconBtn}" Width="Auto" Margin="4" Height="36" HorizontalAlignment="Stretch" FontFamily="Segoe MDL2 Assets" FontSize="13" Content="&#xE711;" ToolTip="Annuler"/>
+      <Button x:Name="Ok" Style="{DynamicResource IconBtn}" Width="Auto" Margin="4" Height="36" HorizontalAlignment="Stretch" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" Content="&#xE8FB;" ToolTip="Valider"/>
+      <Button x:Name="No" Grid.Column="1" Style="{DynamicResource IconBtn}" Width="Auto" Margin="4" Height="36" HorizontalAlignment="Stretch" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="13" Content="&#xE711;" ToolTip="Annuler"/>
     </Grid>
   </Grid>
 </Border>
@@ -422,7 +431,7 @@ function Request-Reboot([string]$Intro, [string]$Reason = 'pour finaliser les mi
         $m = Get-DeferredReboot (@($Sync.RebootDeferred) + @(@{ Intro = $Intro; Reason = $Reason })); $Sync.RebootDeferred = $null
         $Intro = $m.Intro; $Reason = $m.Reason
     }
-    # « Redémarrer à la fin si nécessaire » coché : redémarrage dans 2 min sans question (annulable dans la carte Windows Update)
+    # « Redémarrer à la fin si nécessaire » coché : redémarrage dans 2 min sans question (annulable depuis le bandeau du compte à rebours)
     if ($Intro -and $Sync.AutoReboot) {
         Invoke-ScheduledReboot 120 $Reason
         Add-SessionEvent 'Redémarrage' 'Redémarrage automatique programmé' ('{0:HH:mm}' -f [DateTime]::Now.AddMinutes(2)) 'info' $Intro
@@ -481,33 +490,46 @@ function Request-Reboot([string]$Intro, [string]$Reason = 'pour finaliser les mi
 }
 # Compte à rebours visible du redémarrage lancé ou programmé par l'application : bandeau d'activité « Redémarrage du poste
 # dans 1:45 (à 10:32) » avec Annuler, mis à jour chaque seconde ; à l'échéance « Windows ferme les programmes... »
+# 2.0 b33 : seul message et seul bouton « Annuler le redémarrage » de l'application (avant : aussi un bouton dans la carte
+# Mises à jour Windows, et « Redémarrage du poste nécessaire » en plus dans le bandeau des réglages) ; bandeau du modèle
+# commun (New-NoticeRow), avec dessous ce que le redémarrage finalisera
 $RebootUI = @{}
+function Test-RebootPlanned { [bool]($Sync.RebootAt -and $Sync.RebootAt -gt [DateTime]::Now.AddMinutes(-5)) }
+# ce que finalise le redémarrage programmé : réglages « au redémarrage », mises à jour Windows installées
+function Format-RebootFinalize([int]$Settings, [int]$Updates) {
+    $p = @()
+    if ($Updates) { $p += '{0} {1}' -f $Updates, (Get-Plural $Updates 'mise à jour Windows' 'mises à jour Windows') }
+    if ($Settings) { $p += '{0} {1}' -f $Settings, (Get-Plural $Settings 'réglage' 'réglages') }
+    $(if ($p.Count) { 'Finalise : ' + ($p -join ', ') + '. Enregistrer vos documents avant.' } else { 'Enregistrer vos documents avant.' })
+}
 function Show-RebootCountdown {
     $at = $Sync.RebootAt
     if (-not $at) {
-        if ($RebootUI.Row -and $Ui.BgList) { [void]$Ui.BgList.Children.Remove($RebootUI.Row); $RebootUI.Row = $null; if (-not $Ui.BgList.Children.Count) { $Ui.BgBar.Visibility = 'Collapsed' } }
+        if ($RebootUI.Row -and $Ui.BgList) { [void]$Ui.BgList.Children.Remove($RebootUI.Row); $RebootUI.Row = $null; $RebootUI.Text = $null; Update-BgBarVisibility }
         if ($RebootUI.Timer) { $RebootUI.Timer.Stop() }
+        # réglages « au redémarrage » de nouveau signalés dans le bandeau des réglages
+        try { Update-PendingBar } catch { Write-Ignored 'Bandeau des réglages en attente' $_ }
         return
     }
     if (-not $Ui.BgList) { return }
     if (-not $RebootUI.Row) {
-        $g = [Windows.Controls.Grid]::new(); $g.Margin = New-Thickness 0 2 0 2
-        [void]$g.ColumnDefinitions.Add([Windows.Controls.ColumnDefinition]::new()); $c = [Windows.Controls.ColumnDefinition]::new(); $c.Width = [Windows.GridLength]::Auto; [void]$g.ColumnDefinitions.Add($c)
-        $RebootUI.Text = New-Text ''; $RebootUI.Text.FontWeight = [Windows.FontWeights]::SemiBold; $RebootUI.Text.VerticalAlignment = 'Center'
-        $RebootUI.Text.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'WarnFgBrush'); [void]$g.Children.Add($RebootUI.Text)
-        $RebootUI.Cancel = New-Button 'Annuler le redémarrage'; $RebootUI.Cancel.Height = 30; $RebootUI.Cancel.Margin = New-Thickness 12 0 0 0; [Windows.Controls.Grid]::SetColumn($RebootUI.Cancel, 1)
-        $RebootUI.Cancel.Add_Click({ Stop-ScheduledReboot; Show-WuPending })
-        [void]$g.Children.Add($RebootUI.Cancel)
-        $RebootUI.Row = $g; $Ui.BgList.Children.Insert(0, $g); $Ui.BgBar.Visibility = 'Visible'
+        $n = New-NoticeRow 'Warn' 0xE777 $null
+        $RebootUI.Cancel = Add-NoticeButton $n 'Annuler le redémarrage' { Stop-ScheduledReboot; Show-WuPending }
+        $RebootUI.Text = $n.Title; $RebootUI.Sub = $n.Sub
+        $RebootUI.Row = $n.Row; $Ui.BgList.Children.Insert(0, $n.Row); $Ui.BgBar.Visibility = 'Visible'
     }
     if (-not $RebootUI.Timer) {
         $RebootUI.Timer = [Windows.Threading.DispatcherTimer]::new(); $RebootUI.Timer.Interval = [TimeSpan]::FromSeconds(1)
         $RebootUI.Timer.Add_Tick({ try { Update-RebootCountdown } catch { Write-Ignored 'Compte à rebours du redémarrage' $_ } })
     }
     Update-RebootCountdown; $RebootUI.Timer.Start()
+    try { Update-PendingBar } catch { Write-Ignored 'Bandeau des réglages en attente' $_ }
 }
 function Update-RebootCountdown {
     $at = $Sync.RebootAt; if (-not $at -or -not $RebootUI.Text) { return }
+    $w = $Sync.WuPending
+    $sub = Format-RebootFinalize ([int]$Sync.PendingR) $(if ($w -and -not $w.Error) { @($w.Reboot | Where-Object { $_ }).Count } else { 0 })
+    if ($RebootUI.Sub.Text -ne $sub) { $RebootUI.Sub.Text = $sub }
     $left = $at - [DateTime]::Now
     if ($left.TotalSeconds -le 0) {
         $RebootUI.Text.Text = 'Redémarrage du poste en cours : Windows ferme les programmes ouverts (un document non enregistré peut le retarder).'
@@ -551,23 +573,19 @@ function Start-AllUpdateSearch {
     if ($Sync.Running) { return }
     if (-not $Sync.WuSearching) { [void](Start-WuOnlineSearch) }
     if (-not $Sync.OemRunning -and -not $Sync.OemInstalling) { Start-OemScan }
-    Update-AllSearchButton
-}
-function Update-AllSearchButton {
-    Update-AllInstallButton
-    if ($InfoUI.AllSearchBtn) {
-        $InfoUI.AllSearchBtn.IsEnabled = -not $Sync.Running -and -not $Sync.OemInstalling -and -not ($Sync.WuSearching -and $Sync.OemRunning)
-        $InfoUI.AllSearchBtn.ToolTip = $(if ($Sync.OemInstalling) { 'Installation des mises à jour constructeur en cours : recherche possible une fois terminée' } else { $null })
-        [Windows.Controls.ToolTipService]::SetShowOnDisabled($InfoUI.AllSearchBtn, $true)
-    }
 }
 function Update-WuButton {
     if (-not $InfoUI.WuSearchBtn) { return }
     $busy = [bool]$Sync.WuSearching
-    $InfoUI.WuCancelBtn.Visibility = $(if ($busy -and -not $Sync.WuCancel) { 'Visible' } else { 'Collapsed' })
-    $InfoUI.WuSearchBtn.Visibility = $(if ($busy -and -not $Sync.WuCancel) { 'Collapsed' } else { 'Visible' })
+    # Rechercher sous la liste seulement s'il n'y a rien à installer ; sinon l'icône de l'en-tête suffit
+    # gros bouton seulement tant qu'aucune recherche n'a abouti (résultat lisible : l'icône de l'en-tête suffit)
+    $known = $Sync.WuPending -and -not $Sync.WuPending.Error
+    $InfoUI.WuSearchBtn.Visibility = $(if (($busy -and -not $Sync.WuCancel) -or $known -or "$($InfoUI.WuBtn.Visibility)" -eq 'Visible') { 'Collapsed' } else { 'Visible' })
+    if ($InfoUI.WuRefreshBtn) {
+        $InfoUI.WuRefreshBtn.Visibility = $(if ("$($InfoUI.WuSearchBtn.Visibility)" -eq 'Visible') { 'Collapsed' } else { 'Visible' })
+        $InfoUI.WuRefreshBtn.IsEnabled = -not $busy -and -not $Sync.Running -and -not $Sync.OemInstalling
+    }
     $InfoUI.WuSearchBtn.IsEnabled = -not $busy -and -not $Sync.Running -and -not $Sync.OemInstalling
-    Update-AllSearchButton
     Update-WuPauseButton
 }
 $WuScanFile = Join-Path (Get-LogPath 'Etat') 'wu-recherche.txt'
@@ -591,7 +609,6 @@ function Update-WuInstallButton {
     $all = @($Sync.WuPending.Items | Where-Object { $_ })
     $InfoUI.WuBtn.Content = Get-InstallLabel $all.Count @(Get-WuChecked).Count
     $InfoUI.WuBtn.IsEnabled = $all.Count -gt 0 -and -not (Test-WuInstallBusy)
-    Update-AllInstallButton
 }
 # Libellé court d'une mise à jour Windows (titre complet en info-bulle) : produit et version.
 # Retirés : n° KB (« KB2267602 », « 2267602 Ko » des titres français), « (version ...) » repris à part, canal de diffusion
@@ -616,29 +633,25 @@ function Show-WuPending {
     $InfoUI.WuPanel.Children.Clear()
     $InfoUI.WuBtn.Visibility = 'Collapsed'; Update-WuButton
     $hasRb = $w -and -not $w.Error -and @($w.Reboot | Where-Object { $_ }).Count
-    $planned = $Sync.RebootAt -and $Sync.RebootAt -gt [DateTime]::Now
+    # 2.0 b36 : redémarrage programmé par l'application OU par Windows Update (avant : « Programmer un redémarrage » proposé
+    # alors que la fiche du PC affichait « Redémarrage programmé à 03:00 par Windows Update »)
+    $planned = [bool]($Sync.RebootAt -and $Sync.RebootAt -gt [DateTime]::Now)
+    if (-not $planned -and $hasRb) { try { $planned = [bool](Get-RebootState).WuAt } catch { Write-Ignored 'Redémarrage programmé par Windows Update' $_ } }
     $InfoUI.WuRebootBtn.Visibility = $(if ($hasRb -and -not $planned) { 'Visible' } else { 'Collapsed' })
-    $InfoUI.WuUnRebootBtn.Visibility = $(if ($hasRb -and $planned) { 'Visible' } else { 'Collapsed' })
-    $InfoUI.WuProg = $null
     if (-not $w) {
         if ($Sync.WuCancel -or -not $Sync.WuSearching) { Add-StateLine $InfoUI.WuPanel $(if ($Sync.WuCancel) { 'Recherche annulée' } elseif ($Sync.WuSearchDeferred) { 'Nouvelle lecture de Windows Update après les mises à jour constructeur' } else { 'Lecture de Windows Update...' }) 'MutedBrush' }
-        else { $InfoUI.WuProg = Add-ProgressLine $InfoUI.WuPanel ''; Update-WuProgress }
+        else { Add-StateLine $InfoUI.WuPanel 'Recherche en cours : avancement en bas de la fenêtre' 'MutedBrush'; Update-WuProgress }
         $InfoUI.WuBtn.IsEnabled = $false; $InfoUI.WuAge.Text = ''; return
     }
     foreach ($it in @($InfoUI.WuHist)) { if ($it) { $hv = Add-KV $InfoUI.WuPanel ("$($it.K)" -replace '^Dernière mise à jour ', 'Dernière ') $it.V $it.B; if ($it.T) { $hv.ToolTip = $it.T } } }
-    if ($w.Error) { Add-StateLine $InfoUI.WuPanel ('Lecture impossible : ' + $w.Error) 'ErrFgBrush'; $InfoUI.WuBtn.IsEnabled = $false; return }
+    if ($w.Error) { Add-StateLine $InfoUI.WuPanel ('Lecture impossible : ' + (Format-ErrorText "$($w.Error)")) 'ErrFgBrush'; $InfoUI.WuBtn.IsEnabled = $false; return }
     $rb = @($w.Reboot | Where-Object { $_ })
     if ($rb.Count) {
-        Add-StateLine $InfoUI.WuPanel ('{0} {1}, redémarrage du poste requis' -f $rb.Count, (Get-Plural $rb.Count 'mise à jour installée' 'mises à jour installées')) 'WarnFgBrush'
-        if ($Sync.RebootAt -and $Sync.RebootAt -gt [DateTime]::Now) {
-            [void](Add-KV $InfoUI.WuPanel 'Redémarrage' ('programmé {0}' -f $(if ($Sync.RebootAt.Date -eq [DateTime]::Today) { 'à {0:HH:mm}' -f $Sync.RebootAt } else { 'le {0:dd/MM} à {0:HH:mm}' -f $Sync.RebootAt })) 'AccentBrush')
-        } elseif (($wa = (Get-RebootState).WuAt)) {
-            [void](Add-KV $InfoUI.WuPanel 'Redémarrage' ('programmé par Windows Update {0}' -f $(if ($wa.Date -eq [DateTime]::Today) { 'à {0:HH:mm}' -f $wa } else { 'le {0:dd/MM} à {0:HH:mm}' -f $wa })) 'AccentBrush')
-        }
-        foreach ($x in $rb) {
-            $v = Add-KV $InfoUI.WuPanel $(if ($x.KB) { $x.KB } else { 'Mise à jour' }) (Get-WuShortTitle $x)
-            $v.ToolTip = "{0}`ninstallée, finalisée au prochain redémarrage" -f $x.Title
-        }
+        # 2.0 b13 : l'alerte « Redémarrage en attente » est la puce en haut de l'Accueil ; ici une ligne neutre, le détail au survol
+        $rl = Add-KV $InfoUI.WuPanel 'Au redémarrage' ('{0} {1}' -f $rb.Count, $(if ($rb.Count -gt 1) { 'mises à jour installées, finalisées' } else { 'mise à jour installée, finalisée' }))
+        $rl.ToolTip = (@($rb | ForEach-Object { "$($_.Title)" }) -join "`n")
+        # 2.0 b35 : heure du redémarrage programmé dans la fiche du PC (pastille) et le bandeau du compte à rebours, plus ici
+
     }
     $n = @($w.Items).Count
     if ($n -eq 0) { if (-not $rb.Count) { Add-StateLine $InfoUI.WuPanel 'Aucune mise à jour disponible' 'OkFgBrush' } }
@@ -680,7 +693,7 @@ function Show-WuPending {
     $InfoUI.WuHiddenBtn = $hb; $hb.Visibility = $(if ($Sync.WuHiddenN -gt 0) { 'Visible' } else { 'Collapsed' })
     if ($null -eq $Sync.WuHiddenN -and -not $BgJobs.ContainsKey('WuHide')) { Start-WuHide $null $null $false $true }
     $InfoUI.WuBtn.Visibility = $(if ($n -gt 0) { 'Visible' } else { 'Collapsed' })
-    Update-WuInstallButton
+    Update-WuInstallButton; Update-WuButton
     Update-WuAge
 }
 # ---------- Suspension des mises à jour Windows (bouton à côté de Rechercher) : mêmes valeurs que Paramètres > Windows Update >
@@ -703,7 +716,8 @@ function Get-WuPolicyPause {
 function Update-WuPauseButton {
     $b = $InfoUI.WuPauseBtn; if (-not $b) { return }
     $end = Get-WuPauseEnd
-    $b.Content = $(if ($end) { 'Reprendre' } else { 'Suspendre' })
+    $b.Content = $(if ($end) { 'Suspendu jusqu''au {0:dd/MM}  ·  Reprendre' -f $end } else { 'Suspendre' })
+    $b.Style = $Window.FindResource($(if ($end) { 'WarnBtn' } else { 'ActionBtn' }))
     $b.ToolTip = $(if ($end) { 'Mises à jour Windows suspendues jusqu''au {0:dd/MM/yyyy à HH:mm} : cliquer pour les reprendre' -f $end } else { 'Suspendre les mises à jour Windows jusqu''à une date (35 jours au plus)' })
     $b.IsEnabled = -not $Sync.Running
 }
@@ -784,5 +798,8 @@ $BgJobDone['WuHide'] = {
         $Sync.WuHiddenN = [math]::Max([int]0, [int]$Sync.WuHiddenN + $(if ($q.Hide) { 1 } else { -1 })); if ($InfoUI.WuHiddenBtn) { $InfoUI.WuHiddenBtn.Visibility = $(if ($Sync.WuHiddenN -gt 0) { 'Visible' } else { 'Collapsed' }) }
         Write-UiLog "Windows Update : « $($q.T) » $w." 'OK'; Add-SessionEvent 'Mises à jour' 'Windows Update' "$($q.T) $w" 'ok'
         if ($q.Hide -and $Sync.WuPending) { $Sync.WuPending.Items = @($Sync.WuPending.Items | Where-Object { $_ -and $_.Id -ne $q.Id }); $Sync.WuShown = $null; Show-WuPending }
+        # réaffichée : liste relue depuis le cache local de Windows Update (rapide), la mise à jour y revient (avant : absente
+        # de la carte et de « Tout installer » jusqu'à la recherche suivante)
+        if (-not $q.Hide) { $Sync.WuOnline = $false; $Sync.WuShown = $null; [void](Start-WuSearch) }
     } else { Write-UiLog "Windows Update : « $($q.T) » non $w ($($q.Msg))." 'ERROR'; Show-Info "Opération impossible : $($q.Msg)" 'Error' }
 }

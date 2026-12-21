@@ -174,7 +174,7 @@ function Add-StoreHistory($X, [string]$Now) {
 # « MSIX\... » = paquet) ou réinstallation : désinstallation puis installation de la dernière version (paquet winget, ou
 # application du Store retrouvée par le catalogue du Store), arrêtée si la désinstallation échoue.
 function Invoke-SoftRemoveItem($X, $Wg) {
-    $id = "$($X.Id)"; $re = $X.Mode -eq 'reinstall'
+    $id = "$($X.Id)"; $re = $X.Mode -eq 'reinstall'; $lost = $false; $now = ''
     $common = @('--silent', '--accept-source-agreements', '--disable-interactivity')
     $run = {
         param([string[]]$A, [string]$Phase)
@@ -223,7 +223,7 @@ function Invoke-SoftRemoveItem($X, $Wg) {
             } catch { Write-Ignored 'Microsoft Store (identifiant du produit)' $_ }
             $src = @('-s', 'msstore')
         }
-        if (-not $pkg) { $rc = -1; $state = 'fail'; Write-TaskLog 'Désinstallé, mais réinstallation impossible : application introuvable dans le catalogue du Microsoft Store.' 'ERROR' }
+        if (-not $pkg) { $rc = -1; $state = 'fail'; $lost = $true; Write-TaskLog 'Désinstallé, mais réinstallation impossible : application introuvable dans le catalogue du Microsoft Store.' 'ERROR' }
         else {
             $rc = & $run (@('install', '-e', '--id', $pkg) + $src + @('--accept-package-agreements') + $common) 'réinstallation'
             if ($rc -eq 0) {
@@ -231,13 +231,14 @@ function Invoke-SoftRemoveItem($X, $Wg) {
                 if (-not $X.Pfn) { try { Import-Module Microsoft.WinGet.Client -ErrorAction Stop; $now = "$(@(Get-WinGetPackage -Id $pkg -MatchOption Equals -ErrorAction Stop)[0].InstalledVersion)" } catch { Write-Ignored 'Version réinstallée' $_ } }
                 $note = $(if ($now) { "réinstallé ($now)" } else { 'réinstallé' }); Write-TaskLog ('Réinstallé{0}.' -f $(if ($now) { " (version $now)" } else { '' })) 'OK'
             } else {
-                $state = 'fail'
+                $state = 'fail'; $lost = $true
                 Write-TaskLog ('Désinstallé, mais réinstallation en échec : code {0} (0x{0:X8}). Logiciel absent du poste : le réinstaller manuellement.' -f $rc) 'ERROR'
             }
         }
     }
-    if ($state -eq 'ok') { $Sync.SoftRun.Ok++; Set-SoftItem $id @{ State = 'ok'; Note = $note; NoteBrush = $(if ($note -eq 'encore présent') { 'WarnFgBrush' } else { 'OkFgBrush' }); Phase = ''; Pct = 100; End = [DateTime]::Now } }
-    else { $Sync.SoftRun.Fail++; Set-SoftItem $id @{ State = 'fail'; Code = $rc; End = [DateTime]::Now } }
+    # version réinstallée (Now) reportée dans la liste ; désinstallé sans réinstallation : retiré de la liste (Removed)
+    if ($state -eq 'ok') { $Sync.SoftRun.Ok++; Set-SoftItem $id @{ State = 'ok'; Note = $note; NoteBrush = $(if ($note -eq 'encore présent') { 'WarnFgBrush' } else { 'OkFgBrush' }); Phase = ''; Pct = 100; End = [DateTime]::Now; Now = "$now" } }
+    else { $Sync.SoftRun.Fail++; Set-SoftItem $id @{ State = 'fail'; Code = $rc; End = [DateTime]::Now; Removed = [bool]$lost } }
     try {
         $rec = @{ Date = (Get-Date).ToString('o'); Name = "$($X.Name)"; Id = $id; From = "$($X.From)"; To = $(if ($note) { $note } elseif ($re) { 'réinstallation' } else { 'désinstallation' }); Ok = ($state -eq 'ok'); Code = [int64]$rc; User = "$env:USERNAME"; Computer = "$env:COMPUTERNAME" }
         if ($state -ne 'ok') { $rec.Out = @($Sync.SoftRun.Items[$id].Out) }
@@ -548,7 +549,7 @@ function Invoke-Task_SoftUpgrade {
         elseif ($good) {
             $ok++
             $Sync.SoftRun.Ok++
-            Set-SoftItem $id @{ State = 'ok'; Phase = ''; Pct = 100; End = [DateTime]::Now }
+            Set-SoftItem $id @{ State = 'ok'; Phase = ''; Pct = 100; End = [DateTime]::Now; Now = "$now" }
             Write-TaskLog $(if ($now) { "Mis à jour (version installée : $now)." } else { 'Mis à jour.' }) 'OK'
             Add-PortableShortcut $x $id
         }
@@ -721,17 +722,20 @@ function Invoke-Task_Clean {
                 & $it.Clean
                 $e.Freed = [math]::Max([double]0, (Get-FreeSpace) - $fb); $e.Approx = $true
             } else {
-                $g = [double]0; $script:ClearLeft = 0
+                $g = [double]0; $script:ClearLeft = 0; $script:ClearRecent = 0
+                # Temp : fichiers de moins de 24 h gardés (installation en attente de redémarrage, pièce jointe ouverte...)
+                $age = $(if ($it.Id -eq 'Temp') { 24 } else { 0 })
                 $tg = @(Resolve-CleanTarget $it); $k = 0
                 foreach ($t in $tg) {
                     if ($Sync.Aborted) { break }
-                    if ($t.Kind -eq 'D') { $g += Clear-Folder $t.Path }
+                    if ($t.Kind -eq 'D') { $g += Clear-Folder $t.Path $age }
                     # fichier seul (miniatures...) : supprimé par handle, chemin réel contrôlé (Clear-Folder, 20a)
                     else { try { $r = [_OlivM.SafeFs]::Remove($t.Path, [IO.Path]::GetDirectoryName($t.Path), $false); if ($r[0]) { $g += $t.Len } else { $script:ClearLeft++ } } catch { $script:ClearLeft++ } }
                     $k++; $e.Freed = $g; $run.Pct = 100 * ($doneW + $e.W * $k / $tg.Count); $Sync.TaskPct = $run.Pct
                 }
                 Write-TaskLog $(if ($g -gt 0) { 'Libéré : {0}' -f (Format-Size $g) } else { 'Déjà vide : rien à libérer.' }) 'OK'
                 if ($script:ClearLeft) { Write-TaskLog ('{0} {1} (fichier ouvert par une application ou accès refusé).' -f $script:ClearLeft, (Get-Plural $script:ClearLeft 'élément conservé' 'éléments conservés')) }
+                if ($script:ClearRecent) { Write-TaskLog ('{0} {1} (moins de 24 h : peut-être encore utilisé).' -f $script:ClearRecent, (Get-Plural $script:ClearRecent 'fichier récent gardé' 'fichiers récents gardés')) }
                 $total += $g; $e.Freed = $g; $e.Left = [int]$script:ClearLeft
             }
             $e.State = $(if ($Sync.Aborted) { 'stop' } elseif ($e.Left) { 'warn' } else { 'ok' })
@@ -767,6 +771,24 @@ function Get-BkFolderPath([string]$Sid, [string]$Prof, [string]$Key) {
     $v = (Get-ItemProperty -LiteralPath "Registry::HKEY_USERS\$Sid\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders" -Name $BkFolders[$Key][1] -ErrorAction SilentlyContinue).($BkFolders[$Key][1])
     $p = $(if ($v) { "$v" -replace '(?i)%USERPROFILE%', $Prof } else { Join-Path $Prof $Key })
     [Environment]::ExpandEnvironmentVariables($p)
+}
+# Emplacement de l'utilisateur lu ou écrit en administrateur (sauvegarde et restauration) : motif du refus, $null si sûr.
+# User Shell Folders est modifiable par l'utilisateur lui-même : « Bureau » réglé sur C:\Windows\System32 faisait écrire la
+# restauration dans System32, « Documents » sur le profil d'un collègue faisait copier ses fichiers dans la sauvegarde.
+# Accepté : sous le profil, ou ailleurs (D:\Documents...) hors de Windows, Program Files, ProgramData et des autres profils ;
+# jamais à travers une jonction ou un lien (chemin réel du plus proche dossier existant identique au chemin demandé).
+function Get-BkPathRefusal([string]$Path, [string]$Prof) {
+    try {
+        $n = [_OlivM.SafeFs]::Norm($Path); $pn = [_OlivM.SafeFs]::Norm($Prof)
+        if ($n.Length -le 3 -or $n.StartsWith('\\')) { return "emplacement refusé ($Path)" }
+        if (-not [_OlivM.SafeFs]::Under($n, $pn)) {
+            $deny = @($env:windir, $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramData, (Split-Path $pn))
+            foreach ($d in $deny) { if ($d -and [_OlivM.SafeFs]::Under($n, [_OlivM.SafeFs]::Norm($d))) { return "hors du profil de l'utilisateur ($Path)" } }
+        }
+        $e = $n; while ($e -and -not [IO.Directory]::Exists($e)) { $e = [IO.Path]::GetDirectoryName($e) }
+        if ($e) { $r = [_OlivM.SafeFs]::Real($e); if (-not $r -or -not $r.Equals($e, [StringComparison]::OrdinalIgnoreCase)) { return "passe par une jonction ou un lien ($Path)" } }
+    } catch { return "emplacement illisible ($Path) : $($_.Exception.Message)" }
+    $null
 }
 function Test-BkStop { [bool]($Sync.Cancel -or $Sync.Aborted) }
 # robocopy : $Files vide = dossier entier (/E) ; code < 8 = réussite (fichiers copiés ou déjà identiques)
@@ -817,6 +839,7 @@ function Get-BkPst([string]$Sid, [string]$Prof) {
 function Get-BkSize([string]$Dir) {
     $s = [double]0; $big = [double]0
     if (-not [IO.Directory]::Exists($Dir)) { return @(0, 0) }
+    if ('_OlivM.DirSize' -as [type]) { $m = [_OlivM.DirSize]::Measure($Dir, $true); return @([double]$m[0], [double]$m[1]) }
     $st = [Collections.Generic.Stack[string]]::new(); $st.Push($Dir)
     while ($st.Count) {
         $d = $st.Pop()
@@ -844,7 +867,7 @@ function Invoke-Task_CfgBackup {
     $fsys = ''; try { $fsys = "$(([IO.DriveInfo]::new([IO.Path]::GetPathRoot($dst))).DriveFormat)" } catch { $null = $_ }
     if ($parts -contains 'Folders') {
         $tot = [double]0; $big = @()
-        foreach ($k in @($q.Folders)) { $p = Get-BkFolderPath $sid $prof $k; $r = Get-BkSize $p; $tot += $r[0]; if ($r[1] -ge 4GB) { $big += $BkFolders[$k][0] } }
+        foreach ($k in @($q.Folders)) { $p = Get-BkFolderPath $sid $prof $k; if (Get-BkPathRefusal $p $prof) { continue }; $r = Get-BkSize $p; $tot += $r[0]; if ($r[1] -ge 4GB) { $big += $BkFolders[$k][0] } }
         $free = [double]0; try { $free = [double]([IO.DriveInfo]::new([IO.Path]::GetPathRoot($dst))).AvailableFreeSpace } catch { $null = $_ }
         Write-TaskLog ('Dossiers personnels : {0} à copier, {1} libres sur la destination.' -f (Format-Size $tot), (Format-Size $free))
         if ($free -and $tot -gt $free - 200MB) { Write-TaskLog 'Espace insuffisant sur la destination : dossiers personnels non copiés (choisir moins de dossiers ou une autre destination).' 'ERROR'; $parts = @($parts | Where-Object { $_ -ne 'Folders' }); $ko++ }
@@ -858,9 +881,11 @@ function Invoke-Task_CfgBackup {
         switch ($part) {
             'Browsers' {
                 Write-TaskLog '--- Navigateurs (favoris, mots de passe, historique)' 'STEP'
+                $seen = 0
                 foreach ($b in $BkBrowsers.Keys) {
                     $src = Join-Path $prof $BkBrowsers[$b].Dir
                     if (-not [IO.Directory]::Exists($src)) { continue }
+                    $why = Get-BkPathRefusal $src $prof; if ($why) { Write-TaskLog "$b non sauvegardé : $why." 'WARN'; $ko++; continue }
                     $to = Join-Path $dst "Navigateurs\$b"
                     if ($b -eq 'Firefox') { $ok = Copy-Robo $src $to @() @('parent.lock') @('cache2', 'startupCache', 'crashes', 'minidumps') }
                     elseif ($b -eq 'Opera') { $ok = Copy-Robo $src $to $BkChromiumFiles }
@@ -870,10 +895,11 @@ function Invoke-Task_CfgBackup {
                             $ok = (Copy-Robo $pd (Join-Path $to ([IO.Path]::GetFileName($pd))) $BkChromiumFiles) -and $ok
                         }
                     }
-                    $man.Navigateurs += $b
-                    if ($ok) { Write-TaskLog "$b : sauvegardé." 'OK' } else { $ko++ }
+                    $seen++
+                    # inscrit au manifeste seulement si la copie est complète (sinon la restauration recopiait un profil partiel)
+                    if ($ok) { $man.Navigateurs += $b; Write-TaskLog "$b : sauvegardé." 'OK' } else { $ko++ }
                 }
-                if (-not $man.Navigateurs.Count) { Write-TaskLog 'Aucun navigateur pris en charge (Chrome, Edge, Brave, Opera, Vivaldi, Firefox) dans ce profil.' }
+                if (-not $seen) { Write-TaskLog 'Aucun navigateur pris en charge (Chrome, Edge, Brave, Opera, Vivaldi, Firefox) dans ce profil.' }
             }
             'Wifi' {
                 Write-TaskLog '--- Réseaux Wi-Fi enregistrés (avec leurs clés)' 'STEP'
@@ -908,6 +934,7 @@ function Invoke-Task_CfgBackup {
                 Write-TaskLog '--- Identifiants Windows, coffre, signatures Outlook' 'STEP'
                 foreach ($r in $BkAppData) {
                     $src = Join-Path $prof $r; if (-not [IO.Directory]::Exists($src)) { continue }
+                    $why = Get-BkPathRefusal $src $prof; if ($why) { Write-TaskLog "$r non sauvegardé : $why." 'WARN'; $ko++; continue }
                     if (Copy-Robo $src (Join-Path $dst $r)) { $man.AppData += $r; Write-TaskLog "$r : sauvegardé." 'OK' } else { $ko++ }
                 }
             }
@@ -917,6 +944,7 @@ function Invoke-Task_CfgBackup {
                     if (Test-BkStop) { break }
                     $src = Get-BkFolderPath $sid $prof $k
                     if (-not [IO.Directory]::Exists($src)) { Write-TaskLog "$($BkFolders[$k][0]) : dossier absent ($src)." 'INFO'; continue }
+                    $why = Get-BkPathRefusal $src $prof; if ($why) { Write-TaskLog "$($BkFolders[$k][0]) non sauvegardé : $why." 'WARN'; $ko++; continue }
                     # fichiers OneDrive non téléchargés (attribut hors connexion) : robocopy les télécharge ; signalé
                     if ($src -match '(?i)\\OneDrive') { Write-TaskLog "$($BkFolders[$k][0]) est dans OneDrive : les fichiers en ligne seulement sont téléchargés pendant la copie." 'INFO' }
                     $ok = Copy-Robo $src (Join-Path $dst "Dossiers\$k") @() @('desktop.ini', 'Thumbs.db') @() $(if ($fsys -eq 'FAT32') { @('/MAX:4294967295') } else { @() })
@@ -945,6 +973,8 @@ function Invoke-Task_CfgBackup {
     if ($q.Exe -and [IO.File]::Exists("$($q.Exe)")) {
         try { [IO.File]::Copy("$($q.Exe)", (Join-Path $dst 'Oliv_Maintenance.exe'), $true); Write-TaskLog 'Oliv_Maintenance copiée avec la sauvegarde.' 'OK' } catch { Write-TaskLog "Copie de l'application : $($_.Exception.Message)" 'WARN'; $ko++ }
     }
+    # parties réellement faites (dossiers personnels retirés faute de place) ; sauvegarde interrompue marquée
+    $man.Parties = @($parts); if (Test-BkStop) { $man.Interrompue = $true }
     ConvertTo-Json -InputObject $man -Depth 6 | Set-Content -LiteralPath (Join-Path $dst 'sauvegarde.json') -Encoding UTF8
     # liste lisible des applications (réinstallées automatiquement / à réinstaller à la main)
     $mn = @($man.Manuels | ForEach-Object { $_.Name })
@@ -979,6 +1009,7 @@ function Invoke-Task_CfgRestore {
                 Write-TaskLog '--- Navigateurs' 'STEP'
                 foreach ($b in @($man.Navigateurs)) {
                     $from = Join-Path $src "Navigateurs\$b"; if (-not [IO.Directory]::Exists($from) -or -not $BkBrowsers.Contains("$b")) { continue }
+                    $why = Get-BkPathRefusal (Join-Path $prof $BkBrowsers["$b"].Dir) $prof; if ($why) { Write-TaskLog "$b non restauré : $why." 'WARN'; $ko++; continue }
                     if (Copy-Robo $from (Join-Path $prof $BkBrowsers["$b"].Dir)) { Write-TaskLog "$b : restauré (navigateur à installer s'il ne l'est pas encore)." 'OK' } else { $ko++ }
                 }
                 Write-TaskLog 'Mots de passe Chrome / Edge / Brave : lisibles seulement avec les clés Protect du même compte (Identifiants Windows restaurés) ; sinon passer par la synchronisation du navigateur.' 'INFO'
@@ -1026,6 +1057,7 @@ function Invoke-Task_CfgRestore {
                 foreach ($r in @($man.AppData)) {
                     if ($BkAppData -notcontains "$r") { Write-TaskLog "Entrée de sauvegarde ignorée : $r" 'WARN'; $ko++; continue }
                     $from = Join-Path $src $r; if (-not [IO.Directory]::Exists($from)) { continue }
+                    $why = Get-BkPathRefusal (Join-Path $prof $r) $prof; if ($why) { Write-TaskLog "$r non restauré : $why." 'WARN'; $ko++; continue }
                     $x = $(if ($r -like '*\Protect') { @('Preferred') } else { @() })
                     # /XO : un fichier du PC plus récent que celui de la sauvegarde est conservé
                     if (Copy-Robo $from (Join-Path $prof $r) @() $x @() @('/XO')) { Write-TaskLog "$r : restauré." 'OK' } else { $ko++ }
@@ -1037,6 +1069,9 @@ function Invoke-Task_CfgRestore {
                     if (Test-BkStop) { break }
                     $from = Join-Path $src "Dossiers\$k"; if (-not [IO.Directory]::Exists($from) -or -not $BkFolders.Contains("$k")) { continue }
                     $to = Get-BkFolderPath "$($q.Sid)" $prof "$k"
+                    # emplacement du registre refusé : dossier par défaut du profil (s'il est sûr lui-même)
+                    $why = Get-BkPathRefusal $to $prof
+                    if ($why) { $to = Join-Path $prof "$k"; Write-TaskLog ('{0} : {1} ; restauré dans {2}.' -f $BkFolders["$k"][0], $why, $to) 'WARN'; if (Get-BkPathRefusal $to $prof) { $ko++; continue } }
                     # /XO : un document du PC plus récent que celui de la sauvegarde est conservé
                     if (Copy-Robo $from $to @() @() @() @('/XO')) { Write-TaskLog ('{0} : restauré dans {1} (fichiers plus récents du PC conservés).' -f $BkFolders["$k"][0], $to) 'OK' } else { $ko++ }
                 }

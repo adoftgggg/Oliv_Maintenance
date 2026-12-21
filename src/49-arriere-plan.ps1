@@ -51,7 +51,7 @@ function New-PsJob([string]$Script) {
 # état « en cours » remis à zéro à la fin de chaque tâche (y compris interrompue par une erreur) : nouvelle tentative possible
 $BgJobDone = @{
     Ssid    = { $Sync.SsidRunning = $false; if ($Sync.SsidAgain) { $Sync.SsidAgain = $false; Start-SsidJob } }
-    Diag    = { $Sync.DiagRunning = $false }
+    Diag    = { $Sync.DiagRunning = $false; if ($Sync.DiagAgain) { $Sync.DiagAgain = $false; Invoke-OutOfTick { Start-DiagCollector } } }
     Wu      = { $Sync.WuSearching = $false }
     Clean   = { $Sync.CleanScanDone = $true }
     Oem     = { $Sync.OemRunning = $false }

@@ -49,21 +49,21 @@ function Remove-TreeSafe([string]$Dir) {
     try { [void][_OlivM.SafeFs]::Remove($Dir, [IO.Path]::GetDirectoryName($Dir), $false) } catch { $null = $_ }
 }
 function Clear-Folder {
-    param([string]$Path)
+    param([string]$Path, [int]$MinAgeHours = 0)
     if (-not (Test-Path -LiteralPath $Path)) { return [double]0 }
     # dossier atteint par un lien (jonction posée dans un profil) : jamais vidé, sa cible peut être un dossier protégé
     if (Test-CleanLinkPath $Path) { Write-TaskLog "Dossier ignoré : $Path passe par une jonction ou un lien (jamais suivi par le nettoyage)." 'WARN'; return [double]0 }
-    $before = Get-DirSize $Path
-    try { $r = [_OlivM.SafeFs]::Remove($Path, $Path, $true) }
+    # espace libéré = tailles des fichiers supprimés, lues sur leur handle (avant : dossier mesuré avant puis après, soit
+    # 3 parcours complets d'un Temp de 100 000 fichiers)
+    try { $r = [_OlivM.SafeFs]::Empty($Path, $MinAgeHours) }
     catch { $x = $_.Exception; if ($x.InnerException) { $x = $x.InnerException }; Write-TaskLog "Dossier ignoré : $Path ($($x.Message))." 'WARN'; return [double]0 }
+    $script:ClearRecent += [int]$r[3]
     # éléments dont le chemin réel sortait du dossier (jonction posée pendant le nettoyage) : jamais supprimés
     if ($r[2]) { Write-TaskLog ('{0} : {1} {2} (jonction ou lien posé pendant le nettoyage).' -f $Path, $r[2], (Get-Plural $r[2] 'élément ignoré' 'éléments ignorés')) 'WARN' }
     # éléments restants (fichiers ouverts par une application, droits) : nombre exact rendu par SafeFs.Remove (avant : 1er
     # niveau recompté, un dossier gardé avec 300 fichiers verrouillés comptait pour 1)
     $script:ClearLeft += [int]$r[1]
-    $after = Get-DirSize $Path
-    # fichiers écrits pendant le nettoyage par d'autres processus (Temp) : pas de « Libéré » négatif
-    [double][math]::Max([double]0, $before - $after)
+    [double]$r[4]
 }
 function Invoke-Native {
     param([string]$FilePath, [string[]]$ArgumentList, [switch]$Utf16, [switch]$Console)

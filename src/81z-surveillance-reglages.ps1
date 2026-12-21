@@ -87,26 +87,23 @@ function Test-TweakReference {
     Write-UiLog ('{0} {1} hors de l''application depuis la dernière ouverture : {2}' -f $diff.Count, (Get-Plural $diff.Count 'réglage modifié' 'réglages modifiés'), (@($diff | ForEach-Object { $_.Line }) -join ' ; ')) 'WARN'
     Show-TweakDriftBanner $diff $(if ($winChanged) { $ref } else { $null })
 }
-# bandeau d'activité (même zone que les erreurs et les mises à jour de logiciels) : Voir et rétablir / Garder les valeurs actuelles
+# bandeau du haut, comme les autres (New-NoticeRow, 2.0 b36 ; avant : ligne à part, sans icône) : Voir et rétablir /
+# Garder les valeurs actuelles
 function Show-TweakDriftBanner($Diff, $Ref) {
     if (-not $Ui.BgList) { return }
     if ($TweakWatch.Row) { [void]$Ui.BgList.Children.Remove($TweakWatch.Row) }
-    $g = [Windows.Controls.Grid]::new(); $g.Margin = New-Thickness 0 2 0 2
-    [void]$g.ColumnDefinitions.Add([Windows.Controls.ColumnDefinition]::new()); $c = [Windows.Controls.ColumnDefinition]::new(); $c.Width = [Windows.GridLength]::Auto; [void]$g.ColumnDefinitions.Add($c)
     $n = @($Diff).Count
     $txt = $(if ($Ref) { 'Windows mis à jour ({0} > {1}) : {2} {3} depuis' -f $Ref.Display, $WinDisplayVer, $n, (Get-Plural $n 'réglage a été remis à son état d''origine ou modifié' 'réglages ont été remis à leur état d''origine ou modifiés') } else { '{0} {1} en dehors de l''application depuis la dernière ouverture' -f $n, (Get-Plural $n 'réglage modifié' 'réglages modifiés') })
-    $t = New-Text $txt; $t.FontWeight = [Windows.FontWeights]::SemiBold; $t.TextTrimming = 'CharacterEllipsis'; $t.VerticalAlignment = 'Center'
-    $t.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'WarnFgBrush'); $t.ToolTip = (@($Diff | ForEach-Object { $_.Line }) -join "`n"); [void]$g.Children.Add($t)
-    $sp = [Windows.Controls.StackPanel]::new(); $sp.Orientation = 'Horizontal'; [Windows.Controls.Grid]::SetColumn($sp, 1)
-    $b1 = New-Button $(if ($Ref) { 'Réappliquer ma configuration' } else { 'Voir et rétablir' }) 'PrimaryBtn'; $b1.Height = 30; $b1.Margin = New-Thickness 12 0 0 0; $b1.Add_Click({ Restore-TweakReference })
-    $b2 = New-Button 'Garder les valeurs actuelles'; $b2.Height = 30; $b2.Margin = New-Thickness 6 0 0 0
-    $b2.Add_Click({ Close-TweakDriftBanner; $TweakWatch.Diff = @(); Save-TweakReference; Write-UiLog 'Réglages modifiés hors de l''application : valeurs actuelles gardées (nouvelle référence).' 'APP'; Show-Toast 'Valeurs actuelles gardées' })
-    [void]$sp.Children.Add($b1); [void]$sp.Children.Add($b2); [void]$g.Children.Add($sp)
-    $Ui.BgList.Children.Insert(0, $g); $TweakWatch.Row = $g; $Ui.BgBar.Visibility = 'Visible'
+    $nr = New-NoticeRow 'Warn' 0xE7BA $null
+    $nr.Title.Text = $txt; $nr.Sub.Text = (@($Diff | Select-Object -First 3 | ForEach-Object { $_.Line }) -join ' ; ') + $(if ($n -gt 3) { ' ...' } else { '' })
+    $nr.Row.ToolTip = (@($Diff | ForEach-Object { $_.Line }) -join "`n")
+    [void](Add-NoticeButton $nr $(if ($Ref) { 'Réappliquer ma configuration' } else { 'Voir et rétablir' }) { Restore-TweakReference } 'PrimaryBtn')
+    [void](Add-NoticeButton $nr 'Garder les valeurs actuelles' { Close-TweakDriftBanner; $TweakWatch.Diff = @(); Save-TweakReference; Write-UiLog 'Réglages modifiés hors de l''application : valeurs actuelles gardées (nouvelle référence).' 'APP'; Show-Toast 'Valeurs actuelles gardées' })
+    $Ui.BgList.Children.Insert(0, $nr.Row); $TweakWatch.Row = $nr.Row; Update-BgBarVisibility
 }
 function Close-TweakDriftBanner {
     if ($TweakWatch.Row) { [void]$Ui.BgList.Children.Remove($TweakWatch.Row); $TweakWatch.Row = $null }
-    if (-not $Ui.BgList.Children.Count) { $Ui.BgBar.Visibility = 'Collapsed' }
+    Update-BgBarVisibility
 }
 function Restore-TweakReference {
     $diff = @($TweakWatch.Diff); if (-not $diff.Count) { Close-TweakDriftBanner; return }
@@ -115,11 +112,14 @@ function Restore-TweakReference {
     Save-TweakSnapshot 'Avant le rétablissement des réglages modifiés hors de l''application' @($diff | ForEach-Object { $_.Line })
     foreach ($d in $diff) { Invoke-TweakChange $d.R $d.V }
     Update-ApplyButton
-    Close-TweakDriftBanner; $TweakWatch.Diff = @()
+    # réglages refusés (stratégie de domaine, logiciel tiers) ou relus différents : gardés dans l'écart (leur valeur de
+    # référence est conservée, l'écart sera de nouveau signalé) ; avant, « N rétablis » annoncé et l'écart oublié
+    $bad = @(Write-TweakBatchResult $diff 'Rétablissement des réglages modifiés hors de l''application')
+    $n = $diff.Count - $bad.Count
+    Close-TweakDriftBanner; $TweakWatch.Diff = $bad
     Save-TweakReference
-    Write-UiLog ('{0} {1}.' -f $diff.Count, (Get-Plural $diff.Count 'réglage rétabli' 'réglages rétablis')) 'OK'
-    Add-SessionEvent 'Réglages' 'Réglages modifiés hors de l''application' ('{0} {1}' -f $diff.Count, (Get-Plural $diff.Count 'rétabli' 'rétablis')) 'ok'
-    Show-Toast ('{0} {1}' -f $diff.Count, (Get-Plural $diff.Count 'réglage rétabli' 'réglages rétablis'))
+    Add-SessionEvent 'Réglages' 'Réglages modifiés hors de l''application' ('{0} {1}' -f $n, (Get-Plural $n 'rétabli' 'rétablis')) $(if ($bad.Count) { 'warn' } else { 'ok' })
+    Show-Toast $(if ($bad.Count) { '{0} {1}, {2} en échec (voir le Journal)' -f $n, (Get-Plural $n 'réglage rétabli' 'réglages rétablis'), $bad.Count } else { '{0} {1}' -f $n, (Get-Plural $n 'réglage rétabli' 'réglages rétablis') }) ($bad.Count -eq 0)
 }
 # comparaison lancée une fois l'application au repos (pages de réglages construites en arrière-plan d'interface)
 $TweakWatch.Timer = [Windows.Threading.DispatcherTimer]::new(); $TweakWatch.Timer.Interval = [TimeSpan]::FromSeconds(20)

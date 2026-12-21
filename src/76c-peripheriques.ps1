@@ -16,17 +16,17 @@ function Write-PeriResult([bool]$Ok, [string]$What) {
 $HwUI = @{ Built = $false }
 function New-HwPage {
     $HwUI.Built = $true
+    # 2.0 b12 (maquette) : Écrans pleine largeur ; Son puis Langues à gauche ; Souris, Clavier, Tests, Bluetooth à droite
     try { New-ScreenCard } catch { Write-Ignored 'Écrans' $_ }
-    foreach ($k in @(@('Souris', 0xE962, 'Mouse'), @('Clavier', 0xE765, 'Keys'), @('Bluetooth', 0xE702, 'Bt'))) {
+    try { New-SoundCard } catch { Write-Ignored 'Son' $_ }
+    try { New-LangCard } catch { Write-Ignored 'Langues' $_ }
+    foreach ($k in @(@('Souris', 0xE962, 'Mouse'), @('Clavier', 0xE765, 'Keys'), @('Tests'), @('Bluetooth', 0xE702, 'Bt'))) {
+        if ($k[0] -eq 'Tests') { try { New-TestCard } catch { Write-Ignored 'Tests' $_ }; continue }
         $c = New-Card $k[0] '' ([string][char]$k[1])
         $b = [Windows.Controls.StackPanel]::new(); if ($k[2] -ne 'Bt') { $b.Margin = New-Thickness 30 0 10 8 }; [void]$c.Body.Children.Add($b); $PeriUI[$k[2]] = $b
-        if ($k[2] -eq 'Bt') { [void](Add-CardIcon $c 0xE72C 'Actualiser' { Start-BtRead }) }
+        if ($k[2] -eq 'Bt') { [void](Add-CardIcon $c 0xE72C 'Actualiser' { Start-BtRead }); $PeriUI.BtCard = $c.Card }
         [void]$Ui.HwRight.Children.Add($c.Card)
-        # langues et dispositions de clavier sous la carte Clavier (avant : onglet Personnalisation)
-        if ($k[2] -eq 'Keys') { try { New-LangCard } catch { Write-Ignored 'Langues' $_ } }
     }
-    try { New-SoundCard } catch { Write-Ignored 'Son' $_ }
-    try { New-TestCard } catch { Write-Ignored 'Tests' $_ }
     try { Update-MouseCard } catch { Write-Ignored 'Souris' $_ }; try { Update-KeysCard } catch { Write-Ignored 'Clavier' $_ }; Start-BtRead
     try { Update-CardVisibility 'Hw' } catch { Write-Ignored 'Cartes masquées' $_ }
 }
@@ -56,10 +56,13 @@ function Update-KeysCard {
 # batterie : propriété DEVPKEY_Bluetooth_Battery ({104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2), quand l'appareil la donne ;
 # connecté : propriété DEVPKEY_Device_IsConnected ({83DA6326-97A6-4088-9453-A1923F573B29} 15)
 $BtScript = @'
-$r = @{ Items = @(); Error = $null }
+$r = @{ Items = @(); Error = $null; Radio = $true }
 try {
     $seen = @{}
-    foreach ($d in @(Get-PnpDevice -ErrorAction Stop | Where-Object { $_.InstanceId -match '^(BTHENUM|BTHLE)\\DEV_([0-9A-F]{12})' })) {
+    $all = @(Get-PnpDevice -ErrorAction Stop)
+    # adaptateur Bluetooth présent (USB, PCI... : hors appareils associés et services BTH*)
+    $r.Radio = [bool](@($all | Where-Object { "$($_.Class)" -eq 'Bluetooth' -and $_.Present -and $_.InstanceId -notmatch '^(BTHENUM|BTHLE|BTHLEDEVICE|BTH|SWD)\\' }).Count)
+    foreach ($d in @($all | Where-Object { $_.InstanceId -match '^(BTHENUM|BTHLE)\\DEV_([0-9A-F]{12})' })) {
         $mac = ([regex]::Match($d.InstanceId, 'DEV_([0-9A-F]{12})')).Groups[1].Value
         if ($seen.ContainsKey($mac)) { continue }; $seen[$mac] = 1
         $bat = $null; $con = $null
@@ -79,6 +82,15 @@ function Start-BtRead {
 $BgJobDone['Bt'] = { Update-BtCard }
 function Update-BtCard {
     $b = $PeriUI.Bt; if (-not $b) { return }; $b.Children.Clear(); $r = $Sync.Bt
+    # 2.0 b37 : PC sans Bluetooth (adaptateur absent, aucun appareil associé) : carte masquée (avant : « Aucun appareil
+    # Bluetooth associé » et un bouton de recherche inutilisable)
+    # carte masquée par l'utilisateur (clic droit > Masquer cette carte) jamais réaffichée ici : visibilité rendue à
+    # Update-CardVisibility quand un adaptateur réapparaît
+    $none = [bool]($r -and -not $r.Error -and -not $r.Radio -and -not @($r.Items | Where-Object { $_ }).Count)
+    if ($PeriUI.BtCard) {
+        if ($none) { $PeriUI.BtCard.Visibility = 'Collapsed'; $PeriUI.BtNone = $true }
+        elseif ($PeriUI.BtNone) { $PeriUI.BtNone = $false; try { Update-CardVisibility 'Hw' } catch { Write-Ignored 'Cartes masquées' $_ } }
+    }
     if (-not $r -or $r.Error) { [void](New-NoteText ('Appareils illisibles' + $(if ($r.Error) { " : $($r.Error)" } else { '' })) 'Muted' (New-Thickness 38 0 10 10) $b); return }
     # un même appareil peut être associé 2 fois (Bluetooth classique pour le son, basse consommation pour la batterie : casque
     # Jabra...) : regroupé comme dans Paramètres, par conteneur Windows, une seule ligne ; par le nom seulement si l'un des
@@ -196,7 +208,7 @@ function New-SoundCard {
     $c = New-Card 'Son' '' ([string][char]0xE767)
     $PeriUI.Snd = [Windows.Controls.StackPanel]::new(); [void]$c.Body.Children.Add($PeriUI.Snd)
     [void](Add-CardIcon $c 0xE72C 'Actualiser' { Update-SoundCardSafe })
-    [void]$Ui.HwRight.Children.Insert(0, $c.Card)
+    [void]$Ui.HwLeft.Children.Insert(0, $c.Card)
     Update-SoundCardSafe
 }
 # erreur de lecture du son : affichée dans la carte et au journal (avant : carte vide sans explication)

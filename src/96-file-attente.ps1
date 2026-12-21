@@ -154,7 +154,7 @@ function Update-QueueInfo {
     if (-not $RunQueue.Count) { Remove-BgActivity 'Queue'; return }
     $txt = "File d'attente : " + (@($RunQueue | ForEach-Object { $_.Label }) -join '  >  ')
     if (-not (Test-RunBusy) -and (Test-QueueBlocked $Sync.RebootAt ([DateTime]::Now))) { $txt += '  ·  en attente : redémarrage programmé à {0:HH:mm}, l''annuler pour continuer' -f $Sync.RebootAt }
-    Set-BgActivity 'Queue' $txt 0 'Clic : voir la file, retirer ou réordonner les actions. Lancées automatiquement, dans cet ordre, à la fin de ce qui est en cours (jamais pendant un redémarrage programmé).' { Show-QueueWindow }
+    Set-BgActivity 'Queue' $txt ([double]::NaN) 'Clic : voir la file, retirer ou réordonner les actions. Lancées automatiquement, dans cet ordre, à la fin de ce qui est en cours (jamais pendant un redémarrage programmé).' { Show-QueueWindow }
     $a = $Activities['Queue']; $a.Btn.Content = 'Gérer la file'
     if (-not $a.Click) { $a.Click = $true; $a.Row.Cursor = [Windows.Input.Cursors]::Hand; $a.Row.Add_MouseLeftButtonUp({ param($s, $e) if ($e.OriginalSource -isnot [Windows.Controls.Button]) { Show-QueueWindow } }) }
     if ($QueueUI.Win) { Update-QueueWindow }
@@ -193,7 +193,7 @@ function Update-QueueWindow {
             $bt.Add_Click({ param($s, $e) Edit-RunQueue $s.Tag.I $s.Tag.D })
             [void]$bp.Children.Add($bt)
         }
-        $gr = New-Text ([string][char]0xE76F); $gr.FontFamily = [Windows.Media.FontFamily]::new('Segoe MDL2 Assets'); $gr.VerticalAlignment = 'Center'; $gr.Margin = New-Thickness 0 0 10 0; $gr.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush'); [Windows.Controls.DockPanel]::SetDock($gr, 'Left')
+        $gr = New-Text ([string][char]0xE76F); $gr.FontFamily = [Windows.Media.FontFamily]::new('Segoe Fluent Icons, Segoe MDL2 Assets'); $gr.VerticalAlignment = 'Center'; $gr.Margin = New-Thickness 0 0 10 0; $gr.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush'); [Windows.Controls.DockPanel]::SetDock($gr, 'Left')
         $tx = New-Text ('{0}.  {1}' -f ($i + 1), $it.Label); $tx.VerticalAlignment = 'Center'; $tx.TextWrapping = 'Wrap'
         [void]$row.Children.Add($bp); [void]$row.Children.Add($gr); [void]$row.Children.Add($tx)
         $bd.Add_PreviewMouseLeftButtonDown({ param($s, $e) $QueueUI.DragFrom = [int]$s.Tag; $QueueUI.DragPt = $e.GetPosition($s) })
@@ -232,26 +232,4 @@ function Edit-RunQueue([int]$Index, [int]$Dir) {
         Write-UiLog ("File d'attente : « {0} » passe en position {1}." -f $it.Label, ($j + 1)) 'APP'
     }
     Update-QueueInfo; Update-QueueWindow
-}
-# « Tout installer » : mises à jour Windows puis constructeur, l'une après l'autre (jamais en même temps : les pilotes
-# constructeur passent aussi par Windows Update)
-function Start-AllUpdateInstall {
-    $wu = @($Sync.WuPending.Items | Where-Object { $_ -and $_.Id })
-    $oem = @($Sync.OemResult.Items | Where-Object { $_ -and $_.Id })
-    if (-not $wu.Count -and -not $oem.Count) { Show-Info 'Aucune mise à jour à installer : lancer d''abord « Tout rechercher ».'; return }
-    $lines = @()
-    if ($wu.Count) { $lines += "Windows Update ($($wu.Count)) :"; $lines += @($wu | ForEach-Object { '   ' + $_.Title }) }
-    if ($oem.Count) { $lines += "Constructeur ($($oem.Count)) :"; $lines += @($oem | ForEach-Object { '   ' + $_.Title + $(if ($_.Version) { "  ·  version $($_.Version)" } else { '' }) }) }
-    $n = $wu.Count + $oem.Count
-    if (-not (Confirm-List ('Installer toutes les mises à jour ({0}) ?' -f $n) $lines 'Windows Update d''abord, puis constructeur. Un redémarrage peut être nécessaire : il est proposé à la fin de tout (jamais entre les deux). BIOS et firmware : sur un portable, brancher le secteur avant.' 'Tout installer' 'ActionBtn')) { return }
-    if ($wu.Count) { [void](Request-Run @{ Kind = 'Worker'; Ids = @('WuInstall'); WuSel = @($wu | ForEach-Object { $_.Id }); Label = 'Mises à jour Windows' }) }
-    if ($oem.Count) { [void](Request-Run @{ Kind = 'Oem'; Ids = @($oem | ForEach-Object { "$($_.Id)" }); Label = 'Mises à jour constructeur' }) }
-}
-function Update-AllInstallButton {
-    if (-not $InfoUI.AllInstBtn) { return }
-    $n = @($Sync.WuPending.Items | Where-Object { $_ -and $_.Id }).Count + @($Sync.OemResult.Items | Where-Object { $_ -and $_.Id }).Count
-    $InfoUI.AllInstBtn.Content = $(if ($n) { "Tout installer ($n)" } else { 'Tout installer' })
-    $busy = (Test-WuInstallBusy) -or (Test-OemInstallBusy)
-    $InfoUI.AllInstBtn.IsEnabled = $n -gt 0 -and -not $Sync.WuSearching -and -not $Sync.OemRunning -and -not $busy
-    $InfoUI.AllInstBtn.ToolTip = $(if ($busy) { 'Installation déjà en cours ou en attente' } else { 'Installe toutes les mises à jour trouvées : Windows Update d''abord, puis constructeur' })
 }

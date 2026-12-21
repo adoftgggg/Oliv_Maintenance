@@ -52,8 +52,10 @@ function New-CleanLine([double]$Indent, $Check, [string]$Kind, [string]$Key) {
     $b.Tag = @{ Check = $Check; Kind = $Kind; Key = $Key }
     $b.Add_MouseLeftButtonUp($CleanRowUp)
     $g = [Windows.Controls.Grid]::new()
-    $g.Margin = New-Thickness $Indent 3 8 3
-    foreach ($w in 'Auto', 'Auto', '*', 'Auto') {
+    # 2.0 b16 : lignes resserrées (3 px -> 1 px), carte plus courte
+    $g.Margin = New-Thickness $Indent 1 8 1
+    # flèche, case, libellé, barre de taille (2.0 b10), taille
+    foreach ($w in 'Auto', 'Auto', '*', 'Auto', 'Auto') {
         $cd = [Windows.Controls.ColumnDefinition]::new()
         if ($w -eq 'Auto') { $cd.Width = [Windows.GridLength]::Auto }
         [void]$g.ColumnDefinitions.Add($cd)
@@ -62,6 +64,27 @@ function New-CleanLine([double]$Indent, $Check, [string]$Kind, [string]$Key) {
     @{ Border = $b; Grid = $g }
 }
 
+$CleanBarWidth = 80
+function New-CleanBar {
+    $tr = [Windows.Controls.Border]::new(); $tr.Width = $CleanBarWidth; $tr.Height = 4; $tr.CornerRadius = [Windows.CornerRadius]::new(2); $tr.Margin = New-Thickness 12 0 12 0; $tr.VerticalAlignment = 'Center'
+    $tr.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'LineBrush')
+    $f = [Windows.Controls.Border]::new(); $f.Width = 0; $f.HorizontalAlignment = 'Left'; $f.CornerRadius = [Windows.CornerRadius]::new(2)
+    $f.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'AccentBrush'); $tr.Child = $f
+    @{ Track = $tr; Fill = $f }
+}
+# largeur de la barre d'un élément : part du plus gros élément mesuré, 3 % au moins pour un élément non vide, rien s'il est vide
+function Get-CleanBarWidth([double]$Size, [double]$Max, [double]$Full = 80) {
+    if ($Size -le 0 -or $Max -le 0) { return [double]0 }
+    $Full * [math]::Min([double]1, [math]::Max([double]0.03, $Size / $Max))
+}
+# barre du disque système : partie occupée (accent) puis espace libérable sans risque (vert), en fractions de la taille du disque
+function Set-CleanDiskBar {
+    $w = $Ui.CleanDiskBar.ActualWidth; $f = $script:CleanDiskFrac
+    if ($w -le 0 -or -not $f) { return }
+    $Ui.CleanDiskUsed.Width = [math]::Max([double]0, $w * ($f.Used - $f.Gain))
+    $Ui.CleanDiskGain.Width = [math]::Max([double]0, $w * $f.Gain)
+}
+$Ui.CleanDiskBar.Add_SizeChanged({ Set-CleanDiskBar })
 function Initialize-CleanTree {
     $Ui.CleanTree.Children.Clear()
     $present = @($CleanItems | ForEach-Object { $_.Group } | Select-Object -Unique)
@@ -71,11 +94,12 @@ function Initialize-CleanTree {
         $hdr = $line.Grid; $head = $line.Border
         $arrow = [Windows.Controls.Button]::new()
         $arrow.Style = $Window.FindResource('IconBtn'); $arrow.Width = 26; $arrow.Height = 26; $arrow.FontSize = 10; $arrow.Margin = New-Thickness 0 0 2 0
+        # catégories dépliées (2.0 b17 : demandé par Olivier, la b16 les repliait)
         $arrow.Content = Get-FoldGlyph $true; $arrow.Tag = $grp; $arrow.ToolTip = 'Déplier ou replier la catégorie'; $arrow.Add_Click($CleanArrowClick)
         # intertitre de catégorie : 14 (titres de carte 16, texte courant 13, texte secondaire 12)
         $lbl = New-Text $grp; $lbl.FontSize = 14; $lbl.FontWeight = [Windows.FontWeights]::SemiBold; $lbl.VerticalAlignment = 'Center'
         $sz = New-Text ''; $sz.FontSize = 14; $sz.FontWeight = [Windows.FontWeights]::SemiBold; $sz.VerticalAlignment = 'Center'
-        [Windows.Controls.Grid]::SetColumn($gcb, 1); [Windows.Controls.Grid]::SetColumn($lbl, 2); [Windows.Controls.Grid]::SetColumn($sz, 3)
+        [Windows.Controls.Grid]::SetColumn($gcb, 1); [Windows.Controls.Grid]::SetColumn($lbl, 2); [Windows.Controls.Grid]::SetColumn($sz, 4)
         [void]$hdr.Children.Add($arrow); [void]$hdr.Children.Add($gcb); [void]$hdr.Children.Add($lbl); [void]$hdr.Children.Add($sz)
         # séparateur discret avant chaque catégorie, sauf la première
         $sp = $null
@@ -96,14 +120,49 @@ function Initialize-CleanTree {
             $line = New-CleanLine 52 $cb 'I' $it.Id
             $row = $line.Grid
             $t = New-LabelWithHelp (New-Text $it.Label) $it.Tip; $t.VerticalAlignment = 'Center'
-            $s2 = New-Text '' 'Muted'; $s2.FontSize = 13; $s2.VerticalAlignment = 'Center'; Set-CleanSizePending $s2
-            [Windows.Controls.Grid]::SetColumn($cb, 1); [Windows.Controls.Grid]::SetColumn($t, 2); [Windows.Controls.Grid]::SetColumn($s2, 3)
-            [void]$row.Children.Add($cb); [void]$row.Children.Add($t); [void]$row.Children.Add($s2)
+            $s2 = New-Text '' 'Muted'; $s2.FontSize = 13; $s2.VerticalAlignment = 'Center'; $s2.MinWidth = 72; $s2.TextAlignment = 'Right'; Set-CleanSizePending $s2
+            # barre de taille, proportionnelle au plus gros élément (Update-CleanSize)
+            $bar = New-CleanBar
+            [Windows.Controls.Grid]::SetColumn($cb, 1); [Windows.Controls.Grid]::SetColumn($t, 2); [Windows.Controls.Grid]::SetColumn($bar.Track, 3); [Windows.Controls.Grid]::SetColumn($s2, 4)
+            [void]$row.Children.Add($cb); [void]$row.Children.Add($t); [void]$row.Children.Add($bar.Track); [void]$row.Children.Add($s2)
             [void]$panel.Children.Add($line.Border)
-            $CleanUI[$it.Id] = @{ Check = $cb; Size = $s2; Row = $line.Border; Group = $grp; Item = $it; Label = "$grp $($it.Label)" }
+            $CleanUI[$it.Id] = @{ Check = $cb; Size = $s2; Bar = $bar.Fill; Row = $line.Border; Group = $grp; Item = $it; Label = "$grp $($it.Label)" }
             [void]$ids.Add($it.Id)
         }
         $GroupUI[$grp] = @{ Check = $gcb; Size = $sz; Panel = $panel; Arrow = $arrow; Items = $ids; Head = $head; Sep = $sp }
+    }
+    # sous l'arbre : bouton commun « Afficher tout (N) » / « Afficher moins » (New-ShowMoreButton, comme les autres listes
+    # raccourcies) pour revoir les emplacements vides masqués (Update-CleanEmpty)
+    $lk = New-ShowMoreButton 0 $false; $lk.Visibility = 'Collapsed'
+    $lk.Add_Click({ $script:CleanShowEmpty = -not $script:CleanShowEmpty; Update-CleanEmpty })
+    [void]$Ui.CleanTree.Children.Add($lk); $script:CleanEmptyLink = $lk
+}
+# 2.0 b16 : éléments mesurés vides masqués (et décochés : rien à libérer), catégorie masquée si tous ses éléments le sont ;
+# lien « N emplacements vides masqués : afficher » pour les revoir
+$script:CleanShowEmpty = $false
+function Test-CleanEmpty([string]$Id, $Sizes) { $Sizes.ContainsKey($Id) -and [double]$Sizes[$Id] -le 0 }
+function Update-CleanEmpty {
+    $n = 0
+    foreach ($grp in @($GroupUI.Keys)) {
+        $g = $GroupUI[$grp]; if (-not $g.Items.Count) { continue }
+        $shown = 0
+        foreach ($id in @($g.Items)) {
+            $c = $CleanUI[$id]; $empty = Test-CleanEmpty $id $Sync.CleanSizes
+            if ($empty) { $n++; if ($c.Check.IsChecked -and -not $script:CleanShowEmpty) { $c.Check.IsChecked = $false } }
+            $vis = -not $empty -or $script:CleanShowEmpty
+            $c.Row.Visibility = $(if ($vis) { 'Visible' } else { 'Collapsed' }); if ($vis) { $shown++ }
+        }
+        $v = $(if ($shown) { 'Visible' } else { 'Collapsed' })
+        $g.Head.Visibility = $v; if ($g.Sep) { $g.Sep.Visibility = $v }
+        if (-not $shown) { $g.Panel.Visibility = 'Collapsed' }
+        Update-GroupState $grp
+    }
+    $lk = $script:CleanEmptyLink
+    if ($lk) {
+        $lk.Visibility = $(if ($n) { 'Visible' } else { 'Collapsed' })
+        $tot = 0; foreach ($g in $GroupUI.Values) { $tot += @($g.Items).Count }
+        if ($lk.DataContext -ne "$tot|$script:CleanShowEmpty") { $lk.DataContext = "$tot|$script:CleanShowEmpty"; Set-ShowMoreContent $lk $tot ([bool]$script:CleanShowEmpty) }
+        $lk.ToolTip = '{0} {1}' -f $n, (Get-Plural $n 'emplacement vide (rien à libérer) masqué' 'emplacements vides (rien à libérer) masqués')
     }
 }
 
@@ -179,6 +238,9 @@ function Update-CleanSize {
         if ($Sync.CleanSizes.ContainsKey($id)) { Set-CleanSizeValue $c.Size $(if ($Sync.CleanSizes[$id] -gt 0) { Format-SizeUi $Sync.CleanSizes[$id] } else { 'vide' }) }
         elseif ($Sync.CleanScanDone) { Set-CleanSizeValue $c.Size 'taille inconnue' }
     }
+    $max = [double]0; foreach ($id in @($CleanUI.Keys)) { if ($Sync.CleanSizes.ContainsKey($id)) { $max = [math]::Max($max, [double]$Sync.CleanSizes[$id]) } }
+    foreach ($id in @($CleanUI.Keys)) { $c = $CleanUI[$id]; if ($c.Bar) { $c.Bar.Width = Get-CleanBarWidth $(if ($Sync.CleanSizes.ContainsKey($id)) { [double]$Sync.CleanSizes[$id] } else { 0 }) $max $CleanBarWidth } }
+    try { Update-CleanEmpty } catch { Write-Ignored 'Nettoyage (emplacements vides)' $_ }
     foreach ($grp in @($GroupUI.Keys)) {
         $known = @($GroupUI[$grp].Items | Where-Object { $Sync.CleanSizes.ContainsKey($_) })
         $sum = [double]0; foreach ($id in $known) { $sum += $Sync.CleanSizes[$id] }
@@ -188,10 +250,17 @@ function Update-CleanSize {
         $d = [IO.DriveInfo]::new($env:SystemDrive.TrimEnd(':'))
         # espace à nettoyer : somme de tous les éléments mesurés (si tout est coché)
         $all = [double]0; foreach ($id in @($CleanUI.Keys)) { if ($Sync.CleanSizes.ContainsKey($id)) { $all += $Sync.CleanSizes[$id] } }
-        $rc = $(if ($all -gt 0) { '{0} à nettoyer{1}' -f (Format-SizeUi $all), $(if ($Sync.CleanScanDone) { '' } else { ' (calcul en cours)' }) } elseif ($Sync.CleanScanDone) { 'rien à nettoyer' } else { 'calcul de l''espace à nettoyer en cours' })
-        $Ui.CleanFree.Text = '{0} d''espace libre sur {1}  ·  {2}' -f (Format-SizeUi $d.AvailableFreeSpace 'Aucun espace libre'), $env:SystemDrive, $rc
-    } catch {}
-    $Ui.CleanScanText.Text = $(if (-not $Sync.CleanScanDone) { 'Calcul des tailles...' } else { '' })
+        # total si tout est coché : en infobulle (avant : sur la ligne, coupée en deux dans une colonne étroite)
+        $Ui.CleanFree.ToolTip = $(if ($all -gt 0) { '{0} en cochant tous les éléments{1}' -f (Format-SizeUi $all), $(if ($Sync.CleanScanDone) { '' } else { ' (calcul en cours)' }) } else { $null })
+        $Ui.CleanFree.Text = '{0}  {1} libres sur {2}' -f $env:SystemDrive, (Format-SizeUi $d.AvailableFreeSpace 'aucun espace'), (Format-SizeUi $d.TotalSize)
+    } catch { $d = $null }
+    $Ui.CleanScanText.Text = $(if (-not $Sync.CleanScanDone) { 'Calcul des tailles...' } elseif ($Sync.CleanScanAt) { 'mesuré ' + (Format-OvAge $Sync.CleanScanAt) } else { '' })
+    # bouton « Nettoyer » de la carte : taille du nettoyage sûr (éléments de la vue d'ensemble), actif une fois la mesure finie
+    $q = [double]0; foreach ($id in @(Get-OvCleanId @($CleanUI.Keys) $Sync.CleanSizes $OvCleanSkip)) { $q += [double]$Sync.CleanSizes[$id] }
+    $Ui.CleanQuick.Content = $(if ($q -ge 1MB) { 'Nettoyer {0}' -f (Format-SizeUi $q) } else { 'Nettoyer' })
+    $Ui.CleanHeroSize.Text = $(if (-not $Sync.CleanScanDone -and $q -lt 1MB) { '...' } elseif ($q -ge 1MB) { Format-SizeUi $q } else { 'Rien' })
+    if ($d -and $d.TotalSize -gt 0) { $script:CleanDiskFrac = @{ Used = ($d.TotalSize - $d.AvailableFreeSpace) / $d.TotalSize; Gain = [math]::Min([double]$q, [double]($d.TotalSize - $d.AvailableFreeSpace)) / $d.TotalSize }; Set-CleanDiskBar }
+    $Ui.CleanQuick.IsEnabled = [bool]$Sync.CleanScanDone -and $q -ge 1MB -and -not ($Sync.Running -and @($Sync.Selected) -contains 'Clean')
     Update-CleanSummary
 }
 
@@ -204,7 +273,10 @@ function Update-CleanSummary {
 
 function Start-CleanScan {
     Close-BgJob
-    if ($BgJobs.ContainsKey('Clean')) { return }
+    # mesure encore en cours (lancée au démarrage, nettoyage fait entre-temps) : abandonnée et relancée ; avant, la nouvelle
+    # mesure était ignorée et les tailles d'avant le nettoyage restaient affichées. Jeton de génération : l'ancienne mesure
+    # ne publie plus rien (Start-BgJob l'arrête sans attendre)
+    $Sync.CleanGen = 1 + [int]$Sync.CleanGen
     $Sync.CleanSizes.Clear(); $Sync.CleanScanAt = [DateTime]::Now
     $Sync.CleanScanDone = $false; $Sync.CleanScanStop = $false
     foreach ($id in @($CleanUI.Keys)) { Set-CleanSizePending $CleanUI[$id].Size }
@@ -262,8 +334,11 @@ function Update-RestoreLast {
     $r = $Sync.RestoreLast
     if (-not $r -or $r -eq $Sync.RestoreShown) { return }
     $Sync.RestoreShown = $r
-    $Ui.RestoreLast.Text = $(if ($r.Time) { "dernier point`n{0:dd/MM/yyyy HH:mm}" -f $r.Time } elseif ($r.Error) { 'état indisponible' } else { 'aucun point' })
-    $Ui.RestoreLast.ToolTip = $(if ($r.Desc) { $r.Desc } else { $null })
+    # 2.0 b11 : pastille de l'en-tête de Système, une ligne ; orange sans point de restauration, neutre sinon
+    $Ui.RestoreLast.Text = $(if ($r.Time) { 'Point de restauration ' + (Format-OvAge $r.Time) } elseif ($r.Error) { 'Points de restauration : état indisponible' } else { 'Aucun point de restauration' })
+    $Ui.RestoreLast.ToolTip = $(if ($r.Time) { '{0:dd/MM/yyyy HH:mm}{1}' -f $r.Time, $(if ($r.Desc) { "  ·  $($r.Desc)" } else { '' }) } else { $null })
+    $Ui.RestorePill.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, $(if ($r.Time) { 'BtnBrush' } else { 'WarnBgBrush' }))
+    $Ui.RestoreLast.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $(if ($r.Time) { 'FgBrush' } else { 'WarnFgBrush' }))
     # « Restaurer... » seulement s'il existe au moins un point
     $Ui.RestoreBack.Visibility = $(if ($r.Time) { 'Visible' } else { 'Collapsed' })
 }
@@ -271,4 +346,5 @@ function Format-LastStamp([string]$Label, $Time, [string]$Suffix = '') {
     if ($null -eq $Time) { if ($Label -like '*rapport*') { 'aucun rapport' } else { 'jamais exécuté' } }
     else { "$Label`n{0:dd/MM/yyyy HH:mm}{1}" -f $Time, $(if ($Suffix) { " ($Suffix)" } else { '' }) }
 }
-
+$Ui.CleanQuick.Add_Click({ try { Invoke-OvClean } catch { Write-UiLog "Nettoyage : $($_.Exception.Message)" 'ERROR' } })
+# « Nettoyer la sélection » (pied de la carte) : même traitement que le bouton du bas (liste confirmée avant)

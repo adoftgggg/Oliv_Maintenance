@@ -153,6 +153,17 @@ Test-Eq 'Format-Rate o/s'                   (Format-Rate 785) '785 o/s'
 Test-Eq 'Format-Rate Ko/s'                  (Format-Rate 1536) "1${d}5 Ko/s"
 Test-Eq 'Format-Rate Mo/s'                  (Format-Rate (5.3 * 1MB)) "5${d}3 Mo/s"
 
+# ---------- largeur réelle d'une icône PNG (favicon générique 16 px écarté, même agrandi au décodage)
+Import-SrcFunction Get-PngWidth
+$png = [IO.Path]::Combine($env:TEMP, 'olivm-test-png.png')
+Add-Type -AssemblyName System.Drawing
+$bmp = [Drawing.Bitmap]::new(16, 16); $bmp.Save($png, [Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
+Test-Eq 'Get-PngWidth 16 px'                (Get-PngWidth $png) 16
+[IO.File]::WriteAllText($png, 'pas une image')
+Test-Eq 'Get-PngWidth autre format'         (Get-PngWidth $png) 0
+Remove-Item -LiteralPath $png -Force
+Test-Eq 'Get-PngWidth absent'               (Get-PngWidth $png) 0
+
 # ---------- avancement réel des recherches (étapes + fraction mesurée)
 Import-SrcFunction Get-JobProgress
 $global:Sync = [hashtable]::Synchronized(@{}); $global:BgJobs = @{}
@@ -515,6 +526,19 @@ try {
     Test-Eq 'Relance : script inchangé exécuté'    $(if ([IO.File]::Exists($rlOut)) { [IO.File]::ReadAllText($rlOut) } else { "absent (code $($rlp.ExitCode))" }) ('exécuté ' + $rlScript.Length)
 } finally { try { [IO.Directory]::Delete((Split-Path $rl), $true) } catch { $null = $_ } }
 
+# ---------- taille d'un dossier en code natif (nettoyage, sauvegarde, détail d'une application) : sous-dossiers compris
+if (Test-NativeType 'DirSize' 'Taille de dossier native') {
+    $dz = Join-Path ([IO.Path]::GetTempPath()) ('olivm-dz-' + [guid]::NewGuid().ToString('N'))
+    try {
+        [void][IO.Directory]::CreateDirectory("$dz\a\b")
+        [IO.File]::WriteAllBytes("$dz\1.bin", [byte[]]::new(1000)); [IO.File]::WriteAllBytes("$dz\a\2.bin", [byte[]]::new(2500)); [IO.File]::WriteAllBytes("$dz\a\b\3.bin", [byte[]]::new(70))
+        $m = [_OlivM.DirSize]::Measure($dz, $false)
+        Test-Eq 'DirSize : octets, plus gros, nombre'   ('{0}|{1}|{2}' -f $m[0], $m[1], $m[2]) '3570|2500|3'
+        Test-Eq 'DirSize : chemin avec \ final'         ([_OlivM.DirSize]::Measure("$dz\", $false)[0]) 3570
+        Test-Eq 'DirSize : dossier absent = 0'          ([_OlivM.DirSize]::Measure("$dz\absent", $false)[0]) 0
+    } finally { try { [IO.Directory]::Delete($dz, $true) } catch { $null = $_ } }
+}
+
 # ---------- suppressions et copies par handle dans un dossier modifiable (B-03, F-01, I-03) : code natif _OlivM.SafeFs
 if (Test-NativeType 'SafeFs' 'Suppressions et copies par handle (B-03, F-01, I-03)') {
     Test-Eq 'SafeFs : dossier sous la racine'      ([_OlivM.SafeFs]::Under('C:\Users\Jean\AppData\Local\Temp\x', 'C:\Users\Jean\AppData\Local\Temp')) $true
@@ -558,7 +582,7 @@ if (Test-NativeType 'SafeFs' 'Suppressions et copies par handle (B-03, F-01, I-0
 }
 # appelants : plus aucune suppression ni copie par nom en administrateur dans ces dossiers
 $wsrc = [IO.File]::ReadAllText((Join-Path $root 'src\20a-taches-worker.ps1'), $utf8) + [IO.File]::ReadAllText((Join-Path $root 'src\20c-taches-worker.ps1'), $utf8)
-Test-Eq 'Nettoyage : suppression par handle'    ([regex]::Matches($wsrc, '\[_OlivM\.SafeFs\]::Remove\(').Count -ge 4) $true
+Test-Eq 'Nettoyage : suppression par handle'    ([regex]::Matches($wsrc, '\[_OlivM\.SafeFs\]::(Remove|Empty)\(').Count -ge 4) $true
 Test-Eq 'Nettoyage : plus de suppression par nom' ($wsrc -match 'Remove-Item -LiteralPath \$t\.Path|\$e\.Delete\(\)|\$item\.Delete\(\)|Delete\(\$dir, \$true\)') $false
 $asrc = [IO.File]::ReadAllText((Join-Path $root 'src\77-applications.ps1'), $utf8)
 Test-Eq 'Portable : copie et suppression par handle' ($asrc -match '\[_OlivM\.SafeFs\]::CopyTree' -and $asrc -match '\[_OlivM\.SafeFs\]::Remove\(\$dir' -and $asrc -notmatch 'Delete\(\$dir, \$true\)|Copy-PortTree') $true
@@ -580,6 +604,16 @@ try {
     $rb = Read-PolFile $pol
     Test-Eq 'Registry.pol : relu après remplacement' $rb.Count 2
     Test-Eq 'Registry.pol : 2e valeur'             ([Text.Encoding]::Unicode.GetString($rb[1].Data).TrimEnd([char]0)) 'abc'
+    Test-Eq 'Registry.pol : clé, nom, type'        ('{0}|{1}|{2}|{3}' -f $rb[0].Key, $rb[0].Name, $rb[0].Type, [BitConverter]::ToInt32($rb[0].Data, 0)) 'Software\Policies\Test|Valeur|4|1'
+    # lecture stricte : fichier tronqué ou séparateur faux = erreur, jamais une liste partielle
+    $polBytes = [IO.File]::ReadAllBytes($pol); $polBad = Join-Path $gp 'tronque.pol'
+    [IO.File]::WriteAllBytes($polBad, $polBytes[0..($polBytes.Length - 4)])
+    $err = ''; try { [void](Read-PolFile $polBad) } catch { $err = $_.Exception.Message }
+    Test-Eq 'Registry.pol : fichier tronqué refusé' ($err -like 'fin de fichier inattendue*' -or $err -like 'séparateur*') $true
+    $polBytes2 = [byte[]]$polBytes.Clone(); $polBytes2[8] = 0x41; [IO.File]::WriteAllBytes($polBad, $polBytes2)
+    $err = ''; try { [void](Read-PolFile $polBad) } catch { $err = $_.Exception.Message }
+    Test-Eq 'Registry.pol : séparateur faux refusé' ($err -like 'séparateur 0x5B attendu*') $true
+    Remove-Item -LiteralPath $polBad -Force
     Test-Eq 'Registry.pol : pas de fichier temporaire' @(Get-ChildItem -LiteralPath $gp -Filter '*.tmp').Count 0
     [IO.File]::WriteAllText($ini, "[General]`r`nVersion=1`r`n")
     $orig = [Convert]::ToBase64String([IO.File]::ReadAllBytes($pol))
@@ -707,6 +741,9 @@ Import-SrcFunction 'Get-FlatText'
 $emo = 'Été ' + [char]::ConvertFromUtf32(0x1F600) + ' Démo'
 $fl = 'erreur'; try { $fl = Get-FlatText $emo } catch { $fl = 'erreur' }
 Test-Eq 'Recherche : emoji sans erreur'          ($fl.Length -eq $emo.Length -and $fl.StartsWith('ete ') -and $fl.EndsWith(' demo')) $true
+Test-Eq 'Recherche : accents et casse retirés'   (Get-FlatText 'Écran Ça Œuvre') 'ecran ca œuvre'
+Import-SrcFunction 'Get-PlainText'
+Test-Eq 'Paramètres : texte sans accent'          (Get-PlainText 'Réduire À LA Fenêtre') 'reduire a la fenetre'
 
 # ---------- détail SFC : lignes de l'exécution en cours seulement (B42)
 Import-SrcFunction 'Select-SfcLine'
@@ -860,7 +897,8 @@ try {
         '$SelfPath = if ($PSCommandPath) { $PSCommandPath } else { $global:_OlivMScriptPath }'
         'function New-Object { [pscustomobject]@{} | Add-Member -MemberType ScriptMethod -Name Popup -Value { 1 } -PassThru }'
         'if ($env:OLIVM_T_MODIF) { [IO.File]::AppendAllText($PSCommandPath, ''# ajout'') }'
-        $b8If.Extent.Text
+        # fenêtre d'avertissement (objet COM créé sans cmdlet) remplacée par la fausse ci-dessus : sinon fenêtre modale cachée
+        $b8If.Extent.Text.Replace("[Activator]::CreateInstance([type]::GetTypeFromProgID('WScript.Shell'))", '(New-Object)')
         '[IO.File]::WriteAllText($env:OLIVM_T_OUT, ''execute'' + ''é''.Length)'
     ) -join "`r`n"
     $ps51 = "$env:windir\System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -877,6 +915,13 @@ try {
 Test-Eq 'Presse-papiers : clés copiées en secret' ([regex]::Matches($code, 'Invoke-CopyButton[^\r\n]*-Secret\)').Count) 2
 Test-Eq 'Presse-papiers : formats d''exclusion'    ([regex]::Matches($code, 'CanIncludeInClipboardHistory|CanUploadToCloudClipboard|ExcludeClipboardContentFromMonitorProcessing').Count -ge 3) $true
 $lsrc = [IO.File]::ReadAllText((Join-Path $root 'launcher\Lanceur.cs'), $utf8)
+# lancement élevé sans cmdlet avant le contrôle d'empreinte (module détourné dans Documents\WindowsPowerShell\Modules),
+# PSModulePath imposé, variables de l'exe lanceur jamais reprises de l'environnement de l'utilisateur
+$hdr = [regex]::Match($code, '(?s)^<# :.*?#>').Value
+$rlc = [regex]::Match($code, '(?ms)^function Get-RelaunchCommand\b.*?^\}').Value
+Test-Eq 'Lancement : ni Invoke-Expression ni New-Object' ((@($hdr, $rlc, [regex]::Match($lsrc, 'psi\.Arguments = [^\r\n]*').Value) -join "`n") -notmatch 'Invoke-Expression|New-Object') $true
+Test-Eq 'Lancement : PSModulePath imposé'         ($hdr -match 'set "PSModulePath=' -and $rlc -match 'env:PSModulePath=' -and $lsrc -match 'EnvironmentVariables\["PSModulePath"\]') $true
+Test-Eq 'Lancement : variables de l''exe vidées'   ($rlc -match 'env:_OLIVM_EXE=\$null' -and $lsrc -match 'StartsWith\("_OLIVM_"' -and $code -match 'Oliv_Maintenance\\App\\Oliv_Maintenance\.ps1''\), \[StringComparison\]') $true
 Test-Eq 'Lanceur : ni takeown ni icacls'          ($lsrc -match '(?i)"(takeown|icacls)\.exe"' -or $code -match '(?i)''(takeown|icacls)\.exe''') $false
 Test-Eq 'Lanceur : droits par AppDir.Fix'         ($lsrc -match 'AppDir\.Fix\(root\)' -and $code -match '\[_OlivM\.AppDir\]::Fix\(') $true
 
@@ -950,13 +995,14 @@ $csrc = [IO.File]::ReadAllText((Join-Path $root 'src\91-fermeture.ps1'), $utf8)
 Test-Eq 'Réinitialisation : sélection par Test-ResetKeep' ($csrc -match 'if \(Test-ResetKeep \$x\.FullName\) \{ continue \}' -and $csrc -match 'versions sauvegardées du fichier hosts') $true
 # revue 1.20.16 (X-03) : sauvegardes qui servent à annuler un changement gardées par la réinitialisation
 Import-SrcFunction 'Get-LogPath'
-$LogDir = 'C:\ProgramData\Oliv_Maintenance\Maintenance'; $LogCats = @{ Etat = '_etat'; Demarrage = 'Systeme\Applications au demarrage'; Journal = 'Journal' }
+$LogDir = 'C:\ProgramData\Oliv_Maintenance\Maintenance'; $LogCats = @{ Etat = '_etat'; Demarrage = 'Systeme\Applications au demarrage'; TachesSuppr = 'Services et taches\Taches supprimees'; Journal = 'Journal' }
 Test-Eq 'X-03 : stratégie locale d''origine gardée'     (Test-ResetKeep "$LogDir\_etat\gpo-sauvegarde\Registry_origine.pol") $true
 Test-Eq 'X-03 : gpt.ini d''origine gardé'               (Test-ResetKeep "$LogDir\_etat\gpo-sauvegarde\gpt_origine.ini") $true
 Test-Eq 'X-03 : copie datée de la stratégie supprimée'  (Test-ResetKeep "$LogDir\_etat\gpo-sauvegarde\Registry_20261120-100000-000.pol") $false
 Test-Eq 'X-03 : entrée de démarrage retirée gardée'     (Test-ResetKeep "$LogDir\Systeme\Applications au demarrage\20261120-100000_Teams.reg") $true
 Test-Eq 'X-03 : export d''entrée orpheline gardé'       (Test-ResetKeep "$LogDir\_etat\entrees-retirees\20261120-100000_X.reg") $true
 Test-Eq 'X-03 : journal toujours supprimé'              (Test-ResetKeep "$LogDir\Journal\2026-12.log") $false
+Test-Eq 'X-03 : copie de tâche supprimée gardée'        (Test-ResetKeep "$LogDir\Services et taches\Taches supprimees\20261219-100000-000_Maj.xml") $true
 Test-Eq 'X-03 : dossier voisin de Demarrage supprimé'   (Test-ResetKeep "$LogDir\Systeme\Applications au demarrage2\x.reg") $false
 Test-Eq 'X-03 : confirmation à jour'                    ($csrc -match 'stratégie locale d''origine, sauvegardes des applications retirées du démarrage') $true
 
@@ -1378,8 +1424,8 @@ $x8 = [IO.File]::ReadAllText((Join-Path $root 'src\30-interface-xaml.ps1'), $utf
 $th8 = Get-SrcValue 'Themes'
 Test-Eq 'Thèmes : mêmes brosses en clair et en sombre' ((@($th8.Dark.Keys | Sort-Object) -join ',')) ((@($th8.Light.Keys | Sort-Object) -join ','))
 Test-Eq 'Thèmes : brosse de survol des boutons bleus' ([bool]($th8.Dark.AccentHoverBrush -and $th8.Light.AccentHoverBrush -and $x8 -match 'x:Key="AccentHoverBrush"')) $true
-Test-Eq 'Boutons : survol du bouton bleu sans gris' ($x8 -match '(?s)x:Key="PrimaryBtn".*?IsMouseOver.*?AccentHoverBrush.*?</Style>' -and $x8 -match '(?s)<Condition Property="Tag" Value="on"/>\s*</MultiTrigger.Conditions>\s*<Setter TargetName="Bd" Property="Background" Value="\{DynamicResource AccentHoverBrush\}"/>') $true
-Test-Eq 'Boutons : bouton actif grisé lisible'        ($x8 -match '(?s)<Condition Property="Tag" Value="on"/>\s*<Condition Property="IsEnabled" Value="False"/>\s*</MultiTrigger.Conditions>\s*<Setter Property="Foreground" Value="\{DynamicResource DisabledFgBrush\}"/>') $true
+Test-Eq 'Boutons : survol du bouton bleu sans gris' ($x8 -match '(?s)x:Key="PrimaryBtn".*?IsMouseOver.*?AccentHoverBrush.*?</Style>' -and $x8 -match '(?s)<Condition Property="Tag" Value="on"/>\s*</MultiTrigger.Conditions>\s*<Setter TargetName="Bd" Property="Background" Value="\{DynamicResource AccentSoftBrush\}"/>') $true
+Test-Eq 'Boutons : bouton grisé lisible (estompé, jamais vidé)' ($x8 -match '(?s)x:Key="NavBtn".*?<Trigger Property="IsEnabled" Value="False">\s*<Setter Property="Opacity" Value="0\.42"/>' -and $x8 -match '(?s)x:Key="PrimaryBtn".*?<Trigger Property="IsEnabled" Value="False">.*?<Setter Property="Foreground" Value="\{DynamicResource DisabledFgBrush\}"/>') $true
 # C-03 : lignes Disques et Dépannage en deux colonnes (plus de marge fixe sous la date)
 Test-Eq 'Disques et Dépannage : plus de marge fixe'  ([regex]::Matches($x8, 'Margin="0,0,(330|250),0"').Count) 0
 # C-04 / C-10 : libellés
@@ -1396,12 +1442,18 @@ Test-Eq 'Accessibilité : infobulle ou nom partout'  (@($ib8 | Where-Object { $_
 Test-Eq 'Accessibilité : nom = infobulle (style)'   ($x8 -match '(?s)x:Key="IconBtn".{0,200}<Setter Property="AutomationProperties.Name" Value="\{Binding ToolTip, RelativeSource=\{RelativeSource Self\}\}"/>') $true
 # G-05 : colonnes selon la largeur utile (zoom compris)
 Import-SrcFunction Get-ResponsiveLayout
-$l8 = Get-ResponsiveLayout 1400 1.0
+# 2.0 : largeur utile = fenêtre / zoom - barre latérale (228 px dépliée, 60 px en icônes)
+$l8 = Get-ResponsiveLayout 1400 1.0 228
 Test-Eq 'Mise en page : 1400 px à 100 %'            ('{0}|{1}|{2}' -f $l8.Info3, $l8.Cols, $l8.Secu) 'True|two|2'
-$l8 = Get-ResponsiveLayout 1400 1.3
-Test-Eq 'Mise en page : 1400 px à 130 %'            ('{0}|{1}|{2}' -f $l8.Info3, $l8.Cols, $l8.Secu) 'False|one|1'
-$l8 = Get-ResponsiveLayout 1600 1.0
+$l8 = Get-ResponsiveLayout 1400 1.3 60
+Test-Eq 'Mise en page : 1400 px à 130 %'            ('{0}|{1}|{2}' -f $l8.Info3, $l8.Cols, $l8.Secu) 'True|two|2'
+$l8 = Get-ResponsiveLayout 1000 1.0 60
+Test-Eq 'Mise en page : 1000 px à 100 %, menu replié' ('{0}|{1}|{2}' -f $l8.Info3, $l8.Cols, $l8.Secu) 'False|two|2'
+$l8 = Get-ResponsiveLayout 1600 1.0 228
 Test-Eq 'Mise en page : 1600 px à 100 %'            $l8.Secu 3
+Import-SrcFunction Get-TabMode
+Test-Eq 'Barre latérale : selon la largeur'         ('{0}|{1}|{2}' -f (Get-TabMode 1300 1.0 '' 'full'), (Get-TabMode 900 1.0 '' 'full'), (Get-TabMode 1020 1.0 '' 'icon')) 'full|icon|icon'
+Test-Eq 'Barre latérale : choix mémorisé'           ('{0}|{1}' -f (Get-TabMode 1600 1.0 'icon' 'full'), (Get-TabMode 700 1.0 'full' 'icon')) 'icon|full'
 Test-Eq 'Mise en page : recalcul après le zoom'     ((Get-SrcFunctionText 'Set-UiZoom') -match 'Update-Responsive') $true
 # E-06 / E-07 : boîtes de dialogue au zoom général, barre de titre au thème
 Test-Eq 'Dialogues : zoom et barre de titre'        ((Get-SrcFunctionText 'Show-Dialog') -match 'Set-DialogLook' -and (Get-SrcFunctionText 'Show-UsbDialog') -match 'Set-DialogLook' -and (Get-SrcFunctionText 'Set-DialogLook') -match 'DarkTitle') $true
@@ -1411,7 +1463,7 @@ Test-Eq 'Clé USB : message sans ligne de code'      ($nsrc7 -notmatch '\$st\.Ms
 Test-Eq 'Actualiser : retour visuel'                ($code -match 'Request-CardRefresh \$s ''InfoPrn''' -and $code -match 'Request-CardRefresh \$s ''InfoDisk''' -and (Get-SrcFunctionText 'Complete-CardRefresh') -match 'Show-Toast') $true
 # E-12 / F-13 : échec visible
 Test-Eq 'Langues : échec du retrait affiché'         ((Get-SrcFunctionText 'Remove-UserLanguage') -match 'Show-Info "Retrait impossible') $true
-Test-Eq 'Mode jeu : échec des raccourcis affiché'   ($code -match 'Show-Info "Création des raccourcis impossible') $true
+Test-Eq 'Mode jeu retiré : échec du rétablissement affiché' ($code -match 'Show-Info "Mode jeu : rétablissement impossible') $true
 # E-14 : découpe des lignes du Journal
 Import-SrcFunction Split-LogText
 Test-Eq 'Journal : texte vide, aucune ligne'        (Split-LogText '').Count 0
@@ -2083,8 +2135,8 @@ Import-SrcFunction Test-AppModeChosen
 Test-Eq 'Mode : question au 1er démarrage'               ((Test-AppModeChosen ''), (Test-AppModeChosen 'Simple'), (Test-AppModeChosen 'Expert'), (Test-AppModeChosen 'autre') -join ',') 'False,True,True,False'
 Test-Eq 'Mode : question avec la façon d''en changer'     ($code -match '(?s)function Request-AppModeChoice.*?Pour changer plus tard : sélecteur « Simple \| Expert ».*?if \("\$r" -in ''Simple'', ''Expert''\) \{ Set-AppMode "\$r" \}') $true
 Test-Eq 'Mode : question posée fenêtre affichée'          ($code -match '(?s)if \(\$OvUI\.AskMode\) \{ Invoke-TickStep ''mode d''''affichage \(question\)'' \{ Watch-AppModeChoice \} \}') $true
-Test-Eq 'Mode Expert : Accueil sans vue d''ensemble'      ($code -match '\$OvUI\.Root\.Visibility = \$\(if \(\$simple\) \{ ''Visible'' \} else \{ ''Collapsed'' \}\)') $true
-Test-Eq 'Vue d''ensemble : rafraîchie en mode Simple seul' ($code -match 'if \(-not \$OvUI\.Root -or \$OvUI\.Mode -ne ''Simple''\) \{ return \}') $true
+Test-Eq '2.0 : vue d''ensemble en tête de l''Accueil dans les deux modes' ($code -match '\$OvUI\.Root\.Visibility = ''Visible''' -and $code -match '\$Ui\.ActGrid\.Visibility = ''Visible''; \$Ui\.InfoGrid\.Visibility = \$\(if \(\$simple\) \{ ''Collapsed'' \}') $true
+Test-Eq '2.0 : vue d''ensemble rafraîchie quand elle est affichée' ($code -match 'if \(-not \$OvUI\.Root -or \$OvUI\.Root\.Visibility -ne ''Visible''\) \{ return \}') $true
 # Températures : plus de zone thermique ACPI ; Intel par PawnIO (module IntelMSR, empreinte), charge par cœur
 $mon = Get-Content -Raw -Encoding UTF8 (Join-Path $root 'src\79-moniteur.ps1')
 Test-Eq 'Températures : plus de zone thermique ACPI'      ($mon -match 'ThermalZoneInformation|MSAcpi_ThermalZone|Zone thermique ACPI \(carte') $false
@@ -2098,7 +2150,7 @@ $rp = Protect-ReportText 'C:\Users\jdupont\AppData\x.log ; poste PC-COMPTA ; jdu
 Test-Eq 'Rapport : profil, utilisateur, poste et e-mail masqués' $rp '%USERPROFILE%\AppData\x.log ; poste <masqué> ; <adresse e-mail> ; jdupont2'
 Test-Eq 'Rapport : envoi par le relais, sans compte'           ($code -match '(?s)Invoke-RestMethod -Uri \$Sync\.ReportRelay -Method Post.*?app = ''Oliv_Maintenance''' -and $code -notmatch 'issues/new\?title=') $true
 Test-Eq 'Rapport : adresse du relais renseignée (https, /rapport)' ($code -match "\$ReportRelay = 'https://[a-z0-9.-]+\.workers\.dev/rapport'") $true
-Test-Eq 'Rapport : bouton Signaler sur le bandeau d''erreur'     ($code -match "(?s)New-Button 'Signaler'.{0,300}?Show-ErrorReport") $true
+Test-Eq 'Rapport : bouton Signaler sur le bandeau d''erreur'     ((Get-SrcFunctionText 'Show-ErrorBanner') -match "Add-NoticeButton \`$nr 'Signaler' \{ Show-ErrorReport") $true
 Test-Eq 'Rapport : aucun jeton GitHub dans l''application'       ($code -match 'Authorization.{0,20}(token|Bearer)') $false
 Test-Eq 'Onglets : Outils réparti, Journal en icône'             ($code -match "\`$PageNames = 'Info', 'Maint', 'Perf', 'Secu', 'Perso', 'Hw', 'Apps', 'Svc', 'Net', 'Log'" -and $code -match 'x:Name="LogIconBtn"' -and $code -notmatch 'x:Name="NavTools"') $true
 Import-SrcFunction 'Test-PageAllowed'; Import-SrcFunction 'Test-NavShown'
@@ -2125,6 +2177,14 @@ Test-Eq 'Retour arrière : mise à jour réussie'       (Test-SoftRollback @{ Ok
 Test-Eq 'Retour arrière : échec, Store, version inconnue' ('{0}|{1}|{2}' -f (Test-SoftRollback @{ Ok = $false; Id = 'A.B'; From = '1'; To = '2' }), (Test-SoftRollback @{ Ok = $true; Id = '9NBLGGH4NNS1'; From = '1'; To = '2' }), (Test-SoftRollback @{ Ok = $true; Id = 'A.B'; From = 'Unknown'; To = '2' })) 'False|False|False'
 $wk = Get-Content -Raw -Encoding UTF8 (Join-Path $root 'src\20c-taches-worker.ps1')
 Test-Eq 'Retour arrière : winget install --version'  ($wk -match "if \(\`$x\.Ver\) \{ \`$args2 = @\('install', '-e', '--id', \`$x\.Id, '--version', \`$x\.Ver" -and $wk -match '-1978335189 -and -not \$x\.Ver') $true
+# 2.0 : versions bêta (x.y.z-beta.n) avant la version finale
+Import-SrcFunction Get-UpdVersion, Test-UpdNewer
+Test-Eq 'Bêta : numéro sans suffixe'                 "$(Get-UpdVersion 'v2.0.0-beta.3')" '2.0.0'
+Test-Eq 'Bêta : version finale proposée à une bêta'   ('{0}|{1}|{2}|{3}' -f (Test-UpdNewer 'v2.0.0' '2.0.0-beta.3'), (Test-UpdNewer 'v2.0.0' '2.0.0'), (Test-UpdNewer 'v1.21.54' '2.0.0-beta.1'), (Test-UpdNewer 'v2.0.1' '2.0.0')) 'True|False|False|True'
+Test-Eq 'Bêta : 1.21.54 mise à jour vers 2.0.0'       (Test-UpdNewer 'v2.0.0' '1.21.54') $true
+$e00 = Get-Content -Raw -Encoding UTF8 (Join-Path $root 'src\00-entree.ps1')
+$AppVersion = '2.0.0-beta.2'; . ([scriptblock]::Create(([regex]::Match($e00, '(?m)^\$AppVersionLabel = .*$').Value)))
+Test-Eq 'Bêta : libellé affiché'                     $AppVersionLabel '2.0.0 bêta 2'
 # manette Xbox lue une seule fois : son double winmm (« Pilote de joystick PC Microsoft ») écarté
 if (Test-Prereq ([bool]('_OlivM.Pads' -as [type])) 'Manettes : code natif non compilé') {
     $ids = [Collections.Generic.List[string]]::new(); $ids.Add('045E:02FF')
@@ -2203,6 +2263,80 @@ Merge-ListData $ml 'Name' @($mA) { $script:mRebuild++ } { param($k) $null = $k }
 Test-Eq 'D-09 : construction par tranches en cours, reconstruction' $script:mRebuild 1
 $svcL = Get-SrcFunctionText 'Update-SvcList'; $svcC = Get-SrcFunctionText 'Add-SvcRowChunk'
 Test-Eq 'D-09 : services par tranches de 40'           ($svcL -match 'Add-SvcRowChunk \$SvcUI\.Gen' -and $svcL -notmatch 'foreach \(\$s in \$d\) \{ \[void\]\$Ui\.SvcList' -and $svcC -match '\$n -lt 40' -and $svcC -match 'DispatcherPriority\]::Background' -and $svcC -match '\$Gen -ne \$SvcUI\.Gen') $true
+$tskL = Get-SrcFunctionText 'Update-TskList'; $tskC = Get-SrcFunctionText 'Add-TskRowChunk'
+Test-Eq 'Tâches planifiées par tranches de 40'         ($tskL -match 'Add-TskRowChunk \$TskUI\.Gen' -and $tskL -notmatch 'New-TskRow' -and $tskC -match '\$n -lt 40' -and $tskC -match 'DispatcherPriority\]::Background' -and $tskC -match '\$Gen -ne \$TskUI\.Gen' -and $tskC -match 'Test-TskVisible') $true
+. ([scriptblock]::Create((Get-SrcFunctionText 'Format-TskDate')))
+Test-Eq 'Tâches : date par défaut 1999 = jamais'      (Format-TskDate '1999-11-30T00:00:00') 'jamais'
+$tskSrc = [IO.File]::ReadAllText((Join-Path $root 'src\79-taches.ps1'), $utf8)
+Test-Eq 'Tâches : seuil de date à l''an 2000'          ([regex]::Matches($tskSrc, '\.Year -ge 2000').Count -eq 6 -and $tskSrc -notmatch 'Year -gt 1900') $true
+$tskAct = [regex]::Match($tskSrc, "(?s)\`$TskActScript = @'\r?\n(.*?)\r?\n'@").Groups[1].Value
+Test-Eq 'Tâches : copie écrite avant la suppression'   ($tskAct.IndexOf('WriteAllText($a.Bak') -gt 0 -and $tskAct.IndexOf('WriteAllText($a.Bak') -lt $tskAct.IndexOf('.DeleteTask(')) $true
+Test-Eq 'Tâches : restauration sans écraser'          ($tskAct -match 'RegisterTaskDefinition\(\$a\.Name, \$def, 2,') $true
+Test-Eq 'Tâches Microsoft jamais supprimées'          ((Get-SrcFunctionText 'Invoke-TskAction') -match "if \(\`$T\.Ms\) \{ return \}" -and (Get-SrcFunctionText 'New-TskRow') -match "if \(\`$T\.Ms\) \{ 'Hidden' \}") $true
+Test-Eq 'Tâches : copies gardées à la réinitialisation' ((Get-SrcFunctionText 'Test-ResetKeep') -match "Get-LogPath 'TachesSuppr'") $true
+Test-Eq 'Tâches : colonne des boutons alignée'         ($tskSrc -match "@\{ T = ''; W = 240 \}" -and $tskSrc -match 'TskColW = @\(-2, 110, 100, 130, 0, 240\)') $true
+$rmW = Get-SrcFunctionText 'Watch-SoftRemoval'; $rmT = Get-SrcFunctionText 'Test-SoftRemovalDone'
+Test-Eq 'Désinstallation : ligne retirée quand le désinstalleur finit' ($rmW -match 'names\.ContainsKey\(\$i\.Name\)' -and $rmT -match 'Update-SoftAfterChange' -and (Get-SrcFunctionText 'Update-SoftAfterChange') -match 'Update-SoftView' -and $rmT -match 'Save-SoftInventory' -and $code -match "Note\)`" -eq 'encore présent'\) \{ @\{ Id") $true
+Test-Eq 'Mode Simple : bandeau des logiciels masqué'   ((Get-SrcFunctionText 'Update-SoftUpdBanner') -match "OvUI\.Mode\)`" -eq 'Simple'" -and (Get-SrcFunctionText 'Set-AppMode') -match 'Update-SoftUpdBanner') $true
+# restes de logiciels : clés de nom, programme d'une ligne de commande, suppression sauvegardée, listes relues
+$leftScan = [regex]::Match($code, "(?s)\`$LeftScanScript = @'\r?\n(.*?)\r?\n'@").Groups[1].Value
+$leftDel = [regex]::Match($code, "(?s)\`$LeftDelScript = @'\r?\n(.*?)\r?\n'@").Groups[1].Value
+foreach ($fn in 'ConvertTo-LeftKey', 'Get-LeftExePath', 'Test-LeftGone') {
+    $m = [regex]::Match($leftScan, "(?ms)^function $fn\b.*?^\}"); if ($m.Success) { . ([scriptblock]::Create($m.Value)) }
+}
+Test-Eq 'Restes : clé de nom sans architecture ni version' (ConvertTo-LeftKey 'Foo App (x64) 2.3.1' $false) 'fooapp'
+Test-Eq 'Restes : éditeur sans forme juridique'          (ConvertTo-LeftKey 'Acme Software Inc.' $true) 'acme'
+Test-Eq 'Restes : programme entre guillemets'           (Get-LeftExePath '"C:\Program Files\Foo\foo.exe" -service') 'C:\Program Files\Foo\foo.exe'
+Test-Eq 'Restes : programme sans guillemets'            (Get-LeftExePath 'C:\Program Files\Foo Bar\foo.exe /run') 'C:\Program Files\Foo Bar\foo.exe'
+Test-Eq 'Restes : \SystemRoot développé'                (Get-LeftExePath '\SystemRoot\System32\drivers\x.sys') ("$env:windir\System32\drivers\x.sys")
+Test-Eq 'Restes : fichier absent reconnu'               (Test-LeftGone "$env:TEMP\olivm-absent-$([guid]::NewGuid())\x.exe") $true
+Test-Eq 'Restes : fichier présent reconnu'              (Test-LeftGone "$env:windir\System32\cmd.exe") $false
+Test-Eq 'Restes : jonctions et liens écartés'           ($leftScan -match '-band 0x400' -and $leftScan -match "SafeFs\]::Real\(\`$D\) -ieq \[_OlivM\.SafeFs\]::Norm\(\`$D\)") $true
+Test-Eq 'Restes : services en marche jamais proposés'   ($leftScan -match '-not \$running\.ContainsKey\(\$n\)') $true
+Test-Eq 'Restes : dossiers revérifiés puis corbeille'   ($leftDel -match 'SafeFs\]::Protected\(\$it\.Path\)' -and $leftDel -match 'DirScan\]::Delete\(\$it\.Path, \$true\)') $true
+Test-Eq 'Restes : sauvegarde .reg avant suppression'    ($leftDel.IndexOf('reg.exe" export (''HKLM\SYSTEM') -ge 0 -and $leftDel.IndexOf('reg.exe" export (''HKLM\SYSTEM') -lt $leftDel.IndexOf('sc.exe" delete') -and $leftDel.IndexOf('reg.exe" export $it.Path') -lt $leftDel.IndexOf('DeleteSubKeyTree')) $true
+Test-Eq 'Restes : proposé après une désinstallation'    ($code -match 'if \(\$gone\.Count\) \{ try \{ Request-LeftAfterRemove \$gone \}' -and (Get-SrcFunctionText 'Test-SoftRemovalDone') -match 'Request-LeftAfterRemove') $true
+Test-Eq 'Restes : services et tâches relus'             ((Get-SrcFunctionText 'Request-LeftAfterRemove') -match 'Reset-SvcTskList' -and (Get-SrcFunctionText 'Reset-SvcTskList') -match 'SvcUI\.Fresh = \$false') $true
+# toute fenêtre secondaire à zoom propre (Initialize-ChildZoom) a ses racines de zoom déclarées
+$zoomMiss = @(foreach ($m in [regex]::Matches($code, "(?s)Set-ChildWindow \`$w '(\w+)'(.{0,1500}?)Initialize-ChildZoom \`$w")) { $n = $m.Groups[1].Value; if ($code -notmatch "(WinZoomRoots = @\{[^\r\n]*\b$n = |WinZoomRoots\['$n'\] = )") { $n } })
+Test-Eq 'Fenêtres : racines du zoom déclarées'           ($zoomMiss -join ', ') ''
+# températures par cœur AMD : emplacement trouvé dans une table PM inconnue (table réelle d'un Ryzen AI 5 PRO 340)
+if (Test-NativeType 'CpuTemp' 'Températures par cœur : table PM détectée') {
+    $pmF = [IO.File]::ReadAllLines((Join-Path $PSScriptRoot 'donnees\table-pm-0x650007.txt'), $utf8)[1]
+    $pmV = [float[]]@((($pmF -split ';')[2] -split ' ') | ForEach-Object { [float]::Parse($_, [Globalization.CultureInfo]::InvariantCulture) })
+    $pmLen = 0; $pmIdx = [_OlivM.CpuTemp]::Find($pmV, 6, [double]69.125, [ref]$pmLen)
+    Test-Eq 'Températures par cœur : table 0x650007 détectée' ('{0}/{1}' -f $pmIdx, $pmLen) '602/8'
+    $pmLen = 0; Test-Eq 'Températures par cœur : nombre de cœurs différent refusé' ([_OlivM.CpuTemp]::Find($pmV, 8, [double]69.125, [ref]$pmLen)) -1
+    $pmLen = 0; Test-Eq 'Températures par cœur : Tctl incohérent refusé' ([_OlivM.CpuTemp]::Find($pmV, 6, [double]30, [ref]$pmLen)) -1
+}
+Test-Eq 'Températures : Max et Charge toujours visibles' ((Get-SrcFunctionText 'New-TempGrid') -match "@\(0, 70\), @\(0, 50\), @\(0, 50\), @\(0, 64\)" -and (Get-SrcFunctionText 'New-TempGrid') -match "'Star'") $true
+# 2.0 b30 : vues relues après chaque action (revue « liste pas à jour »)
+$sac = Get-SrcFunctionText 'Update-SoftAfterChange'
+Test-Eq 'Vues : bandeau des logiciels recalculé'          ($sac -match 'CardSig = \$null' -and $sac -match 'Update-SoftCard' -and $sac -match 'SearchUI\.Dirty = \$true') $true
+Test-Eq 'Vues : badges « Installé » du catalogue retirés'  ($sac -match 'AppsUI\.Installed\.Remove' -and $sac -match 'Update-AppsInstalledFromInv') $true
+Test-Eq 'Vues : désinstallation, mise à jour, entrée retirée' ((Get-SrcFunctionText 'Test-SoftRemovalDone') -match 'Update-SoftAfterChange' -and (Get-SrcFunctionText 'Remove-SoftOrphan') -match 'Update-SoftAfterChange' -and $code -match 'Update-SoftAfterChange \$gone') $true
+Test-Eq 'Vues : retrait écarté 10 min seulement'           ($code -match 'SoftGone\[\$gk\]\)\.TotalMinutes -lt 10') $true
+Test-Eq 'Vues : installation du catalogue relit la liste'  ($code -match "Selected -contains 'AppxRemove' -or \`$Sync\.Selected -contains 'AppInstall'") $true
+Test-Eq 'Vues : version réellement installée transmise'    (([regex]::Matches($code, 'Now = "\$now"')).Count -ge 2 -and $code -match 'Removed = \[bool\]\$lost') $true
+Test-Eq 'Vues : mise à jour en attente revérifiée'         ($code -match 'Watch-SoftVersion \$pend' -and (Get-SrcFunctionText 'Test-SoftRemovalDone') -match '\$w\.Ver') $true
+Test-Eq 'Vues : bilan seulement s''il y avait des mises à jour' ($code -match "\`$SoftUI\.Done = \`$null\s+if \(@\(\`$Sync\.Params\.Soft \| Where-Object \{ \`$_ -and -not \`$_\.Mode \}\)\.Count\)") $true
+Test-Eq 'Vues : désinstallation par Paramètres suivie'      ((Get-SrcFunctionText 'Invoke-SoftModify') -match 'Watch-SoftRemoval' -and (Get-SrcFunctionText 'Invoke-SoftRowRemove') -match 'Watch-SoftRemoval') $true
+Test-Eq 'Vues : F5 dans Mes applications'                   ((Get-SrcFunctionText 'Invoke-PageRefresh') -match "'Apps'\s+\{ if \(\`$AppsUI\.Mode -in 'Mine', 'Upd'") $true
+Test-Eq 'Vues : services liés relus après une action'       ($code.Contains("if (`$b.Op -in 'start', 'stop', 'disable') { Start-SvcRead }") -and $code.Contains('[regex]::Escape($b.Name)')) $true
+Test-Eq 'Vues : réglage d''un service -> liste des services' ((Get-SrcFunctionText 'Complete-TweakChange') -match 'SvcUI\.Fresh = \$false' -and (Get-SrcFunctionText 'Complete-TweakChange') -match 'Request-RecSummary') $true
+Test-Eq 'Vues : mode jeu rétabli, réglages et services relus' ($code -match 'Update-TweakReference \$GameTweakIds' -and $code -match 'Services après le mode jeu') $true
+Test-Eq 'Vues : tâche lancée suivie jusqu''à sa fin'         ($code.Contains("if (`$r.State -eq 4 -and `$b.Op -in 'run', 'stop') { Watch-TskRun") -and (Get-SrcFunctionText 'Update-TskRunPoll') -match 'State -ne 4') $true
+Test-Eq 'Vues : HDR relu après bascule'                     ($code -match 'SetHdr[\s\S]{0,900}ScreenUI\.Info\.Remove\(\$dev\)') $true
+Test-Eq 'Vues : démarrage, menu, Wi-Fi relus'               ((Get-SrcFunctionText 'Request-SystemListRefresh') -match 'StartupDirty = \$true' -and (Get-SrcFunctionText 'Request-SystemListRefresh') -match 'PrnRequest = \$true' -and (Get-SrcFunctionText 'Show-PageContent') -match 'StartupDirty') $true
+Test-Eq 'Vues : mise à jour Windows réaffichée relue'       ($code.Contains('if (-not $q.Hide) { $Sync.WuOnline = $false; $Sync.WuShown = $null; [void](Start-WuSearch) }')) $true
+Test-Eq 'Vues : redémarrage, réglages en attente comptés'   ((Get-SrcFunctionText 'Get-RebootState') -match "Pending -eq 'R'" -and (Get-SrcFunctionText 'Update-PendingBar') -match 'RebootState = \$null') $true
+Test-Eq 'Vues : diagnostic demandé pendant une analyse'     ((Get-SrcFunctionText 'Start-DiagCollector') -match 'DiagAgain = \$true' -and $code.Contains('Diag    = { $Sync.DiagRunning = $false; if ($Sync.DiagAgain)')) $true
+Test-Eq 'Vues : constructeur, installés retirés'           ($code -match 'okIds -notcontains') $true
+Test-Eq 'Vues : corbeille remesurée après suppression'      (@([regex]::Matches($code, "(?m)^\`$BgJobDone\['(TreeDel|DupDel|LeftDel)'\] = \{(\r?\n[^\r\n]*){1,3}\r?\n    Request-CleanRemeasure")).Count) 3
+Test-Eq 'Vues : espace libre des volumes à jour'            ($code.Contains('|$([math]::Round([double]$_.Free / 1MB))')) $true
+Test-Eq 'Vues : anciennetés recalculées chaque minute'      ($code -match "Invoke-TickStep 'anciennetés'") $true
+Test-Eq 'Restes : sauvegardes gardées à la réinitialisation'((Get-SrcFunctionText 'Test-ResetKeep') -match 'restes-sauvegardes') $true
+Test-Eq 'Tâches : « aucune tâche » masqué en construction'((Get-SrcFunctionText 'Update-TskFilter') -match '\$n -or \$TskUI\.Pending') $true
 Test-Eq 'D-09 : fusion sur place appelée'              ($code -match 'Merge-ListData \$SvcUI .+New-SvcRow \$s \} \$Ui\.SvcList' -and $code -match 'Merge-ListData \$TskUI .+New-TskRow \$t \} \$Ui\.TskList') $true
 # D-08 : doublons, groupes affichés par tranches
 $dupS = Get-SrcFunctionText 'Show-DupGroup'; $dupC = Get-SrcFunctionText 'Add-DupGroupChunk'
@@ -2444,8 +2578,33 @@ try {
 # contrôles statiques des corrections du lot
 $dupS = [IO.File]::ReadAllText((Join-Path $root 'src\82b-doublons.ps1'), $utf8)
 Test-Eq 'D-05 : fichier gardé revérifié avant suppression' ($dupS -match '\$q\.NoKeep \+= \$f\.P' -and (Get-SrcFunctionText 'Remove-DupSelection') -match 'K = @\(\$t\.G\.Files') $true
-Test-Eq 'D-07 : 64 premiers Ko lus jusqu''au bout'      ($dupS -match 'while \(\$r -lt \$want\)' -and $dupS -match 'lecture incomplète') $true
-Test-Eq 'D-06 : fichiers et sous-dossiers séparés'      ([regex]::Matches($dupS, 'EnumerateFiles\(\)|EnumerateDirectories\(\)').Count -eq 2 -and $dupS -match '\$q\.Errs\[') $true
+$dupN = [IO.File]::ReadAllText((Join-Path $root 'native\AnalyseDisque.cs'), $utf8)
+Test-Eq 'D-07 : empreintes lues jusqu''au bout'         ($dupN -match 'got != len' -and $dupN -match 'lecture incomplète' -and $dupS -notmatch 'MD5') $true
+Test-Eq 'D-06 : dossier illisible noté, parcours continué' ($dupN -match 'errs\["e" \+ e\]' -and $dupS -match '\[_OlivM\.DupFind\]::List\(\$q') $true
+Test-Eq 'Doublons : libellé exact (plus « octet par octet »)' ($dupS -notmatch 'octet par octet' -and $dupS -match 'SHA-256') $true
+# recherche réelle : copie identique trouvée ; lien physique, fin différente et milieu différent écartés
+if (Test-NativeType 'DupFind' 'Fichiers en double natifs') {
+    $dd = Join-Path ([IO.Path]::GetTempPath()) ('olivm-dup-' + [guid]::NewGuid().ToString('N'))
+    try {
+        [void][IO.Directory]::CreateDirectory("$dd\sous")
+        $bytes = New-Object byte[] 200000; (New-Object Random 7).NextBytes($bytes)
+        [IO.File]::WriteAllBytes("$dd\a.bin", $bytes); [IO.File]::WriteAllBytes("$dd\sous\b.bin", $bytes)
+        $c = $bytes.Clone(); $c[100000] = [byte](($c[100000] + 1) % 256); [IO.File]::WriteAllBytes("$dd\c.bin", $c)
+        $e = $bytes.Clone(); $e[199999] = [byte](($e[199999] + 1) % 256); [IO.File]::WriteAllBytes("$dd\e.bin", $e)
+        $hl = $true; try { $null = New-Item -ItemType HardLink -Path "$dd\h.bin" -Value "$dd\a.bin" -ErrorAction Stop } catch { $hl = $false }
+        $dsText = [regex]::Match($dupS, "(?s)\`$DupScanScript = @'\r?\n(.*?)\r?\n'@").Groups[1].Value
+        $dupSyncOld = $Sync; $Sync = @{ Dup = [hashtable]::Synchronized(@{ Root = $dd; Min = [long]1; Ext = $null; Phase = ''; Cancel = $false; Done = $false; Groups = @(); Files = 0; Errs = [hashtable]::Synchronized(@{}) }) }
+        & ([scriptblock]::Create($dsText))
+        $g = @($Sync.Dup.Groups)
+        Test-Eq 'Doublons : un seul groupe de 2 fichiers'   ('{0}|{1}' -f $g.Count, $(if ($g.Count) { @($g[0].Files).Count })) '1|2'
+        Test-Eq 'Doublons : fichiers parcourus'             $Sync.Dup.Files $(if ($hl) { 5 } else { 4 })
+        Test-Eq 'Doublons : copie du sous-dossier trouvée'  (@($g[0].Files | Where-Object { $_.P -like '*\sous\b.bin' }).Count) 1
+        if ($hl) { Test-Eq 'Doublons : lien physique non compté' ([_OlivM.DupFind]::FileId("$dd\a.bin") -eq [_OlivM.DupFind]::FileId("$dd\h.bin")) $true }
+        Test-Eq 'Doublons : empreinte de plage'             ([_OlivM.DupFind]::Hash("$dd\a.bin", 0, 65536, $null) -eq [_OlivM.DupFind]::Hash("$dd\e.bin", 0, 65536, $null)) $true
+        $tr = 'aucune'; try { [void][_OlivM.DupFind]::Hash("$dd\a.bin", 199990, 65536, $null) } catch { $tr = 'refusée' }
+        Test-Eq 'Doublons : lecture incomplète refusée'     $tr 'refusée'
+    } finally { $Sync = $dupSyncOld; try { [IO.Directory]::Delete($dd, $true) } catch { $null = $_ } }
+}
 Test-Eq 'D-03 : zoom des lignes ajoutées'               ((Get-SrcFunctionText 'Update-DupRowZoom') -match 'Update-WinTextZoom' -and $code -match 'Doublons = \{ @\(\$DupUI\.ListScroll') $true
 Test-Eq 'D-13 : administrateurs lus par ADSI'           ((Get-SrcFunctionText 'Invoke-AccAction') -match 'Get-LocalAdminSid' -and (Get-SrcFunctionText 'Invoke-AccAction') -notmatch '(?m)^\s*[^#\s][^#]*Get-LocalGroupMember') $true
 Test-Eq 'D-14 : valeur non reprise hors listes'         ((Get-SrcFunctionText 'Save-EnvBackup') -match 'if \(Test-EnvList \$Var\)') $true
@@ -2481,7 +2640,7 @@ Test-Eq 'Helpers : New-CheckBox, New-RadioButton, New-Toggle, New-HoverCheck' ((
 Test-Eq 'Avertissements de carte : New-NoteText'        ($codeNc -cnotmatch '\$w\.SetResourceReference\(\[Windows\.Controls\.TextBlock\]::ForegroundProperty, ''WarnFgBrush''\)|\$warn\.SetResourceReference') $true
 Test-Eq 'Texte muet : pas de taille 12 redondante'      ($codeNc -cnotmatch "'Muted'\)?; *\`$\w+(\.\w+)?\.FontSize = 12;") $true
 # D-24 / E-20 / I-22 : composants communs définis dans les fichiers de base (0x à 3x), avant les onglets qui les utilisent
-$baseFn = 'New-PickBox', 'Set-PickBoxValue', 'Show-PickMenu', 'Get-PickLabel', 'New-ToolRow', 'New-ToolIconButton', 'New-ToolButton', 'New-ToolBar', 'New-ToolTextBox', 'Select-Folder', 'Get-UpdAuto', 'Get-SoftAuto', 'Get-AlertOn', 'Set-AffichageValue', 'Get-JobProgress', 'Add-ProgressLine', 'Add-StateLine', 'Get-InstallLabel', 'Show-CopyFeedback', 'Read-ListCache', 'Save-ListCache', 'Merge-ListData', 'Set-ListHeader', 'Set-ListOrder', 'New-SvcCol', 'Format-TskDate', 'Get-Plural'
+$baseFn = 'New-PickBox', 'Set-PickBoxValue', 'Show-PickMenu', 'Get-PickLabel', 'New-ToolRow', 'New-ToolIconButton', 'New-ToolButton', 'New-ToolBar', 'New-ToolTextBox', 'Select-Folder', 'Get-UpdAuto', 'Get-SoftAuto', 'Get-AlertOn', 'Set-AffichageValue', 'Get-JobProgress', 'Add-StateLine', 'Get-InstallLabel', 'Show-CopyFeedback', 'Read-ListCache', 'Save-ListCache', 'Merge-ListData', 'Set-ListHeader', 'Set-ListOrder', 'New-SvcCol', 'Format-TskDate', 'Get-Plural'
 $fnFile = @{}
 foreach ($sf in Get-ChildItem -LiteralPath (Join-Path $root 'src') -Filter '*.ps1') { foreach ($mm in [regex]::Matches([IO.File]::ReadAllText($sf.FullName, $utf8), '(?m)^function ([\w-]+)')) { $fnFile[$mm.Groups[1].Value] = $sf.Name } }
 Test-Eq 'D-24 : composants communs dans les fichiers de base' (@($baseFn | Where-Object { "$($fnFile[$_])" -notmatch '^[0-3]\d' }) -join ', ') ''
@@ -2489,6 +2648,300 @@ Test-Eq 'I-22 : choix enregistrés par Set-AffichageValue' ((Get-SrcFunctionText
 Test-Eq 'Couleurs : ligne « À appliquer » et texte sur accent en ressources' ($codeNc -cnotmatch "New-Brush '#2ED97706'|if \(\`$sel\) \{ \`$(n|pt)\.Foreground = \[Windows\.Media\.Brushes\]::White" -and (Get-SrcValue 'Themes').Dark.StagedRowBrush -eq (Get-SrcValue 'Themes').Light.StagedRowBrush) $true
 Test-Eq 'Accords : Doublons, portable, processus arrêtés' ($codeNc -cnotmatch 'fichier\(s\) cochés|fichier\(s\) en double|fichier\(s\) à la corbeille|lancée\(s\)|processus arrêté\(s\)') $true
 
+# ---- 2.0 bêta 2 : uniformisation des pages
+$sx = @{}; foreach ($f in '40-reglages', '70-accueil', '87a-logiciels', '52-constructeur', '86-evenements', '87b-logiciels-vue') { $sx[$f] = [IO.File]::ReadAllText((Join-Path $root "src\$f.ps1"), $utf8) }
+Test-Eq '2.0 : choix aux libellés longs réduits à la valeur en vigueur' ((Get-SrcFunctionText 'Set-RowDisplay') -match 'Measure-Object -Sum\)\.Sum -gt 30') $true
+Test-Eq '2.0 : Accueil, courbe sous la valeur (plus de chevauchement avec le détail)' ($sx['70-accueil'] -match '\[void\]\$sp\.Children\.Add\(\$val\)\r?\n\s+\$cv = \[Windows\.Controls\.Canvas\]::new\(\)' -and $sx['70-accueil'] -notmatch 'SetColumn\(\$det, 4\)') $true
+Test-Eq '2.0 : NuGet chargé dans la session (logiciels, constructeur)' ($sx['87a-logiciels'] -match 'Import-PackageProvider -Name NuGet' -and $sx['52-constructeur'] -match 'Import-PackageProvider -Name NuGet') $true
+Test-Eq '2.0 : erreur technique de l''inventaire au fichier seulement' ($sx['87a-logiciels'] -match '\$r\.ErrorDetail = ' -and $sx['87a-logiciels'] -match 'Write-FileLog "Inventaire des logiciels, détail') $true
+Test-Eq '2.0 : Échap efface toute recherche (gestionnaire commun)' ($sx['86-evenements'] -match 'RegisterClassHandler\(\[Windows\.Controls\.TextBox\]' -and (Get-SrcFunctionText 'Test-SearchField') -match "-ne 'GlobalSearch'") $true
+Test-Eq '2.0 : en-tête Logiciels plus court que sa colonne' ($sx['87b-logiciels-vue'] -notmatch 'VERSION, ÉDITEUR, DATE') $true
+Test-Eq '2.0 : Réseau, colonne de gauche proportionnelle' ($x8 -match '<ColumnDefinition Width="\*" MinWidth="380" MaxWidth="600"/>' -and $x8 -notmatch '<ColumnDefinition Width="400"/>') $true
+Test-Eq '2.0 : boutons et champs à 32 px (plus de 30 / 34 / 36 dans le XAML principal)' (([regex]::Matches($x8, '<(Button|ComboBox)[^>]*\sHeight="(30|34|36)"')).Count -le 5) $true
+# 2.0 bêta 3 : élément d'interface ajouté sans avoir été créé (Paramètres de la bêta 2 : ligne du libellé perdue, page
+# inutilisable) ; toute variable passée à Children.Add doit être affectée dans la fonction (paramètre, boucle, affectation)
+$unset = @()
+foreach ($f in Get-ChildItem (Join-Path $root 'src\*.ps1')) {
+    $ast = [Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$null)
+    foreach ($fn in $ast.FindAll({ $args[0] -is [Management.Automation.Language.FunctionDefinitionAst] }, $true)) {
+        $set = @{}
+        foreach ($a in $fn.FindAll({ $args[0] -is [Management.Automation.Language.AssignmentStatementAst] }, $true)) { foreach ($v in $a.Left.FindAll({ $args[0] -is [Management.Automation.Language.VariableExpressionAst] }, $true)) { $set[($v.VariablePath.UserPath -replace '^\w+:', '').ToLower()] = 1 } }
+        foreach ($fe in $fn.FindAll({ $args[0] -is [Management.Automation.Language.ForEachStatementAst] }, $true)) { $set[$fe.Variable.VariablePath.UserPath.ToLower()] = 1 }
+        foreach ($p in $fn.FindAll({ $args[0] -is [Management.Automation.Language.ParameterAst] }, $true)) { $set[$p.Name.VariablePath.UserPath.ToLower()] = 1 }
+        foreach ($m in $fn.FindAll({ $args[0] -is [Management.Automation.Language.InvokeMemberExpressionAst] -and "$($args[0].Member)" -eq 'Add' -and "$($args[0].Expression)" -match '\.Children$' }, $true)) {
+            foreach ($x in $m.Arguments) { if ($x -is [Management.Automation.Language.VariableExpressionAst]) { $n = ($x.VariablePath.UserPath -replace '^\w+:', '').ToLower(); if (-not $set[$n] -and $n -notin '_', 'this', 'args') { $unset += "$($fn.Name) `$$n" } } }
+        }
+    }
+}
+Test-Eq '2.0 : aucun élément d''interface ajouté sans avoir été créé' ($unset -join ', ') ''
+Test-Eq '2.0 : Paramètres, libellé des rubriques créé' ((Get-SrcFunctionText 'Set-SettingsLayout') -match '\$tx = New-Text \$\(if \(\$sec\.N\)') $true
+
+# 2.0.0-beta.4 : tableau de bord, légende des pastilles, nettoyage en un clic
+Test-Eq '2.0 b11 : légende des pastilles dans le bilan, plus dans le pied' ($x8 -notmatch 'x:Name="RecLegend"' -and (Get-SrcFunctionText 'New-RecSummary') -match 'Selon l''''usage') $true
+Test-Eq '2.0 : bouton Nettoyer de la carte Nettoyage' ($x8 -match 'x:Name="CleanQuick"' -and $code -match '\$Ui\.CleanQuick\.Add_Click\(\{ try \{ Invoke-OvClean') $true
+Test-Eq '2.0 : « Immédiatement » omis sous le libellé' ((Get-SrcFunctionText 'Update-RowMeta') -match '\$R\.Effect -eq ''I''') $true
+# 2.0.0-beta.5 : $null affecté à une propriété texte WPF = chaîne vide (SharedSizeGroup : plantage au démarrage)
+Test-Eq '2.0 : jamais SharedSizeGroup = $null (ClearValue)' ($code -match '\.SharedSizeGroup = \$null') $false
+Test-Eq '2.0 : version installée dans l''en-tête' ($x8 -match 'x:Name="HeadVersionText"' -and $code -match '\$Ui\.HeadVersionText\.Text = \$AppVersionLabel') $true
+Test-Eq '2.0 : filtres Services et Tâches en sélecteur segmenté' (([regex]::Matches($x8, 'x:Name="(Svc|Tsk)F(All|Ms|Other)" Style="\{StaticResource SegBtn\}"')).Count) 6
+# 2.0.0-beta.6 : fiche Ce PC, tuiles Matériel (lignes d'origine masquées gardées pour la copie)
+Test-Eq '2.0 : fiche Ce PC et tuiles Matériel' ((Get-SrcFunctionText 'Initialize-InfoPage') -match 'New-PcHero' -and (Get-SrcFunctionText 'Initialize-InfoPage') -match 'New-SpecTile') $true
+Test-Eq '2.0 : copie des lignes de données masquées' ((Get-SrcFunctionText 'Add-InfoLine') -match '-ne ''kvdata''') $true
+# 2.0.0-beta.7 : tuiles d'état (Sécurité, Connexion, Imprimantes)
+Test-Eq '2.0 : tuiles d''état dans Sécurité, Connexion, Imprimantes' ((Get-SrcFunctionText 'Show-DiagResult') -match 'Add-TileKV' -and (Get-SrcFunctionText 'Update-Printer') -match 'Add-TileKV') $true
+Test-Eq '2.0 : copie d''une tuile (grille dans le DockPanel)' ((Get-SrcFunctionText 'Add-InfoLine') -match 'DockPanel') $true
+# 2.0 bêta 8 : Accueil de la maquette
+Import-SrcFunction Get-RingPath, Get-DiskBusy, Test-OvFixable
+Test-Eq '2.0 b8 : anneau, demi-cercle'              (Get-RingPath 0.5 48 43.5) 'M 48,4.5 A 43.5,43.5 0 0 1 48,91.5'
+Test-Eq '2.0 b8 : anneau, quart (sens horaire)'     (Get-RingPath 0.25 48 43.5) 'M 48,4.5 A 43.5,43.5 0 0 1 91.5,48'
+Test-Eq '2.0 b8 : anneau, plus de la moitié'        ((Get-RingPath 0.75 48 43.5) -like '* 0 1 1 4.5,48') $true
+Test-Eq '2.0 b8 : anneau, cercle complet en 2 arcs' ([regex]::Matches((Get-RingPath 1 48 43.5), ' A ').Count) 2
+Test-Eq '2.0 b8 : anneau vide'                      (Get-RingPath 0 48 43.5) ''
+Test-Eq '2.0 b8 : disque occupé à moitié'           (Get-DiskBusy @(0, 0, 0, 100, 1000) @(10, 20, 0, 150, 1100)) 50
+Test-Eq '2.0 b8 : disque le plus occupé retenu'     (Get-DiskBusy @(0, 0, 0, 0, 0, 1, 0, 0) @(0, 0, 0, 90, 100, 1, 20, 100)) 80
+Test-Eq '2.0 b8 : disque apparu ignoré'             (Get-DiskBusy @(0, 0, 0, 0, 0) @(0, 0, 1, 0, 100)) 0
+Test-Eq '2.0 b8 : Tout corriger, besoin à traiter'  (Test-OvFixable 'Clean' @{ Lvl = 'warn'; On = $true; Btn = 'Nettoyer' }) $true
+Test-Eq '2.0 b8 : Tout corriger, pas une recherche' (Test-OvFixable 'Wu' @{ Lvl = 'warn'; On = $true; Btn = 'Rechercher' }) $false
+Test-Eq '2.0 b8 : Tout corriger, état du poste exclu' (Test-OvFixable 'State' @{ Lvl = 'warn'; On = $true; Btn = 'Nettoyer' }) $false
+Test-Eq '2.0 b8 : Tout corriger, action indisponible' (Test-OvFixable 'Perf' @{ Lvl = 'warn'; On = $false; Btn = 'Optimiser' }) $false
+Test-Eq '2.0 b8 : en-tête de l''Accueil hors cartes'  ($code -match 'Tag="nocard"' -and $code -match '"\$\(\$Root\.Tag\)" -eq ''nocard''\) \{ return \}' -and $code -match '\$root\.Tag = ''nocard''') $true
+Test-Eq '2.0 b8 : carte Mises à jour reprise'       ($code -match '@\{ Old = ''Info\|Mises à jour Windows''; New = ''Info\|Mises à jour'' \}') $true
+Test-Eq '2.0 b8 : relevé des disques hors du temps noyau' ($sx['70-accueil'] -match '\$dsk = \[_OlivM\.Perf\]::Disk\(\)' -and $sx['70-accueil'] -notmatch '\$dk = \[_OlivM\.Perf\]::Disk') $true
+Import-SrcFunction Test-TileInline
+Test-Eq '2.0 b9 : Sécurité, valeur à droite si la place suffit' (Test-TileInline 420 $true) $true
+Test-Eq '2.0 b9 : Sécurité, valeur dessous si colonne étroite' (Test-TileInline 300 $true) $false
+Test-Eq '2.0 b9 : Sécurité, sans bouton, seuil plus bas'     (Test-TileInline 300 $false) $true
+Test-Eq '2.0 b8 : couleurs des courbes, 2 thèmes'   (@($th8.Dark.MemChartBrush, $th8.Light.MemChartBrush, $th8.Dark.DiskChartBrush, $th8.Light.DiskChartBrush) -notcontains $null) $true
+# 2.0 b10 : page Maintenance selon la maquette (barres de taille, tuiles de réparation, dépannage en grille, pastilles de date)
+Import-SrcFunction Get-CleanBarWidth, Get-FixColumn, Format-OvAge, Format-LastChip
+Test-Eq '2.0 b10 : barre du plus gros élément pleine'          (Get-CleanBarWidth 400MB 400MB 80) ([double]80)
+Test-Eq '2.0 b10 : barre d''un petit élément visible (3 %)'     (Get-CleanBarWidth 1KB 400MB 80) ([double]2.4)
+Test-Eq '2.0 b10 : pas de barre pour un élément vide'           (Get-CleanBarWidth 0 400MB 80) ([double]0)
+Test-Eq '2.0 b10 : dépannage, 1 colonne en fenêtre étroite'     (Get-FixColumn 400) 1
+Test-Eq '2.0 b10 : dépannage, 3 colonnes à 1000 px'             (Get-FixColumn 1000) 3
+Test-Eq '2.0 b10 : dépannage, 4 colonnes au plus'               (Get-FixColumn 3000) 4
+Test-Eq '2.0 b10 : pastille « jamais lancé »'                   (Format-LastChip $null) 'jamais lancé'
+Test-Eq '2.0 b10 : pastille « aucun rapport »'                  (Format-LastChip $null '' 'aucun rapport') 'aucun rapport'
+Test-Eq '2.0 b10 : pastille avec état'                          (Format-LastChip ([DateTime]::Now.AddMinutes(-5)) 'interrompu') 'il y a 5 min · interrompu'
+$mx = [regex]::Match($x8, '(?s)<Grid x:Name="PageMaint".*?<Grid x:Name="PagePerf"').Value
+Test-Eq '2.0 b10 : 9 cartes de dépannage dans la grille'        ([regex]::Matches($mx, 'Style="\{StaticResource FixCard\}"').Count) 9
+Test-Eq '2.0 b10 : chaque dépannage a état, bouton et date'     (@('WuReset','NetCheck','NetReset','StoreReset','GpuReset','SpoolReset','TimeSync','GpForce','AadReset') | Where-Object { $mx -notmatch "x:Name=""${_}Status""" -or $mx -notmatch "x:Name=""${_}Btn""" -or $mx -notmatch "x:Name=""${_}Last""" }).Count 0
+Test-Eq '2.0 b10 : en-tête de page Maintenance hors cartes'     ($mx -match '<DockPanel Margin="0,0,0,16" Tag="nocard">') $true
+Test-Eq '2.0 b10 : titre Nettoyage avant les boutons (clé de carte)' ($mx -match '(?s)Text="Nettoyage" Style="\{StaticResource Section\}".*?x:Name="CleanScanText"') $true
+Test-Eq '2.0 b10 : mise en page sur MaintGrid, lignes auto'     ((Get-SrcFunctionText 'Update-Responsive') -match 'Set-TwoCol \$Ui\.MaintGrid \$Ui\.MaintLeft \$Ui\.MaintRight 0 \$one \$false') $true
+Test-Eq '2.0 b10 : Installation propre en bas de page'          ((Get-SrcFunctionText 'New-InstallCard') -match '\$Ui\.MaintFoot\.Children\.Add') $true
+Test-Eq '2.0 b10 : cartes renommées reprises'                   ($code -match "Old = 'Maint\|Réparation'; New = 'Maint\|Réparation de Windows'" -and $code -match "Old = 'Maint\|Dépannage'; New = 'Maint\|Dépannage express'") $true
+Test-Eq '2.0 b36 : Nettoyer la sélection, bouton du bas seul'   ($x8 -notmatch 'CleanSelBtn' -and $code -notmatch 'CleanSelBtn') $true
+# 2.0 b11 : onglets de réglages selon la maquette (bilan, filtres, moment d'effet sous le libellé, point de restauration)
+Import-SrcFunction Format-RecSummary, Test-RecRowShown
+Test-Eq '2.0 b11 : bilan « 6 sur 9 »'                         (Format-RecSummary 6 9) '6 sur 9'
+Test-Eq '2.0 b11 : bilan vide sans réglage lu'                  (Format-RecSummary 0 0) ''
+$rw1 = @{ Staged = $null }; $rw2 = @{ Staged = $true }
+Test-Eq '2.0 b11 : filtre Tous garde tout'                      (Test-RecRowShown $rw1 'Tous' @()) $true
+Test-Eq '2.0 b36 : filtre À appliquer, ligne à appliquer'       (Test-RecRowShown $rw2 'À appliquer' @()) $true
+Test-Eq '2.0 b36 : filtre À appliquer, ligne inchangée masquée' (Test-RecRowShown $rw1 'À appliquer' @()) $false
+Test-Eq '2.0 b11 : filtre À revoir, ligne à changer'            (Test-RecRowShown $rw1 'À revoir' @(@{ Row = $rw1 })) $true
+Test-Eq '2.0 b11 : filtre À revoir, ligne déjà conseillée'      (Test-RecRowShown $rw2 'À revoir' @(@{ Row = $rw1 })) $false
+Test-Eq '2.0 b11 : en-têtes de page Système, Sécurité, Personnalisation' (@('Système', 'Sécurité', 'Personnalisation') | Where-Object { $x8 -notmatch ('<TextBlock Text="{0}" FontSize="24" FontWeight="SemiBold"/>' -f $_) }).Count 0
+Test-Eq '2.0 b11 : bilans posés dans PerfTop, SecuTop, PersoTop' ($x8 -match 'x:Name="PerfTop" Tag="nocard"' -and $x8 -match 'x:Name="SecuTop" Tag="nocard"' -and $x8 -match 'x:Name="PersoTop" Tag="nocard"' -and (Get-SrcFunctionText 'New-RecSummary') -match '\$Ui\["\$\{Page\}Top"\]') $true
+Test-Eq '2.0 b11 : moment d''effet sous le libellé, plus de colonne' ((Get-SrcFunctionText 'New-SettingRow') -match 'EffText = \$et' -and (Get-SrcFunctionText 'Add-EffectHeader') -notmatch 'New-Text ''Prend effet''') $true
+Test-Eq '2.0 b11 : point de restauration en pastille'           ($x8 -match 'x:Name="RestorePill"' -and (Get-SrcFunctionText 'Update-RestoreLast') -match 'RestorePill') $true
+Test-Eq '2.0 b11 : bilan recalculé avec le bouton Appliquer'    ((Get-SrcFunctionText 'Update-ApplyButton') -match 'Request-RecSummary' -and (Get-SrcFunctionText 'Request-RecSummary') -match 'Update-RecSummary') $true
+# 2.0 b12 : Périphériques, Applications, Services et Réseau selon la maquette
+Test-Eq '2.0 b12 : en-têtes des 4 pages'                       ($x8 -match 'Text="Périphériques" FontSize="24"' -and $x8 -match 'Text="Applications" FontSize="24"' -and $x8 -match 'Text="Services et tâches" FontSize="24"' -and $x8 -match 'Text="Réseau" FontSize="24"') $true
+Test-Eq '2.0 b12 : Écrans pleine largeur (cadre hors colonnes)' ((Get-SrcFunctionText 'New-ScreenCard') -match '\$Ui\.HwWide\.Child = ' -and $x8 -match 'x:Name="HwWide"') $true
+Test-Eq '2.0 b12 : Écrans en 2 colonnes, empilées si étroit'    ((Get-SrcFunctionText 'Set-ScreenSplit') -match 'SetRow' -and (Get-SrcFunctionText 'Update-ScreenCard') -match 'Set-ScreenSplit') $true
+Test-Eq '2.0 b12 : tests de périphériques en tuiles'           ((Get-SrcFunctionText 'New-TestCard') -match 'UniformGrid' -and (Get-SrcFunctionText 'New-TestCard') -match 'Show-PadTest') $true
+Test-Eq '2.0 b12 : onglets segmentés Applications et Services' ($x8 -match 'x:Name="AppsModeUpd" Style="\{StaticResource SegBtn\}"' -and $x8 -match 'x:Name="SvcModeSvc" Style="\{StaticResource SegBtn\}"' -and $x8 -match 'x:Name="ShellPs" Style="\{StaticResource SegBtn\}"') $true
+Test-Eq '2.0 b12 : carte Connexion, outils réseau en tuiles'   ((Get-SrcFunctionText 'Move-NetRepairRow') -match "New-Card 'Connexion'" -and $code -match "New-NetCard 'Configuration et outils'" -and (Get-SrcFunctionText 'New-NetTile') -match 'Muted') $true
+Test-Eq '2.0 b12 : renommages de cartes gardent leur état'     ($code -match "Old = 'Hw\|Tests'; New = 'Hw\|Tester un périphérique'" -and $code -match "Old = 'Net\|Dépannage de la connexion'; New = 'Net\|Connexion'") $true
+Import-SrcFunction 'Get-ListHeadRight'
+Test-Eq '2.0 b12 : en-tête des listes, zone vide : marge normale' (Get-ListHeadRight 1200 0) 10
+Test-Eq '2.0 b12 : en-tête des listes, barre de défilement 17 px' (Get-ListHeadRight 1200 1183) 27
+Test-Eq '2.0 b12 : en-tête des listes, marge plafonnée'          (Get-ListHeadRight 1200 300) 50
+# 2.0 b13 : bandeaux du haut, doublon redémarrage, alerte BitLocker ignorable, aimant des écrans
+Import-SrcFunction Format-ErrorText, Format-PendingTitle, Get-ScreenMagnet, Get-DiagIgnoreKey, Set-DiagIgnoreList
+$HresultText = @{ '8024402C' = 'serveur de mises à jour injoignable (pas de connexion Internet ou proxy)' }
+Test-Eq '2.0 b13 : erreur HRESULT traduite'         (Format-ErrorText 'Mises à jour constructeur : Exception from HRESULT: 0x8024402C') 'Mises à jour constructeur : serveur de mises à jour injoignable (pas de connexion Internet ou proxy) (code 0x8024402C)'
+Test-Eq '2.0 b13 : erreur HRESULT inconnue'         (Format-ErrorText 'Lecture (Exception from HRESULT: 0x80001234)') 'Lecture : erreur Windows (code 0x80001234)'
+Test-Eq '2.0 b13 : erreur sans code inchangée'      (Format-ErrorText 'Disque illisible') 'Disque illisible'
+Test-Eq '2.0 b13 : titre redémarrage du poste'      (Format-PendingTitle 1 0 2) 'Redémarrage du poste nécessaire pour 3 réglages'
+Test-Eq '2.0 b13 : titre Explorateur seul'          (Format-PendingTitle 1 0 0) 'Redémarrage de l''Explorateur nécessaire pour 1 réglage'
+$mg = Get-ScreenMagnet 1925 14 1920 1080 @(@{ X = 0; Y = 0; W = 1920; H = 1080 }) 20
+Test-Eq '2.0 b13 : aimant, bords alignés'           ('{0},{1},{2},{3}' -f $mg.X, $mg.Y, $mg.GX, $mg.GY) '1920,0,1920,0'
+$mg = Get-ScreenMagnet 1960 300 1920 1080 @(@{ X = 0; Y = 0; W = 1920; H = 1080 }) 20
+Test-Eq '2.0 b13 : aimant, trop loin : rien'        ('{0},{1},{2}' -f $mg.X, $mg.Y, [bool]($null -eq $mg.GX)) '1960,300,True'
+$mg = Get-ScreenMagnet 1920 170 1280 720 @(@{ X = 0; Y = 0; W = 1920; H = 1080 }) 20
+Test-Eq '2.0 b13 : aimant, milieux alignés'         $mg.Y 180
+$di = @(@{ K = 'BitLocker (C:)'; V = 'désactivé'; B = 'WarnFgBrush'; X = 'off' }, @{ K = 'Pare-feu'; V = 'désactivé'; B = 'ErrFgBrush' })
+Set-DiagIgnoreList $di @('BitLocker (C:)|off')
+Test-Eq '2.0 b13 : BitLocker désactivé ignoré'      ('{0}|{1}|{2}' -f $di[0].B, $di[0].V, $di[1].B) 'MutedBrush|désactivé  ·  ignoré|ErrFgBrush'
+Set-DiagIgnoreList $di @()
+Test-Eq '2.0 b13 : alerte rétablie'                 ('{0}|{1}' -f $di[0].B, $di[0].V) 'WarnFgBrush|désactivé'
+Set-DiagIgnoreList $di @('BitLocker (C:)|suspended')
+Test-Eq '2.0 b13 : autre état BitLocker : alerte'   $di[0].B 'WarnFgBrush'
+Test-Eq '2.0 b13 : redémarrage hors cartes Accueil' ((Get-SrcFunctionText 'Get-OvState') -notmatch "'redémarrage en attente'" -and (Get-SrcFunctionText 'Get-OvState') -notmatch "Main = 'Redémarrage requis'") $true
+Test-Eq '2.0 b13 : bandeaux sur un seul modèle'     ((Get-SrcFunctionText 'Show-ErrorBanner') -match 'New-NoticeRow' -and (Get-SrcFunctionText 'Update-SoftUpdBanner') -match 'New-NoticeRow' -and $x8 -match 'x:Name="UpdSub"' -and $x8 -match 'x:Name="PendingTitle"') $true
+Import-SrcFunction Get-RecLabel, Format-RowMeta
+$tw = @{ Kind = 'Toggle' }; $twc = @{ Kind = 'Choice'; Options = @(@{ V = 'Always'; L = 'Toujours avertir' }, @{ V = 'Def'; L = 'Par défaut' }) }
+$fm = Format-RowMeta 'Après déconnexion' 'V' $true $false $true $tw
+Test-Eq '2.0 b13 : ligne de réglage, conseil affiché'     (($fm | ForEach-Object { $_[0] }) -join ' | ') 'Après déconnexion | À revoir · conseillé : désactivé'
+Test-Eq '2.0 b13 : conseil en orange'                     $fm[1][1] 'WarnFgBrush'
+$z = Format-RowMeta '' 'V' $true $false $false $tw
+Test-Eq '2.0 b32 : comme conseillé : conseil en gris, avant de cliquer' ('{0}|{1}' -f $z[0][0], $z[0][1]) 'Conseillé : désactivé|'
+$z = Format-RowMeta '' 'O' $true 'Always' 'Def' $twc
+Test-Eq '2.0 b13 : conseil d''un choix'                   $z[0][0] 'À revoir · conseillé : toujours avertir'
+$z = Format-RowMeta 'Après redémarrage' 'O' $false $null $true $tw
+Test-Eq '2.0 b13 : sans valeur conseillée : effet seul'   @($z).Count 1
+$z = Format-RowMeta '' 'R' $false $null $true $tw
+Test-Eq '2.0 b32 : pastille rouge : prévenu avant de cliquer' $z[0][0] 'À ne changer que pour un besoin précis'
+$z = Format-RowMeta '' '' $false $null $true $tw
+Test-Eq '2.0 b32 : sans niveau : rien'                    @($z).Count 0
+Test-Eq '2.0 b13 : pied des réglages : état et Annuler'   ($x8 -match 'x:Name="SelHint"' -and $x8 -match 'x:Name="UndoSelBtn"' -and $code -match '\$Ui\.UndoSelBtn\.Add_Click\(\{ Clear-StagedSelection -SettingsOnly \}\)') $true
+Test-Eq '2.0 b13 : Accueil, réglages répartis par onglet' ((Get-SrcFunctionText 'Get-OvState') -match 'Group-Object \{ "\$\(\$_\.Row\.Tweak\.Page\)" \}') $true
+# 2.0 b14 : fenêtres secondaires (espace disque, doublons, moniteur)
+Import-SrcFunction Get-DriveFill, Get-MonGraphPoint
+Test-Eq '2.0 b14 : jauge de volume'                 (Get-DriveFill 100 25) 0.75
+Test-Eq '2.0 b14 : jauge de volume vide / inconnu'  ('{0},{1}' -f (Get-DriveFill 0 0), (Get-DriveFill 100 150)) '0,0'
+$gp = Get-MonGraphPoint @(0, 100) 118 32 60 $false
+Test-Eq '2.0 b14 : courbe, 2 points à droite'        ('{0}|{1:N0},{2:N0}|{3:N0},{4:N0}' -f $gp.Count, $gp[0].X, $gp[0].Y, $gp[1].X, $gp[1].Y) '2|116,31|118,1'
+$gp = Get-MonGraphPoint @(50) 100 30 60 $true
+Test-Eq '2.0 b14 : courbe fermée pour le remplissage' $gp.Count 3
+Test-Eq '2.0 b14 : en-têtes des fenêtres'            ((Get-SrcFunctionText 'Show-SpaceAnalyzer') -match 'Text="Espace disque" FontSize="20"' -and (Get-SrcFunctionText 'Show-DupFinder') -match 'Text="Fichiers en double" FontSize="20"' -and $code -match 'Text="Moniteur de ressources" FontSize="20"') $true
+Test-Eq '2.0 b14 : volumes en tuiles'                ((Get-SrcFunctionText 'Update-TreeDrive') -match 'New-DriveTile' -and (Get-SrcFunctionText 'Show-DupFinder') -match 'New-DriveTile') $true
+Test-Eq '2.0 b14 : choix segmentés (Tag = on)'       ((Get-SrcFunctionText 'Update-DupChoice') -notmatch 'PrimaryBtn' -and (Get-SrcFunctionText 'Set-MonRate') -match "'on'") $true
+Test-Eq '2.0 b14 : clé USB en 3 étapes, version segmentée' ((Get-SrcFunctionText 'Show-UsbDialog') -match 'x:Name="VerSeg"' -and (Get-SrcFunctionText 'Show-UsbDialog') -match 'Après l''installation' -and (Get-SrcFunctionText 'Show-UsbDialog') -match 'WarnBgBrush') $true
+Test-Eq '2.0 b14 : inventaire attendu sans « recommencer »' ((Get-SrcFunctionText 'Show-CfgDialog') -match 'Wait-AppsInventory' -and $code -notmatch 'recommencer dans un instant') $true
+Test-Eq '2.0 b14 : moniteur, tuiles de performances'   ((Get-SrcFunctionText 'Show-ResourceMonitor') -match 'New-MonPerfStrip' -and (Get-SrcFunctionText 'Update-MonData') -match 'Update-MonPerf') $true
+# 2.0 b15 : bandeau des mises à jour de logiciels masqué par « Voir les mises à jour », revient pour une nouvelle mise à jour
+Import-SrcFunction Get-SoftUpdKey, Test-SoftUpdHidden
+$k1 = Get-SoftUpdKey @(@{ Name = 'B'; To = '2' }, @{ Name = 'A'; To = '1' })
+Test-Eq '2.0 b15 : clé des mises à jour triée'          $k1 'A=1|B=2'
+Test-Eq '2.0 b15 : même liste = reste masqué'           (Test-SoftUpdHidden $k1 $k1) $true
+Test-Eq '2.0 b15 : une mise à jour faite = reste masqué' (Test-SoftUpdHidden 'B=2' $k1) $true
+Test-Eq '2.0 b15 : nouvelle version = réapparaît'       (Test-SoftUpdHidden 'A=1|B=3' $k1) $false
+Test-Eq '2.0 b15 : rien de masqué = affiché'            (Test-SoftUpdHidden $k1 '') $false
+Test-Eq '2.0 b15 : Voir les mises à jour masque le bandeau' ((Get-SrcFunctionText 'Update-SoftUpdBanner') -match "'Voir les mises à jour' \{ \`$UpdBanner\.Hidden = \`$UpdBanner\.Key") $true
+Test-Eq '2.0 b15 : changement de mode = Accueil en haut' ((Get-SrcFunctionText 'Set-AppMode') -match 'InfoScroll\.ScrollToTop') $true
+
+# 2.0 b16 : réglages, pastille d'état, bouton « Conseillé » par carte, cartes Licence et Mode jeu
+Test-Eq '2.0 b32 : pastille pleine du niveau (sans coche)' ((Get-SrcFunctionText 'Set-RecDot') -notmatch '0xE73E' -and (Get-SrcFunctionText 'Set-RecDot') -match '\$RecInfo\[\$Level\]\.Color' -and (Get-SrcFunctionText 'New-SettingRow') -match 'Set-RecDot \$dot \$Rec') $true
+Test-Eq '2.0 b16 : pastille posée par Update-RowMeta'    ((Get-SrcFunctionText 'Update-RowMeta') -match 'Set-RecDot \$R\.Dot \$lv' -and (Get-SrcFunctionText 'New-SettingRow') -notmatch 'Ellipse') $true
+Test-Eq '2.0 b16 : bouton Conseillé par carte'          ($code -match 'Add-CardRecButton \$c \$cardRows' -and (Get-SrcFunctionText 'Update-RecSummary') -match 'Update-CardRecButton') $true
+Test-Eq '2.0 b16 : licence illisible, message lisible'  ((Get-SrcFunctionText 'Update-LicCard') -match 'Write-FileLog' -and (Get-SrcFunctionText 'Update-LicCard') -match "'Relire'") $true
+Test-Eq '2.0 b32 : mode jeu retiré (plus de carte)' ($code -notmatch 'function New-GameCard' -and $code -notmatch 'GameMode''') $true
+Import-SrcFunction Test-CleanEmpty
+Test-Eq '2.0 b16 : nettoyage, vide mesuré masqué'        ('{0},{1},{2}' -f (Test-CleanEmpty 'a' @{ a = 0 }), (Test-CleanEmpty 'a' @{ a = 10 }), (Test-CleanEmpty 'a' @{})) 'True,False,False'
+Test-Eq '2.0 b17 : nettoyage, bouton Afficher tout commun'      ((Get-SrcFunctionText 'Initialize-CleanTree') -match 'New-ShowMoreButton' -and (Get-SrcFunctionText 'Update-CleanSize') -match 'Update-CleanEmpty') $true
+Test-Eq '2.0 b17 : Windows Update, Suspendre dans l''en-tête' ($code -match "Add-UpdSection \`$c\.Body 'Windows Update' \`$false \`$wr" -and (Get-SrcFunctionText 'Update-WuButton') -match 'WuBtn\.Visibility') $true
+# 2.0 b18 : tableau des mises à jour de logiciels
+Import-SrcFunction Get-SoftBump
+Test-Eq '2.0 b18 : version majeure'                ('{0},{1},{2},{3}' -f (Get-SoftBump '1.9.2' '2.0.0'), (Get-SoftBump '124.0.1' '124.0.7'), (Get-SoftBump '' '3'), (Get-SoftBump 'v10' '11.0')) 'major,minor,,major'
+Test-Eq '2.0 b18 : bouton Mettre à jour par ligne'  ((Get-SrcFunctionText 'Get-SoftRowEntry') -match 'Mettre à jour cette application' -and (Get-SrcFunctionText 'Get-SoftRowEntry') -match 'Get-SoftLogo \$App 24') $true
+Import-SrcFunction Get-AppTileWidth, Get-NetStepState
+Test-Eq '2.0 b18 : vignettes, 3 colonnes étirées'   (Get-AppTileWidth 1000) 323
+Test-Eq '2.0 b18 : vignettes, une colonne minimum'  (Get-AppTileWidth 200) 190
+Test-Eq '2.0 b18 : étape réseau inconnue = pas testée' ('{0}|{1}|{2}' -f (Get-NetStepState 'fail'), (Get-NetStepState $null), (Get-NetStepState 'x')) 'fail||'
+Test-Eq '2.0 b18 : test de connexion, étapes publiées' ($code -match '\$Sync\.NetSteps = \$st' -and $code -match "Show-NetChain \`$Sync\.NetSteps") $true
+Test-Eq '2.0 b18 : cibles du diagnostic en puces'   ((Get-SrcFunctionText 'New-NetPage') -match 'Get-NetTargetPreset' -and (Get-SrcFunctionText 'Get-NetTargetPreset') -match 'GatewayAddresses') $true
+Test-Eq '2.0 b19 : logo net dans Paramètres (PNG 96 px)' ($code -match '\$AppMark = Get-EmbeddedImage \$LogoMarkB64' -and (Get-SrcFunctionText 'New-SettingsHero') -match 'AppMark') $true
+Test-Eq '2.0 b19 : services, panneau de détail au clic' ((Get-SrcFunctionText 'New-SvcRow') -match 'Switch-SvcDetail' -and (Get-SrcFunctionText 'New-SvcDetail') -match 'Invoke-CopyButton') $true
+Import-SrcFunction Get-CfgFreeText, Format-Size
+Test-Eq '2.0 b20 : destination réseau, pas d''espace libre' (Get-CfgFreeText '\\serveur\partage') ''
+Test-Eq '2.0 b20 : destination locale, espace libre'        ((Get-CfgFreeText $env:SystemDrive\) -match 'libres sur') $true
+Test-Eq '2.0 b20 : configuration, groupes et icônes'         ((Get-SrcFunctionText 'Show-CfgDialog') -match 'CfgPartGlyph' -and (Get-SrcFunctionText 'Show-CfgDialog') -match 'New-FindBox') $true
+Test-Eq '2.0 b20 : destination vide jamais transmise'        ((Get-SrcFunctionText 'Get-CfgSelection') -match 'Dest\.Tag') $true
+Test-Eq '2.0 b21 : configuration, icône centrée sur la case' ((Get-SrcFunctionText 'Show-CfgDialog') -match "VerticalAlignment = 'Center'; \`$gl\.SetResourceReference") $true
+Test-Eq '2.0 b21 : variables, portées en boutons segmentés'  ($code -match 'x:Name="ScopeU" Style="\{DynamicResource SegBtn\}"') $true
+Test-Eq '2.0 b21 : fenêtres de test, en-tête commun'         ((Get-SrcFunctionText 'New-TestWindow') -match 'New-WinHeader' -and (Get-SrcFunctionText 'Show-NightLightWindow') -match 'New-WinHeader') $true
+Test-Eq '2.0 b21 : luminosité du portable, méthode de l''instance' ((Get-SrcFunctionText 'Set-ScreenBrightness') -match 'Invoke-CimMethod -InputObject \$x' -and (Get-SrcFunctionText 'Set-ScreenBrightness') -notmatch '-ClassName WmiMonitorBrightnessMethods -MethodName') $true
+Test-Eq '2.0 b21 : luminosité appliquée en suivant le curseur'  ($code -match '\$sl\.Add_ValueChanged\(' -and $code -match "Show-Toast \('Luminosité : \{0\} %'") $true
+Import-SrcFunction Get-OvVerdict, Get-TempCoreList, Test-PawnAutoDue
+Test-Eq '2.0 b22 : Accueil, vérification avant les points à traiter' ('{0}|{1}|{2}' -f (Get-OvVerdict 0 2 1 1), (Get-OvVerdict 0 2 1 0), (Get-OvVerdict 0 0 1 0)) 'busy|warn|busy'
+Test-Eq '2.0 b22 : cœurs listés sans température par cœur' ((@(Get-TempCoreList @{ Cores = @(); Loads = @(10, 20.4) } @('Cœur 1')) | ForEach-Object { '{0}={1}' -f $_.N, $_.L }) -join ',') 'Cœur 1=10,Cœur 2=20'
+Test-Eq '2.0 b22 : cœurs lus gardés tels quels'           (@(Get-TempCoreList @{ Cores = @(@{ N = 'A'; T = 50 }); Loads = @(1) } @()).Count) 1
+Test-Eq '2.0 b22 : PawnIO installé seul une fois'          ('{0}|{1}|{2}' -f (Test-PawnAutoDue $true $false $false), (Test-PawnAutoDue $true $true $false), (Test-PawnAutoDue $false $false $false)) 'True|False|False'
+Test-Eq '2.0 b22 : Accueil, ordre Processeur Mémoire Disque Réseau' ($code -match "New-ActTile 'Mem'[^\n]*\n[^\n]*\n\s*New-ActTile 'Disk'[^\n]*\n\s*New-ActTile 'Net'") $true
+Test-Eq '2.0 b22 : bandeau logiciels retiré à l''affichage de la liste' ((Get-SrcFunctionText 'Update-SoftUpdBanner') -match 'Test-SoftUpdViewShown' -and (Get-SrcFunctionText 'Set-AppsMode') -match 'Update-SoftUpdBanner') $true
+Test-Eq '2.0 b22 : menu clic droit, entrées en retrait'   ((Get-SrcFunctionText 'Update-CtxCard') -match 'Row\.Margin = New-Thickness 52') $true
+Test-Eq '2.0 b22 : éclairage nocturne, un seul titre'        ((Get-SrcFunctionText 'Update-NightLightWindow') -notmatch "New-Text 'Éclairage nocturne'") $true
+Test-Eq '2.0 b22 : éclairage nocturne, aperçu et % en direct' ((Get-SrcFunctionText 'Update-NightLightWindow') -match 'Add_ValueChanged' -and (Get-SrcFunctionText 'Invoke-NlPreviewTick') -match 'Preview = \$true' -and (Get-SrcFunctionText 'Complete-NlPreview') -match 'Preview = \$false') $true
+Test-Eq '2.0 b22 : un seul bouton Analyser / Rechercher'      ($code -notmatch 'IdleGo|HintGo') $true
+Test-Eq '2.0 b23 : détail par cœur plié par défaut' ((Get-SrcFunctionText 'Update-TempCard') -notmatch 'TempCpuOpen = \$true') $true
+
+# 2.0 b32 : mode jeu retiré, sortie propre ; menaces de Defender ; pastilles du niveau de conseil
+Test-Eq '2.0 b32 : mode jeu, bandeau ou ménage au démarrage' ((Get-SrcFunctionText 'Initialize-GameRemoval') -match 'Remove-GameLeftover' -and $code -match 'try \{ Initialize-GameRemoval \}') $true
+Test-Eq '2.0 b32 : mode jeu, ménage seulement une fois rétabli' ((Get-SrcFunctionText 'Remove-GameLeftover') -match '^function Remove-GameLeftover \{\s+if \(Get-GameModeOn\) \{ return \}') $true
+Test-Eq '2.0 b32 : mode jeu, seuls nos raccourcis supprimés' ((Get-SrcFunctionText 'Get-GameShortcut') -match 'Join-Path \$AppToolsDir ''mode-jeu\.ps1''') $true
+Test-Eq '2.0 b32 : dossier Outils hors du mode jeu'        ($main.Extent.Text -notmatch '\$GameDir' -and $main.Extent.Text -match '\$AppToolsDir = Join-Path') $true
+Import-SrcFunction Get-AvThreatState, Format-AvResource, Group-AvDetection, Get-AvConfirmText
+$AvStatus = Get-SrcValue 'AvStatus'
+Test-Eq '2.0 b32 : menace active'                         (Get-AvThreatState @{ Active = $true; Allowed = $true; Status = 3 }).K 'Active'
+Test-Eq '2.0 b32 : menace autorisée'                      (Get-AvThreatState @{ Active = $false; Allowed = $true; Status = 1 }).K 'Allowed'
+Test-Eq '2.0 b32 : menace en quarantaine'                 ('{0}|{1}' -f (Get-AvThreatState @{ Status = 3 }).K, (Get-AvThreatState @{ Status = 3 }).L) 'Quarantine|En quarantaine'
+Test-Eq '2.0 b32 : menace supprimée'                      (Get-AvThreatState @{ Status = 4 }).K 'Done'
+Test-Eq '2.0 b32 : état inconnu'                          (Get-AvThreatState @{ Status = 999 }).L 'État inconnu'
+Test-Eq '2.0 b32 : chemin d''une ressource'               ('{0}|{1}' -f (Format-AvResource 'file:_C:\x\a.exe'), (Format-AvResource 'containerfile:_C:\z.zip->a.js')) 'C:\x\a.exe|C:\z.zip'
+$gd = @(Group-AvDetection @(@{ Id = 7; Status = 3; Time = [DateTime]'2026-12-19'; Files = @('file:_C:\a.exe') }, @{ Id = 7; Status = 1; Time = [DateTime]'2026-12-20'; Files = @('file:_C:\a.exe', 'file:_C:\b.exe') }, @{ Id = 9; Status = 4; Time = [DateTime]'2026-12-21'; Files = @() }) @(@{ Id = 7; Name = 'Trojan:X'; Sev = 5; Active = $true }) @(9))
+Test-Eq '2.0 b32 : menaces regroupées, active en tête'   ('{0}|{1}|{2}|{3}|{4}' -f $gd.Count, $gd[0].Name, $gd[0].Count, $gd[0].Status, @($gd[0].Files).Count) '2|Trojan:X|2|1|2'
+Test-Eq '2.0 b32 : menace sans nom, autorisée'           ('{0}|{1}' -f $gd[1].Name, $gd[1].Allowed) 'Menace 9|True'
+Test-Eq '2.0 b32 : confirmation de suppression'          (Get-AvConfirmText 'Remove' $null 2) 'Supprimer 2 menaces actives ?'
+Test-Eq '2.0 b32 : restauration avec autorisation'       ((Get-SrcValue 'AvActScript') -match "'Restore' \{\s+if \(-not \`$a\.WasAllowed\) \{ Add-MpPreference" -and (Get-SrcValue 'AvActScript') -match "ErrorActionPreference = 'Continue'") $true
+Test-Eq '2.0 b32 : fenêtre ouverte après une analyse'    ((Get-SrcFunctionText 'Add-AvScanMenu') -match 'Show-AvThreat' -and $code -match 'Invoke-OutOfTick \{ Show-AvThreat \}') $true
+Test-Eq '2.0 b32 : menaces comptées par le diagnostic'   ($code -match 'TN = \$tn; TA = \$ta' -and $code -match 'Add-AvScanMenu \$v "\$\(\$it\.X\)"\.Substring\(3\) \(\[int\]\$it\.TN\)') $true
+# 2.0 b33 : redémarrage programmé : un seul message, une seule annulation, heure dans la fiche du PC
+Import-SrcFunction Format-RebootFinalize, Get-RebootChipText
+Test-Eq '2.0 b33 : redémarrage, ce qu''il finalise'      (Format-RebootFinalize 2 1) 'Finalise : 1 mise à jour Windows, 2 réglages. Enregistrer vos documents avant.'
+Test-Eq '2.0 b33 : redémarrage sans rien à finaliser'   (Format-RebootFinalize 0 0) 'Enregistrer vos documents avant.'
+Test-Eq '2.0 b33 : pastille, heure du redémarrage'      (Get-RebootChipText "Oui, programmé à 14:30`n- Mises à jour") 'Redémarrage programmé à 14:30'
+Test-Eq '2.0 b33 : pastille, programmé par Windows'     (Get-RebootChipText 'Non, mais redémarrage programmé le 22/12 à 03:00 par Windows Update') 'Redémarrage programmé le 22/12 à 03:00 par Windows Update'
+Test-Eq '2.0 b33 : pastille, rien de programmé'         (Get-RebootChipText 'Oui :') ''
+Test-Eq '2.0 b33 : réglages au redémarrage dans le compte à rebours' ((Get-SrcFunctionText 'Update-PendingBar') -match 'if \(Test-RebootPlanned\) \{ \[void\]\$counts\.Remove\(''R''\) \}' -and (Get-SrcFunctionText 'Show-RebootCountdown') -match 'Update-PendingBar') $true
+Test-Eq '2.0 b33 : une seule annulation du redémarrage' ($code -notmatch 'WuUnRebootBtn' -and ([regex]::Matches($code, 'New-Button ''Annuler le redémarrage''|Add-NoticeButton \$n ''Annuler le redémarrage''')).Count -eq 1) $true
+# 2.0 b34 : opérations en arrière-plan dans le pied de page, avec l'avancement des tâches
+Test-Eq '2.0 b34 : activités dans le pied de page'      ((Get-SrcFunctionText 'Set-BgActivity') -match '\$Ui\.FooterActs\.Children\.Add' -and (Get-SrcFunctionText 'Set-BgActivity') -notmatch 'BgList' -and (Get-SrcFunctionText 'Remove-BgActivity') -match 'Update-Footer' -and $x8 -match 'x:Name="FooterActs"') $true
+Test-Eq '2.0 b34 : pied de page affiché pour une activité' ((Get-SrcFunctionText 'Update-Footer') -match '\$run -or \$sel -or \$keep -or \$rec -or \$act') $true
+Test-Eq '2.0 b35 : carte Mises à jour sans l''heure du redémarrage' ((Get-SrcFunctionText 'Show-WuPending') -notmatch '''Redémarrage'' \(''programmé') $true
+
+# 2.0 b36 : bugs et doublons
+Import-SrcFunction 'Format-SelHint', 'Get-OvWuIssue'
+Test-Eq '2.0 b36 : pied, réglages seuls'            ((Format-SelHint 3 0) -match '^3 changements à appliquer' -and (Format-SelHint 3 0) -notmatch 'nettoyage') $true
+Test-Eq '2.0 b36 : pied, nettoyage nommé'           ((Format-SelHint 2 4) -match 'nettoyage') $true
+Test-Eq '2.0 b36 : pied, onglets des réglages seuls' ((Get-SrcFunctionText 'Update-Footer') -match "CurPage -in 'Perf', 'Perso', 'Secu', 'Maint'") $true
+Test-Eq '2.0 b36 : menu Conseillé sans option R'    ((Get-SrcFunctionText 'Show-RecMenu') -notmatch "'R'" -and (Get-SrcFunctionText 'Get-RecTarget') -match 'Tweak\.Page') $true
+Test-Eq '2.0 b36 : plus de bouton Conseillé du pied' ($x8 -notmatch 'x:Name="RecBtn"' -and $code -notmatch 'Ui\.RecBtn') $true
+Test-Eq '2.0 b36 : aucune valeur conseillée pour R' (@($recP.Keys | Where-Object { $recP[$_] -eq 'R' -and $recV.ContainsKey($_) }) -join ', ') ''
+$wi = Get-OvWuIssue @(@{ K = 'Dernière mise à jour en échec'; V = '01/12/2026 - KB1 - 0x80070005'; B = 'ErrFgBrush' }) $null
+Test-Eq '2.0 b36 : WU en échec récent = rouge'      ($wi.Lvl + '|' + $wi.Main) 'err|Mise à jour en échec'
+$wi = Get-OvWuIssue @(@{ K = 'Dernière mise à jour en échec'; V = 'aucune'; B = 'OkFgBrush' }) ([DateTime]::Now.AddDays(5))
+Test-Eq '2.0 b36 : WU suspendu = orange'            ($wi.Lvl + '|' + $wi.Main) 'warn|Mises à jour suspendues'
+Test-Eq '2.0 b36 : WU sans souci'                   ($null -eq (Get-OvWuIssue @(@{ K = 'Dernière mise à jour installée'; V = 'x'; B = 'OkFgBrush' }) $null)) $true
+Test-Eq '2.0 b36 : constructeur, paquets sans Id'   ((Get-SrcFunctionText 'Get-OvState') -match 'À installer avec') $true
+Test-Eq '2.0 b36 : redémarrage WU, pas de bouton'   ((Get-SrcFunctionText 'Show-WuPending') -match '\(Get-RebootState\)\.WuAt') $true
+Test-Eq '2.0 b36 : restauration refusée, autorisation retirée' ((Get-SrcValue 'AvActScript') -match 'if \(-not \$a\.WasAllowed\) \{ try \{ Remove-MpPreference') $true
+Test-Eq '2.0 b36 : pas de Restaurer sans nom'      ((Get-SrcFunctionText 'Show-AvThreatList') -match 'if \(\$t\.HasName\) \{ \$acts \+= New-AvRowButton ''Restaurer''') $true
+Test-Eq '2.0 b36 : fermeture, fenêtres et travaux' ($code -match 'foreach \(\$cw in @\(\$TreeUI\.Win, \$SoftUI\.Win, \$MonUI\.Win, \$DupUI\.Win, \$EnvUI\.Win, \$LeftUI\.Win, \$AvUI\.Win\)\)' -and (Get-SrcFunctionText 'Get-ActiveWork') -match "'AvAct'" -and (Get-SrcFunctionText 'Get-CloseWarning') -match "'LeftDel'") $true
+Test-Eq '2.0 b36 : carte Mises à jour allégée'      ($code -notmatch 'AllSearchBtn|AllInstBtn|SoftMain|Start-AllUpdateInstall') $true
+Test-Eq '2.0 b36 : bandeau logiciels hors Accueil' ((Get-SrcFunctionText 'Update-SoftUpdBanner') -match 'CurPage\)" -eq ''Info''') $true
+Test-Eq '2.0 b36 : recherches dans le pied de page' ((Get-SrcFunctionText 'Update-WuProgress') -match "Set-BgActivity 'WuSearch'" -and (Get-SrcFunctionText 'Update-OemScanActivity') -match "Set-BgActivity 'OemSearch'" -and $code -notmatch 'WuCancelBtn|OemCancelBtn|Add-ProgressLine') $true
+Test-Eq '2.0 b36 : téléchargement dans le pied'    ((Get-SrcFunctionText 'Update-UpdDlActivity') -match "Set-BgActivity 'UpdDl'" -and $code -notmatch "UpdLater\.Content = 'Annuler'") $true
+Test-Eq '2.0 b36 : plus de panneau du Journal'     ($x8 -notmatch 'RunPanel|AbortBtn|RunBar' -and $code -notmatch 'Ui\.(RunPanel|AbortBtn|RunBar|RunTitle|RunPct|RunInfo)\b') $true
+Test-Eq '2.0 b36 : erreur dite une fois'           ((Get-SrcFunctionText 'Receive-LogQueue') -match 'UiErrDialog\.Remove' -and (Get-SrcFunctionText 'Show-Info') -match 'Set-UiErrShown') $true
+Test-Eq '2.0 b36 : bandeau des réglages modifiés' ((Get-SrcFunctionText 'Show-TweakDriftBanner') -match "New-NoticeRow 'Warn'" -and (Get-SrcFunctionText 'Close-TweakDriftBanner') -match 'Update-BgBarVisibility') $true
+Test-Eq '2.0 b36 : file d''attente sans barre'       ((Get-SrcFunctionText 'Update-QueueInfo') -match 'Set-BgActivity ''Queue'' \$txt \(\[double\]::NaN\)' -and (Get-SrcFunctionText 'Set-BgActivity') -match 'IsNaN') $true
+Test-Eq '2.0 b36 : MpCmdRun unique'                ($code -notmatch '\$MpCmdRun\b') $true
+Test-Eq '2.0 b36 : pas de ligne Oliv_Maintenance au démarrage' ($code -notmatch 'AutoRowUI' -and (Get-SrcFunctionText 'Update-StartupList') -notmatch 'Switch-AutoStart') $true
+# 2.0 b37 : matériel absent, textes, ménage
+Test-Eq '2.0 b37 : carte Bluetooth masquée sans adaptateur' ((Get-SrcValue 'BtScript') -match '\$r\.Radio = ' -and (Get-SrcFunctionText 'Update-BtCard') -match "BtCard\.Visibility = 'Collapsed'" -and (Get-SrcFunctionText 'Update-BtCard') -notmatch "BtCard\.Visibility = .*'Visible'") $true
+Test-Eq '2.0 b37 : carte Wi-Fi seulement avec une carte Wi-Fi' ((Get-SrcFunctionText 'New-ToolsPage') -match 'if \(Test-WifiAdapter\)' -and (Get-SrcFunctionText 'Start-WifiRead') -match '-not \$ToolsUI\.WifiBody') $true
+Test-Eq '2.0 b37 : plus de « Instantanés »'          ($x8 -notmatch 'Paramètres &gt; Instantanés' -and $code -notmatch 'Paramètres > Instantanés') $true
+Test-Eq '2.0 b37 : plus de « Démarrage et raccourcis »' ($code -notmatch 'Démarrage et raccourcis|Fenêtre et notifications') $true
+Test-Eq '2.0 b37 : plus de « diagnostic rapide » affiché' ($code -notmatch "affichée ensuite dans le diagnostic rapide|la noter depuis le diagnostic rapide") $true
+Test-Eq '2.0 b37 : barre UpdProg retirée'            ($x8 -notmatch 'UpdProg' -and $code -notmatch 'UpdProg') $true
+# 2.0 b39 : Bluetooth, Wi-Fi, bandeau de mise à jour
+Test-Eq '2.0 b39 : Bluetooth absent gardé masqué'      ((Get-SrcFunctionText 'Update-CardVisibility') -match "PeriUI\.BtNone -and \`$PeriUI\.BtCard\) \{ \`$PeriUI\.BtCard\.Visibility = 'Collapsed'") $true
+Test-Eq '2.0 b39 : carte Wi-Fi ajoutée après coup'     ((Get-SrcFunctionText 'Add-WifiCardLate') -match 'Test-WifiAdapter' -and (Get-SrcFunctionText 'Add-WifiCardLate') -match "Update-CardVisibility 'Net'" -and (Get-SrcFunctionText 'Show-PageCore') -match 'Add-WifiCardLate') $true
+Test-Eq '2.0 b39 : Plus tard sans Annuler'             ($code -notmatch 'UpdLater\.IsEnabled|UpdLater\.Content') $true
 $total =$script:Pass + $script:Fail.Count
 if ($script:Skip.Count) {
     Write-Host ("{0} groupe(s) de tests ignoré(s) :" -f $script:Skip.Count) -ForegroundColor Yellow

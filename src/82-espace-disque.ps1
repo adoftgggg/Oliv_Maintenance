@@ -47,19 +47,25 @@ function Show-SpaceAnalyzer {
         Background="{DynamicResource BgBrush}" Foreground="{DynamicResource FgBrush}" FontFamily="Segoe UI" FontSize="13">
   <Grid Margin="16,14,16,12">
     <Grid.RowDefinitions>
-      <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="3*" MinHeight="180"/><RowDefinition Height="Auto"/><RowDefinition Height="2*" MinHeight="140"/><RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="3*" MinHeight="180"/><RowDefinition Height="Auto"/><RowDefinition x:Name="ListRow" Height="0"/><RowDefinition Height="Auto"/>
     </Grid.RowDefinitions>
-    <DockPanel Margin="0,0,0,10">
-      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-        <Button x:Name="Pick" Content="Choisir un dossier..." Style="{DynamicResource ActionBtn}" Height="30" Margin="6,0,0,0"/>
-        <Button x:Name="Stop" Content="Annuler l'analyse" Style="{DynamicResource WarnBtn}" Height="30" MinWidth="110" Margin="6,0,0,0" Visibility="Collapsed"/>
-        <Button x:Name="Go" Content="Analyser" Style="{DynamicResource PrimaryBtn}" Height="30" MinWidth="110" Margin="6,0,0,0"/>
-      </StackPanel>
-      <TextBlock TextWrapping="Wrap" Text="Emplacement" VerticalAlignment="Center" FontWeight="SemiBold" Margin="0,0,10,0"/>
-      <WrapPanel x:Name="Drives" VerticalAlignment="Center"/>
-    </DockPanel>
+    <!-- 2.0 b14 : en-tête comme les pages (titre, rôle), volumes en tuiles avec jauge d'occupation (avant : boutons « C: Disque local ») -->
+    <StackPanel Margin="0,0,0,10">
+      <DockPanel>
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+          <Button x:Name="Pick" Content="Choisir un dossier..." Style="{DynamicResource ActionBtn}" Margin="6,0,0,0"/>
+          <Button x:Name="Stop" Content="Annuler l'analyse" Style="{DynamicResource WarnBtn}" MinWidth="110" Margin="6,0,0,0" Visibility="Collapsed"/>
+          <Button x:Name="Go" Content="Analyser" Style="{DynamicResource PrimaryBtn}" MinWidth="110" Margin="6,0,0,0"/>
+        </StackPanel>
+        <StackPanel>
+          <TextBlock Text="Espace disque" FontSize="20" FontWeight="SemiBold"/>
+          <TextBlock Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="0,2,0,0" Text="Ce qui occupe le disque, dossier par dossier : cliquer un bloc pour y entrer, clic droit pour l'ouvrir ou le supprimer."/>
+        </StackPanel>
+      </DockPanel>
+      <WrapPanel x:Name="Drives" Margin="0,12,0,0"/>
+    </StackPanel>
     <DockPanel Grid.Row="1" Margin="0,0,0,8">
-      <Button x:Name="Up" DockPanel.Dock="Left" Content="&#xE74A;" Style="{DynamicResource IconBtn}" Width="32" Height="30" ToolTip="Dossier parent" IsEnabled="False"/>
+      <Button x:Name="Up" DockPanel.Dock="Left" Content="&#xE74A;" Style="{DynamicResource IconBtn}" Width="32" Height="32" ToolTip="Dossier parent" IsEnabled="False"/>
       <Button x:Name="Open" DockPanel.Dock="Right" Content="Ouvrir dans l'Explorateur" Style="{DynamicResource ActionBtn}" Height="28" IsEnabled="False" Visibility="Collapsed"/>
       <TextBlock x:Name="PathText" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" Margin="8,0,8,0" TextWrapping="Wrap"/>
     </DockPanel>
@@ -68,12 +74,20 @@ function Show-SpaceAnalyzer {
       <WrapPanel x:Name="Legend" DockPanel.Dock="Bottom" Margin="4,8,4,0"/>
       <Grid>
         <Canvas x:Name="Map" ClipToBounds="True"/>
-        <TextBlock x:Name="MapHint" Foreground="{DynamicResource MutedBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" Margin="20"
+        <!-- avant la 1re analyse : ce que montre la fenêtre et le bouton pour commencer -->
+        <StackPanel x:Name="MapIdle" HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="460">
+          <Border Width="56" Height="56" CornerRadius="28" Background="{DynamicResource AccentSoftBrush}" HorizontalAlignment="Center">
+            <TextBlock Text="&#xEDA2;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="24" Foreground="{DynamicResource HeadBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Border>
+          <TextBlock x:Name="IdleTitle" FontSize="16" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,12,0,0" Text="Où est passé l'espace ?"/>
+          <TextBlock Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" TextAlignment="Center" Margin="0,6,0,0" Text="Chaque dossier devient un bloc à la taille de ce qu'il occupe, coloré par catégorie (système, programmes, utilisateurs, temporaires). Rien n'est supprimé sans votre accord."/>
+        </StackPanel>
+        <TextBlock x:Name="MapHint" Visibility="Collapsed" Foreground="{DynamicResource MutedBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" Margin="20"
                    Text="Choisir un volume ou un dossier puis cliquer sur Analyser.&#x0a;Clic sur un bloc : ouvrir le dossier. Clic droit : afficher dans l'Explorateur ou supprimer."/>
       </Grid>
       </DockPanel>
     </Border>
-    <Grid Grid.Row="3" Margin="10,12,26,4">
+    <Grid x:Name="ListHead" Grid.Row="3" Margin="10,12,26,4" Visibility="Collapsed">
       <!-- colonnes identiques aux lignes (Show-TreeList) : nom limité à 640 px, chiffres près du nom sur grand écran -->
       <Grid.ColumnDefinitions><ColumnDefinition Width="3*" MaxWidth="640"/><ColumnDefinition Width="110"/><ColumnDefinition Width="180"/><ColumnDefinition Width="110"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
       <TextBlock TextWrapping="Wrap" Text="NOM" Foreground="{DynamicResource MutedBrush}" FontSize="11" FontWeight="SemiBold" Margin="24,0,0,0"/>
@@ -81,7 +95,8 @@ function Show-SpaceAnalyzer {
       <TextBlock TextWrapping="Wrap" Grid.Column="2" Text="UTILISATION" Foreground="{DynamicResource MutedBrush}" FontSize="11" FontWeight="SemiBold" Margin="16,0,0,0"/>
       <TextBlock TextWrapping="Wrap" Grid.Column="3" Text="FICHIERS" Foreground="{DynamicResource MutedBrush}" FontSize="11" FontWeight="SemiBold" HorizontalAlignment="Right"/>
     </Grid>
-    <Border Grid.Row="4" Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="6">
+    <!-- liste affichée à la 1re analyse (avant : en-tête et cadre vides sous l'invitation) -->
+    <Border x:Name="ListBox" Grid.Row="4" Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="6" Visibility="Collapsed">
       <Grid>
         <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel x:Name="List" Margin="4"/></ScrollViewer>
         <TextBlock x:Name="ListHint" Foreground="{DynamicResource MutedBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" Margin="20" Text="Analyse en cours..." Visibility="Collapsed"/>
@@ -90,7 +105,7 @@ function Show-SpaceAnalyzer {
     <DockPanel Grid.Row="5" Margin="0,10,0,0">
       <ProgressBar x:Name="Prog" DockPanel.Dock="Bottom" Height="4" Margin="0,6,0,0" IsIndeterminate="True" Visibility="Collapsed" Foreground="{DynamicResource AccentBrush}" Background="Transparent" BorderThickness="0"/>
       <!-- zoom propre à la fenêtre (Ctrl + molette, Ctrl + / Ctrl -, Ctrl + 0, clic sur le pourcentage : 100 %) -->
-      <Border DockPanel.Dock="Left" Height="30" Padding="2,0" Margin="0,0,12,0" CornerRadius="6" Background="{DynamicResource BgBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" VerticalAlignment="Center"
+      <Border DockPanel.Dock="Left" Height="32" Padding="2,0" Margin="0,0,12,0" CornerRadius="6" Background="{DynamicResource BgBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" VerticalAlignment="Center"
               ToolTip="Taille du texte de la liste (80 à 150 %) : Ctrl + molette ou Ctrl + / Ctrl -, clic sur le pourcentage ou Ctrl + 0 pour revenir à 100 %">
         <StackPanel Orientation="Horizontal">
           <Button x:Name="ZoomOut" Style="{DynamicResource IconBtn}" Width="28" Height="26" FontSize="12" Content="&#xE71F;" ToolTip="Réduire le texte"/>
@@ -110,7 +125,7 @@ function Show-SpaceAnalyzer {
     if ($AppIcon) { $w.Icon = $AppIcon }
     $TreeUI.Clear(); $TreeUI.Win = $w
     $TreeUI.CatFilter = [Collections.Generic.HashSet[string]]::new()
-    foreach ($n in 'Drives', 'Pick', 'Stop', 'Go', 'Up', 'Open', 'PathText', 'Map', 'MapHint', 'Legend', 'List', 'ListHint', 'Prog', 'Status') {
+    foreach ($n in 'Drives', 'Pick', 'Stop', 'Go', 'Up', 'Open', 'PathText', 'Map', 'MapHint', 'MapIdle', 'ListRow', 'ListHead', 'ListBox', 'Legend', 'List', 'ListHint', 'Prog', 'Status') {
         $TreeUI[$n] = $w.FindName($n)
     }
     Register-IdleBar $TreeUI.Prog
@@ -121,7 +136,7 @@ function Show-SpaceAnalyzer {
     # volumes branchés / retirés pendant que la fenêtre est ouverte (liste tenue à jour par le collecteur de l'Accueil)
     $TreeUI.DriveTimer = [Windows.Threading.DispatcherTimer]::new(); $TreeUI.DriveTimer.Interval = [TimeSpan]::FromSeconds(2)
     $TreeUI.DriveTimer.Add_Tick({ Update-TreeDrive }); $TreeUI.DriveTimer.Start()
-    $TreeUI.PathText.Text = $TreeUI.Target
+    Set-TreeTarget $TreeUI.Target
     $TreeUI.Pick.Add_Click({
         $f = Select-Folder 'Dossier à analyser' $TreeUI.Target $TreeUI.Win
         if ($f) { Set-TreeTarget $f }
@@ -148,7 +163,13 @@ function Show-SpaceAnalyzer {
             $Sync.TreeDelBg = @{ Path = $TreeUI.DelItem.Path; Size = $TreeUI.DelItem.Size; Recycle = [bool]$Sync.TreeDel.Recycle }
             $BgJobs['TreeDel'] = $TreeUI.DelJob; $TreeUI.DelJob = $null; $TreeUI.DelItem = $null
         }
-        $TreeUI.Win = $null; $TreeUI.CatKey = $null; [GC]::Collect()
+        # arbre de l'analyse libéré (avant : gardé par les blocs du plan et de la liste, la sélection et le dernier résultat,
+        # jusqu'à 300 Mo après un lecteur entier, jusqu'à la réouverture de la fenêtre) ; résultat d'une analyse abandonnée ignoré
+        $Sync.TreeTok = $null; $Sync.TreeResult = $null
+        foreach ($k in 'Map', 'List', 'Legend') { if ($TreeUI[$k]) { try { $TreeUI[$k].Children.Clear() } catch { Write-Ignored 'Espace disque (fermeture)' $_ } } }
+        foreach ($k in 'Sel', 'Press', 'RPress', 'Map', 'List', 'Legend', 'DriveBtns') { $TreeUI[$k] = $null }
+        $TreeUI.Win = $null; $TreeUI.CatKey = $null
+        try { Invoke-MemoryTrim } catch { [GC]::Collect() }
     })
     $w.Show()
 }
@@ -157,6 +178,27 @@ function Show-SpaceAnalyzer {
 function Set-TreeDriveLock($B, [bool]$Lock) {
     $B.IsHitTestVisible = -not $Lock; $B.Focusable = -not $Lock
     $B.Opacity = $(if ($Lock -and "$($B.Tag)" -ne 'on') { 0.5 } else { 1 })
+}
+# 2.0 b14 : tuile de volume (Espace disque, Fichiers en double) : icône, lettre et nom, jauge d'occupation (orange au-delà
+# de 90 %), espace libre. Bouton (Tag « on » = volume choisi, même style que les autres boutons à bascule)
+function Get-DriveFill([double]$Total, [double]$Free) { if ($Total -le 0) { return [double]0 }; [math]::Max([double]0, [math]::Min([double]1, ($Total - $Free) / $Total)) }
+function New-DriveTile($V) {
+    $b = [Windows.Controls.Button]::new(); $b.Style = $Window.FindResource('ActionBtn'); $b.Height = [double]::NaN; $b.Width = 220
+    $b.Padding = New-Thickness 12 9 12 10; $b.Margin = New-Thickness 0 0 8 8; $b.HorizontalContentAlignment = 'Stretch'
+    $g = [Windows.Controls.Grid]::new(); foreach ($w in 'Auto', '*') { $cd = [Windows.Controls.ColumnDefinition]::new(); if ($w -eq 'Auto') { $cd.Width = [Windows.GridLength]::Auto }; [void]$g.ColumnDefinitions.Add($cd) }
+    $ic = [Windows.Controls.TextBlock]::new(); $ic.Text = [string][char]$(if ($V.Rem) { 0xE88E } else { 0xEDA2 }); $ic.FontFamily = [Windows.Media.FontFamily]::new('Segoe Fluent Icons, Segoe MDL2 Assets'); $ic.FontSize = 20
+    $ic.VerticalAlignment = 'Center'; $ic.Margin = New-Thickness 0 0 10 0; $ic.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'HeadBrush'); [void]$g.Children.Add($ic)
+    $sp = [Windows.Controls.StackPanel]::new(); [Windows.Controls.Grid]::SetColumn($sp, 1)
+    $t = New-Text ('{0}  {1}' -f $V.Name.TrimEnd('\'), $(if ($V.Label) { $V.Label } elseif ($V.Rem) { 'Amovible' } else { 'Disque local' })); $t.FontWeight = [Windows.FontWeights]::SemiBold; $t.TextTrimming = 'CharacterEllipsis'
+    $f = Get-DriveFill $V.Total $V.Free
+    $bar = [Windows.Controls.Grid]::new(); $bar.Height = 5; $bar.Margin = New-Thickness 0 6 0 5
+    $tr = [Windows.Controls.Border]::new(); $tr.CornerRadius = [Windows.CornerRadius]::new(2.5); $tr.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'LineBrush')
+    $fl = [Windows.Controls.Border]::new(); $fl.CornerRadius = [Windows.CornerRadius]::new(2.5); $fl.HorizontalAlignment = 'Left'; $fl.Width = 160 * $f
+    $fl.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, $(if ($f -ge 0.9) { 'WarnFgBrush' } else { 'AccentBrush' }))
+    [void]$bar.Children.Add($tr); [void]$bar.Children.Add($fl)
+    $sub = New-Text ('{0} libres sur {1}' -f (Format-SizeUi $V.Free), (Format-SizeUi $V.Total)) 'Muted'
+    [void]$sp.Children.Add($t); [void]$sp.Children.Add($bar); [void]$sp.Children.Add($sub); [void]$g.Children.Add($sp)
+    $b.Content = $g; $b
 }
 function Update-TreeDrive {
     $vols = @($Sync.Vols)
@@ -167,13 +209,13 @@ function Update-TreeDrive {
             } catch {}
         })
     }
-    $sig = ($vols | ForEach-Object { "$($_.Name)|$($_.Label)|$($_.Total)" }) -join ','
+    # espace libre compris (au Mo près) : « X libres » à jour après une suppression (avant : figé tant que la fenêtre restait ouverte)
+    $sig = ($vols | ForEach-Object { "$($_.Name)|$($_.Label)|$($_.Total)|$([math]::Round([double]$_.Free / 1MB))" }) -join ','
     if ($sig -eq $TreeUI.DriveSig) { return }
     $TreeUI.DriveSig = $sig
     $TreeUI.Drives.Children.Clear(); $TreeUI.DriveBtns.Clear()
     foreach ($v in $vols) {
-        $b = New-Button ('{0}  {1}' -f $v.Name.TrimEnd('\'), $(if ($v.Label) { $v.Label } elseif ($v.Rem) { 'Amovible' } else { 'Disque local' }))
-        $b.Height = 30; $b.Padding = New-Thickness 10 0 10 0; $b.Margin = New-Thickness 0 0 6 0
+        $b = New-DriveTile $v
         $fr = Format-SizeUi $v.Free
         $b.ToolTip = '{0} sur {1}{2}' -f $(if ($v.Free -le 0) { 'Plein' } else { '{0} {1}' -f $fr, (Get-PluralOf $fr 'libre' 'libres') }), (Format-SizeUi $v.Total), $(if ($v.Rem) { '  ·  amovible' } else { '' })
         $b.DataContext = $v.Name; $b.Tag = $(if ($v.Name -eq $TreeUI.Target) { 'on' } else { '' }); Set-TreeDriveLock $b ([bool]($TreeUI.Job -or $TreeUI.DelJob))
@@ -188,6 +230,8 @@ function Update-TreeDrive {
 function Set-TreeTarget([string]$Path) {
     if ($TreeUI.Job -or $TreeUI.DelJob) { return }
     $TreeUI.Target = $Path; $TreeUI.PathText.Text = $Path
+    # 2.0 b22 : un seul bouton (en-tête), qui nomme sa cible (avant : « Analyser » en haut et « Analyser C: » au centre)
+    if ($TreeUI.Go) { $TreeUI.Go.Content = 'Analyser {0}' -f $(if ($Path.Length -le 3) { $Path.TrimEnd('\') } else { Split-Path $Path -Leaf }) }
     foreach ($b in $TreeUI.DriveBtns) { $b.Tag = $(if ($b.DataContext -eq $Path) { 'on' } else { '' }) }
 }
 # suppression en cours : pas d'analyse (avant : analyse lancée puis plus jamais suivie, fenêtre bloquée sur « Analyse en cours »)
@@ -202,7 +246,7 @@ function Start-TreeScan {
     $TreeUI.Legend.Children.Clear()
     $TreeUI.CatFilter.Clear(); $TreeUI.CatKey = $null
     # pendant l'analyse : message centré dans le plan et dans la liste
-    $TreeUI.MapHint.Text = 'Analyse en cours...'; $TreeUI.MapHint.Visibility = 'Visible'; $TreeUI.ListHint.Visibility = 'Visible'
+    $TreeUI.MapIdle.Visibility = 'Collapsed'; $TreeUI.ListHead.Visibility = 'Visible'; $TreeUI.ListBox.Visibility = 'Visible'; $TreeUI.ListRow.Height = [Windows.GridLength]::new(2, 'Star'); $TreeUI.ListRow.MinHeight = 140; $TreeUI.MapHint.Text = 'Analyse en cours...'; $TreeUI.MapHint.Visibility = 'Visible'; $TreeUI.ListHint.Visibility = 'Visible'
     $TreeUI.Go.Visibility = 'Collapsed'
     $TreeUI.Pick.IsEnabled = $false
     $TreeUI.Up.IsEnabled = $false
@@ -216,7 +260,7 @@ function Start-TreeScan {
     if ($TreeUI.Target.Length -le 3) {
         try { $di = [IO.DriveInfo]::new($TreeUI.Target); $TreeUI.Used = [double]($di.TotalSize - $di.TotalFreeSpace) } catch {}
     }
-    $Sync.TreePath = $TreeUI.Target; $Sync.TreeResult = $null
+    $Sync.TreePath = $TreeUI.Target; $Sync.TreeResult = $null; $Sync.TreeTok = [guid]::NewGuid().ToString()
     # annulation remise à zéro ici, avant le lancement (plus dans DirScan.Scan) : un clic sur Annuler pendant la préparation compte
     [_OlivM.DirScan]::Cancel = $false
     $TreeUI.Job = New-PsJob @'
@@ -228,7 +272,10 @@ try {
     if ("$($pd.MediaType)" -eq 'HDD') { $deg = 1 }
 } catch {}
 $Sync.TreeDegree = $deg
-$Sync.TreeResult = [_OlivM.DirScan]::Scan($Sync.TreePath, $deg)
+$tok = $Sync.TreeTok
+$res = [_OlivM.DirScan]::Scan($Sync.TreePath, $deg)
+# fenêtre fermée ou nouvelle analyse entre-temps : résultat abandonné (arbre libéré avec le runspace)
+if ($tok -and $Sync.TreeTok -eq $tok) { $Sync.TreeResult = $res }
 '@
     $TreeUI.Timer.Start()
     Write-UiLog "Analyse de l'espace disque : $($TreeUI.Target)"
@@ -402,9 +449,15 @@ function Start-TreeDelete($Item, [bool]$Recycle) {
     $TreeUI.Timer.Start()
 }
 # suppression terminée après la fermeture de l'analyseur : Journal, notification et rapport de session (plus d'arbre à mettre à jour)
+# fichiers mis à la corbeille (espace disque, doublons, restes) : tailles du nettoyage remesurées, ligne « Corbeilles » comprise
+# (avant : ancienne taille affichée), si une mesure a déjà été faite et qu'aucune n'est en cours
+function Request-CleanRemeasure {
+    Invoke-OutOfTick { if ($Sync.CleanScanAt -and $Sync.CleanScanDone -and -not $Sync.Running) { try { Start-CleanScan } catch { Write-Ignored 'Tailles du nettoyage' $_ } } }
+}
 $BgJobDone['TreeDel'] = {
     $d = $Sync.TreeDelBg; $r = $Sync.TreeDelResult; $Sync.TreeDelBg = $null
     if (-not $d) { return }
+    Request-CleanRemeasure
     if ($r -and -not $r.Exists) {
         Write-UiLog ('Supprimé : {0} ({1}).' -f $d.Path, (Format-SizeUi $d.Size)) 'OK'
         Show-Toast ('{0} : {1} libérés' -f $(if ($d.Recycle) { 'Mis à la corbeille' } else { 'Supprimé' }), (Format-SizeUi $d.Size))

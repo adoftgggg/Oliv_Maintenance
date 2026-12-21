@@ -71,7 +71,7 @@ $NavInfo = [ordered]@{
     Net   = @('Réseau', 'Réseau', 0xE968)
     Log   = @('Journal', 'Journal', 0xE81C)
 }
-$FontIcon = [Windows.Media.FontFamily]::new('Segoe MDL2 Assets')
+$FontIcon = [Windows.Media.FontFamily]::new('Segoe Fluent Icons, Segoe MDL2 Assets')
 function Set-TwoCol($Grid, $L, $R, [int]$Base, [bool]$Narrow, [bool]$Star) {
     if (-not $Grid -or -not $L -or -not $R) { return }
     if ($Narrow) {
@@ -79,9 +79,10 @@ function Set-TwoCol($Grid, $L, $R, [int]$Base, [bool]$Narrow, [bool]$Star) {
         $Grid.ColumnDefinitions[2].Width = [Windows.GridLength]::new(0)
         if ($Star) {
             $Grid.RowDefinitions.Clear()
+            # 2.0 : colonne de gauche (Nettoyage, action principale de la page) plus haute : 3/5 de la hauteur, avant 1/2
             foreach ($i in 1..2) {
                 $rd = [Windows.Controls.RowDefinition]::new()
-                $rd.Height = [Windows.GridLength]::new(1, [Windows.GridUnitType]::Star)
+                $rd.Height = [Windows.GridLength]::new($(if ($i -eq 1) { 3 } else { 2 }), [Windows.GridUnitType]::Star)
                 [void]$Grid.RowDefinitions.Add($rd)
             }
         } else {
@@ -106,16 +107,10 @@ function Set-TwoCol($Grid, $L, $R, [int]$Base, [bool]$Narrow, [bool]$Star) {
 # Pastille sur l'onglet : nombre de modifications sélectionnées mais pas encore appliquées dans cette page
 $TabBadges = @{}
 function New-TabContent([int]$Glyph, [string]$Text, [string]$Page) {
-    $sp = [Windows.Controls.StackPanel]::new(); $sp.Orientation = 'Horizontal'
-    $g = [Windows.Controls.TextBlock]::new(); $g.Text = [string][char]$Glyph; $g.FontFamily = $FontIcon; $g.FontSize = 14; $g.VerticalAlignment = 'Center'
-    [void]$sp.Children.Add($g)
-    if ($Text) {
-        $g.Margin = New-Thickness 0 0 8 0
-        $t = [Windows.Controls.TextBlock]::new()
-        $t.Text = $Text
-        $t.VerticalAlignment = 'Center'
-        [void]$sp.Children.Add($t)
-    }
+    # entrée de la barre latérale (2.0) : icône de 16 px, libellé, pastille collée à droite (avant : onglet horizontal)
+    $sp = [Windows.Controls.DockPanel]::new(); $sp.LastChildFill = $true
+    $g = [Windows.Controls.TextBlock]::new(); $g.Text = [string][char]$Glyph; $g.FontFamily = $FontIcon; $g.FontSize = 16; $g.VerticalAlignment = 'Center'
+    [Windows.Controls.DockPanel]::SetDock($g, 'Left'); [void]$sp.Children.Add($g)
     if ($Page) {
         $bd = [Windows.Controls.Border]::new()
         $bd.CornerRadius = [Windows.CornerRadius]::new(9)
@@ -130,7 +125,15 @@ function New-TabContent([int]$Glyph, [string]$Text, [string]$Page) {
         $bt.HorizontalAlignment = 'Center'
         $bt.VerticalAlignment = 'Center'
         $bt.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'OnAccentBrush')
-        $bd.Child = $bt; [void]$sp.Children.Add($bd); $TabBadges[$Page] = $bd
+        $bd.Child = $bt; [Windows.Controls.DockPanel]::SetDock($bd, 'Right'); [void]$sp.Children.Add($bd); $TabBadges[$Page] = $bd
+    }
+    if ($Text) {
+        $g.Margin = New-Thickness 0 0 12 0
+        $t = [Windows.Controls.TextBlock]::new()
+        $t.Text = $Text
+        $t.VerticalAlignment = 'Center'
+        $t.TextTrimming = 'CharacterEllipsis'
+        [void]$sp.Children.Add($t)
     }
     $sp
 }
@@ -141,10 +144,9 @@ function Get-PendingByPage {
     $perfSu = @($st | Where-Object { $_.Entry }).Count
     $persoTw = @($st | Where-Object { $_.Tweak -and $_.Tweak.Page -eq 'Perso' }).Count
     $secuTw = @($st | Where-Object { $_.Tweak -and $_.Tweak.Page -eq 'Secu' }).Count
-    $apx = @(Get-AppxChecked).Count
     $cl = $(if ($CleanUI -and $CleanUI.Count) { @(Get-CleanSelection).Count } else { 0 })
     @{ Perf = @{ N = $perfTw + $perfSu; D = @($(if ($perfTw) { '{0} {1}' -f $perfTw, (Get-Plural $perfTw 'réglage' 'réglages') }), $(if ($perfSu) { '{0} {1} au démarrage' -f $perfSu, (Get-Plural $perfSu 'application' 'applications') })) }
-       Perso = @{ N = $persoTw + $apx; D = @($(if ($persoTw) { '{0} {1}' -f $persoTw, (Get-Plural $persoTw 'réglage' 'réglages') }), $(if ($apx) { '{0} {1} à désinstaller' -f $apx, (Get-Plural $apx 'application' 'applications') })) }
+       Perso = @{ N = $persoTw; D = @($(if ($persoTw) { '{0} {1}' -f $persoTw, (Get-Plural $persoTw 'réglage' 'réglages') })) }
        Secu = @{ N = $secuTw; D = @($(if ($secuTw) { '{0} {1}' -f $secuTw, (Get-Plural $secuTw 'réglage' 'réglages') })) }
        Maint = @{ N = $cl; D = @($(if ($cl) { '{0} {1} de nettoyage' -f $cl, (Get-Plural $cl 'élément' 'éléments') })) } }
 }
@@ -165,76 +167,64 @@ function Update-TabBadge {
     # bouton du bas : détail de ce qui sera appliqué, page par page
     $Ui.RunBtn.ToolTip = $(if ($tip.Count) { "En attente d'application :`n" + ($tip -join "`n") } else { $null })
 }
-# Format des onglets : texte complet > compact > texte court > icône seule
+# Barre latérale (2.0) : 'full' = icône et libellé (212 px), 'icon' = icônes seules (60 px), libellé en info-bulle
+$SideWidth = @{ full = 212; icon = 60 }
 function Set-TabFormat([string]$Mode) {
+    if ($Mode -ne 'icon') { $Mode = 'full' }
     foreach ($p in $NavInfo.Keys) {
         $b = $Ui["Nav$p"]; $n = $NavInfo[$p]
         # raccourci affiché seulement s'il existe (Ctrl+1 à Ctrl+9 : 86-evenements.ps1)
         $ix = 1 + [array]::IndexOf([string[]]$PageNames, [string]$p)
         $b.ToolTip = $(if ($ix -ge 1 -and $ix -le 9) { '{0}  (Ctrl+{1})' -f $n[0], $ix } else { $n[0] }); $b.Width = [double]::NaN; $b.MinWidth = 0
-        switch ($Mode) {
-            'full'    { $b.FontSize = 14; $b.Content = New-TabContent $n[2] $n[0] $p; $b.Padding = New-Thickness 14 0 14 0 }
-            'compact' { $b.FontSize = 13; $b.Content = New-TabContent $n[2] $n[0] $p; $b.Padding = New-Thickness 10 0 10 0 }
-            'short'   { $b.FontSize = 13; $b.Content = New-TabContent $n[2] $n[1] $p; $b.Padding = New-Thickness 8 0 8 0 }
-            'icon'    { $b.FontSize = 14; $b.Content = New-TabContent $n[2] '' $p; $b.MinWidth = 46; $b.Padding = New-Thickness 6 0 6 0 }
-        }
+        if ($Mode -eq 'icon') { $b.Content = New-TabContent $n[2] '' $p; $b.Padding = New-Thickness 4 0 4 0; $b.HorizontalContentAlignment = 'Center' }
+        else { $b.Content = New-TabContent $n[2] $n[0] $p; $b.Padding = New-Thickness 14 0 12 0; $b.HorizontalContentAlignment = 'Stretch' }
     }
+    $Ui.SideBar.Width = $SideWidth[$Mode]
+    $Ui.SideBar.Child.Margin = $(if ($Mode -eq 'icon') { New-Thickness 8 4 8 12 } else { New-Thickness 10 4 10 12 })
+    $Ui.AppInfo.Visibility = $(if ($Mode -eq 'icon') { 'Collapsed' } else { 'Visible' })
+    $Ui.NavToggle.ToolTip = $(if ($Mode -eq 'icon') { 'Déplier le menu' } else { 'Replier le menu' })
 }
-# largeur réelle des onglets dans chaque format (mesurée une fois, + 24 px de marge pour les pastilles de modifications)
-function Get-TabWidth {
-    if ($Resp.TabW) { return $Resp.TabW }
-    $w = @{}
-    foreach ($m in 'full', 'compact', 'short', 'icon') {
-        Set-TabFormat $m
-        $Ui.TabStrip.Measure([Windows.Size]::new([double]::PositiveInfinity, [double]::PositiveInfinity))
-        $w[$m] = $Ui.TabStrip.DesiredSize.Width + 24
-    }
-    if ($Resp.Mode) { Set-TabFormat $Resp.Mode }
-    if ($w.full -gt 100) { $Resp.TabW = $w }
-    $w
-}
-# Choix du format : le plus large qui laisse au moins 220 px à la barre de recherche ; s'il n'y en a aucun, icônes seules
-# (et la recherche passe alors en icône). Ordre en élargissant : icônes + loupe > icônes + barre > texte court + barre >
-# compact + barre > texte complet + barre ; jamais de retour à la loupe en élargissant. Hystérésis de 16 px vers le haut.
-function Get-TabMode {
-    $hw = $Ui.HeaderBar.ActualWidth
-    if ($hw -le 0) {
-        $w = $Window.ActualWidth / $(if ($UiZoom -gt 0) { $UiZoom } else { 1 })
-        return $(if ($w -ge 1200) { 'full' } elseif ($w -ge 1000) { 'compact' } elseif ($w -ge 820) { 'short' } else { 'icon' })
-    }
-    $tw = Get-TabWidth
-    $stack = $Ui.ThemeBtn.Parent
-    $right = $stack.ActualWidth + $stack.Margin.Left + $stack.Margin.Right
-    if ($Ui.SearchIconBtn.Visibility -eq 'Visible') { $right -= $Ui.SearchIconBtn.ActualWidth }
-    $order = 'full', 'compact', 'short', 'icon'
-    $cur = [array]::IndexOf([string[]]$order, [string]$Resp.Mode)
-    for ($i = 0; $i -lt $order.Count; $i++) {
-        $m = $order[$i]; $hy = $(if ($cur -ge 0 -and $i -lt $cur) { 16 } else { 0 })
-        if ($tw[$m] + $right + 220 + $hy -le $hw) { return $m }
-    }
-    'icon'
-}
-# nombre de colonnes selon la largeur utile : largeur de la fenêtre divisée par le zoom de l'interface (avant : largeur
-# brute, à 130 % les pages gardaient 2 ou 3 colonnes serrées et des textes coupés). Info3 : Accueil sur 3 colonnes ;
-# Cols : Maintenance, Système, Personnalisation, Outils sur 2 colonnes ; Secu : colonnes de Sécurité (1 à 3)
-function Get-ResponsiveLayout([double]$Width, [double]$Zoom) {
-    if ($Zoom -le 0) { $Zoom = 1 }
+# format de la barre latérale : choix mémorisé (bouton menu de la barre de titre), sinon selon la largeur utile (dépliée
+# à partir de 1000 px, zoom compris ; hystérésis de 40 px pour ne pas basculer en boucle au bord)
+function Get-TabMode([double]$Width = -1, [double]$Zoom = -1, [string]$Fold = $Resp.Fold, [string]$Cur = $Resp.Mode) {
+    if ($Fold -in 'full', 'icon') { return $Fold }
+    if ($Width -lt 0) { $Width = $Window.ActualWidth }
+    if ($Zoom -le 0) { $Zoom = $(if ($UiZoom -gt 0) { $UiZoom } else { 1 }) }
     $w = $Width / $Zoom
-    @{ W = $w; Info3 = $w -ge 1150; Cols = $(if ($w -ge 1100) { 'two' } else { 'one' }); Secu = $(if ($w -ge 1450) { 3 } elseif ($w -ge 1100) { 2 } else { 1 }) }
+    if ($w -le 0) { return 'full' }
+    $lim = $(if ($Cur -eq 'icon') { 1040 } else { 1000 })
+    $(if ($w -ge $lim) { 'full' } else { 'icon' })
+}
+# bouton menu : bascule dépliée / icônes, mémorisée (HKCU\Software\Oliv_Maintenance\Affichage, valeur Menu)
+function Switch-SideBar {
+    $Resp.Fold = $(if ($Resp.Mode -eq 'icon') { 'full' } else { 'icon' })
+    try { $k = Open-RegKey $OvRegKey $true $true; try { $k.SetValue('Menu', $Resp.Fold) } finally { $k.Close() } } catch { Write-Ignored 'Format du menu' $_ }
+    Update-Responsive
+}
+# nombre de colonnes selon la largeur utile : largeur de la fenêtre divisée par le zoom de l'interface, moins la barre
+# latérale (2.0). Info3 : Accueil sur 3 colonnes ; Cols : Maintenance, Système, Personnalisation, Périphériques sur 2
+# colonnes ; Secu : colonnes de Sécurité (1 à 3)
+function Get-ResponsiveLayout([double]$Width, [double]$Zoom, [double]$Side = 0) {
+    if ($Zoom -le 0) { $Zoom = 1 }
+    $w = $Width / $Zoom - $Side
+    @{ W = $w; Info3 = $w -ge 960; Cols = $(if ($w -ge 900) { 'two' } else { 'one' }); Secu = $(if ($w -ge 1240) { 3 } elseif ($w -ge 900) { 2 } else { 1 }) }
 }
 function Update-Responsive {
-    $lay = Get-ResponsiveLayout $Window.ActualWidth $UiZoom
-    $w = $lay.W
-    if (-not $w) { return }
     $mode = Get-TabMode
+    $lay = Get-ResponsiveLayout $Window.ActualWidth $UiZoom $SideWidth[$mode]
+    $w = $lay.W
+    if ($w -le 0) { return }
     if ($mode -ne $Resp.Mode) {
-        # changement de format des onglets (texte complet / court / icône) : nouveau contenu en fondu, sans saut brutal
+        # changement de format de la barre latérale (dépliée / icônes) : nouveau contenu en fondu, sans saut brutal
         if ($Resp.Mode) { Start-Transition $Ui.TabStrip -From 0.2 -Ms 220 }
         $Resp.Mode = $mode
-        $Resp.Short = $mode -in 'short', 'icon'
         Set-TabFormat $mode
-        $Ui.RunBtn.MinWidth      = $(if ($Resp.Short) { 110 } else { 220 })
-        # largeur du champ de recherche : place réellement libre dans l'en-tête (Update-SearchLayout, après mise en page)
+    }
+    # zone de contenu étroite : libellés courts des boutons du bas
+    $short = $w -lt 760
+    if ($short -ne $Resp.Short -or -not $Resp.ShortSet) {
+        $Resp.Short = $short; $Resp.ShortSet = $true
+        $Ui.RunBtn.MinWidth      = $(if ($Resp.Short) { 110 } else { 200 })
         $Ui.OpenLogDir.Content   = $(if ($Resp.Short) { 'Journaux' } else { 'Dossier des journaux' })
         Update-ApplyButton
     }
@@ -244,7 +234,7 @@ function Update-Responsive {
     if ($cols -ne $Resp.Cols) {
         $Resp.Cols = $cols
         $one = $cols -eq 'one'
-        Set-TwoCol $Ui.PageMaint $Ui.MaintLeft $Ui.MaintRight 0 $one $true
+        Set-TwoCol $Ui.MaintGrid $Ui.MaintLeft $Ui.MaintRight 0 $one $false
         Set-TwoCol $Ui.PerfLeft.Parent $Ui.PerfLeft $Ui.PerfRight 0 $one $false
         Set-TwoCol $Ui.PersoLeft.Parent $Ui.PersoLeft $Ui.PersoRight 0 $one $false
         Set-TwoCol $Ui.HwLeft.Parent $Ui.HwLeft $Ui.HwRight 0 $one $false
@@ -269,6 +259,12 @@ function Set-InfoLayout([bool]$Three) {
     }
 }
 $Window.Add_SizeChanged({ Update-Responsive })
+# Dépannage (Maintenance) : cartes de 300 px au moins, 4 colonnes au plus (marge négative de 12 de la grille comprise)
+function Get-FixColumn([double]$Width) { [int][math]::Max([double]1, [math]::Min([double]4, [math]::Floor($Width / 312))) }
+$Ui.FixGrid.Add_SizeChanged({ param($s, $e) $n = Get-FixColumn $e.NewSize.Width; if ($s.Columns -ne $n) { $s.Columns = $n } })
+# format de la barre latérale choisi par l'utilisateur (bouton menu), sinon automatique
+$Resp.Fold = "$(Get-RegValue $OvRegKey 'Menu')"
+$Ui.NavToggle.Add_Click({ Switch-SideBar })
 $Window.Add_SizeChanged({ if ($Window.WindowState -eq 'Maximized') { $Ui.RootBorder.Margin = Get-MaxOverhang } })
 $Window.Add_LocationChanged({ if ($Window.WindowState -eq 'Maximized') { $Ui.RootBorder.Margin = Get-MaxOverhang } })
 

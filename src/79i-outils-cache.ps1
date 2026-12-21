@@ -67,7 +67,7 @@ function Start-LicRead($Act) {
     Start-BgJob 'Lic' $LicScript
 }
 function Start-WifiRead {
-    if ($BgJobs.ContainsKey('Wifi')) { return }
+    if (-not $ToolsUI.WifiBody -or $BgJobs.ContainsKey('Wifi')) { return }
     if (-not (Show-ToolCache 'Wifi')) { $ToolsUI.WifiBody.Children.Clear(); $t = New-Text 'Lecture des réseaux enregistrés...' 'Muted'; $t.Margin = New-Thickness 38 0 10 12; [void]$ToolsUI.WifiBody.Children.Add($t) }
     $Sync.Wifi = $null; Start-BgJob 'Wifi' $WifiScript
 }
@@ -79,5 +79,5 @@ function Start-AccRead {
 # fin des lectures : résultat affiché (comme avant) puis enregistré
 $ToolCacheDone = @{ Lic = $BgJobDone['Lic']; Wifi = $BgJobDone['Wifi']; Acc = $BgJobDone['Acc'] }
 $BgJobDone['Lic'] = { $r = $Sync.Lic; $ToolsUI.LicBody.IsEnabled = $true; $ToolCache.Lic.Fresh = $true; & $ToolCacheDone.Lic; Save-ToolCache 'Lic' $r }
-$BgJobDone['Wifi'] = { $ToolsUI.WifiBody.IsEnabled = $true; $ToolCache.Wifi.Fresh = $true; & $ToolCacheDone.Wifi; Save-ToolCache 'Wifi' $Sync.Wifi }
+$BgJobDone['Wifi'] = { if (-not $ToolsUI.WifiBody) { return }; $ToolsUI.WifiBody.IsEnabled = $true; $ToolCache.Wifi.Fresh = $true; & $ToolCacheDone.Wifi; Save-ToolCache 'Wifi' $Sync.Wifi }
 $BgJobDone['Acc'] = { $ToolsUI.AccBody.IsEnabled = $true; $ToolCache.Acc.Fresh = $true; & $ToolCacheDone.Acc; Save-ToolCache 'Acc' $Sync.Acc }

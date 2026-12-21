@@ -28,10 +28,11 @@ try {
             try {
                 $d = $t.Definition; $au = Get-Ind "$($d.RegistrationInfo.Author)"
                 $act = @(foreach ($a in $d.Actions) { if ($a.Type -eq 0) { ('{0} {1}' -f $a.Path, $a.Arguments).Trim() } elseif ($a.Type -eq 5) { 'Objet COM ' + $a.ClassId } else { 'Action de type ' + $a.Type } })
+                # tâche jamais lancée : le Planificateur renvoie le 30/11/1999 (avant : seuil 1900, date affichée telle quelle)
                 $last = [DateTime]$t.LastRunTime; $next = [DateTime]$t.NextRunTime
                 $items.Add([pscustomobject]@{
                     Key = "$($t.Path)"; Name = "$($t.Name)"; Folder = "$($f.Path)"; State = [int]$t.State; Enabled = [bool]$t.Enabled
-                    Last = $(if ($last.Year -gt 1900) { $last.ToString('o') } else { $null }); Next = $(if ($next.Year -gt 1900) { $next.ToString('o') } else { $null }); Res = [int]$t.LastTaskResult
+                    Last = $(if ($last.Year -ge 2000) { $last.ToString('o') } else { $null }); Next = $(if ($next.Year -ge 2000) { $next.ToString('o') } else { $null }); Res = [int]$t.LastTaskResult
                     Author = $au; Desc = (Get-Ind "$($d.RegistrationInfo.Description)"); Act = ($act -join "`n")
                     Ms = "$($f.Path)" -like '\Microsoft*' -or $au -match '^Microsoft'
                 })
@@ -45,7 +46,25 @@ $TskActScript = @'
 $a = $Sync.TskActReq; $r = @{ Key = $a.Key; Op = $a.Op; Ok = $false; Msg = '' }
 try {
     $svc = New-Object -ComObject Schedule.Service; $svc.Connect()
+    # restauration : définition relue depuis la copie XML, enregistrée sous son nom d'origine (jamais par-dessus une tâche
+    # existante : 2 = création seulement) avec le mode d'ouverture de session qu'elle déclare
+    if ($a.Op -eq 'restore') {
+        $def = $svc.NewTask(0); $def.XmlText = [IO.File]::ReadAllText($a.Bak)
+        $fo = $svc.GetFolder('\')
+        if ($a.Folder -ne '\') { try { $fo = $svc.GetFolder($a.Folder) } catch { $fo = $svc.GetFolder('\').CreateFolder($a.Folder.TrimStart('\'), $null) } }
+        [void]$fo.RegisterTaskDefinition($a.Name, $def, 2, $null, $null, $def.Principal.LogonType, $null)
+        $r.Ok = $true; $Sync.TskActRes = $r; return
+    }
     $t = $svc.GetFolder($a.Folder).GetTask($a.Name)
+    # suppression : copie de la définition (XML, avec dossier et nom dans un fichier .json voisin) écrite avant, rien supprimé
+    # si elle échoue ; tâche restaurable ensuite (bouton « Tâches supprimées »)
+    if ($a.Op -eq 'delete') {
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($a.Bak))
+        [IO.File]::WriteAllText($a.Bak, $t.Xml, [Text.Encoding]::Unicode)
+        [IO.File]::WriteAllText([IO.Path]::ChangeExtension($a.Bak, '.json'), (ConvertTo-Json -InputObject @{ Folder = $a.Folder; Name = $a.Name; Date = (Get-Date).ToString('o') }), [Text.UTF8Encoding]::new($false))
+        $svc.GetFolder($a.Folder).DeleteTask($a.Name, 0)
+        $r.Ok = $true; $Sync.TskActRes = $r; return
+    }
     switch ($a.Op) {
         'run' { [void]$t.Run($null) }
         'stop' { $t.Stop(0) }
@@ -55,11 +74,11 @@ try {
     if ($a.Op -eq 'run') { Start-Sleep -Milliseconds 800 }
     $r.State = [int]$t.State; $r.Enabled = [bool]$t.Enabled; $r.Res = [int]$t.LastTaskResult
     $l = [DateTime]$t.LastRunTime; $n = [DateTime]$t.NextRunTime
-    $r.Last = $(if ($l.Year -gt 1900) { $l } else { $null }); $r.Next = $(if ($n.Year -gt 1900) { $n } else { $null })
+    $r.Last = $(if ($l.Year -ge 2000) { $l } else { $null }); $r.Next = $(if ($n.Year -ge 2000) { $n } else { $null })
     $r.Ok = $true
 } catch {
     $e = $_.Exception; while ($e.InnerException) { $e = $e.InnerException }
-    $r.Msg = $(if ($e.HResult -eq -2147024891) { 'accès refusé (tâche protégée par Windows)' } else { $e.Message })
+    $r.Msg = $(if ($e.HResult -eq -2147024891) { 'accès refusé (tâche protégée par Windows)' } elseif ($e.HResult -eq -2147024713) { 'une tâche du même nom existe déjà (recréée par son logiciel ?) : la supprimer d''abord pour restaurer la copie' } elseif ($e.HResult -eq -2147024894) { 'tâche introuvable (déjà supprimée ?) : actualiser la liste' } else { $e.Message })
 }
 $Sync.TskActRes = $r
 '@
@@ -87,9 +106,32 @@ $BgJobDone['TskRead'] = {
     Update-TskFilter
     Save-ListCache 'taches' $TskUI.Data $TskUI.Stamp
 }
+# construction par tranches de 40 lignes, comme les services (avant : 150 à 250 lignes d'un bloc sur le fil de
+# l'interface, à l'ouverture de l'onglet et à chaque relecture) : la 1re tout de suite, la suite en priorité Background ;
+# une nouvelle construction annule la précédente (numéro de génération). Tri et compteurs une fois la liste complète.
 function Update-TskList {
+    $TskUI.Gen = 1 + [int]$TskUI.Gen
     $Ui.TskList.Children.Clear(); $TskUI.Rows = @{}
-    foreach ($t in @($TskUI.Data | Where-Object { $_ })) { [void]$Ui.TskList.Children.Add((New-TskRow $t)) }
+    $TskUI.Pending = [Collections.Generic.Queue[object]]::new()
+    foreach ($t in @($TskUI.Data)) { if ($t) { $TskUI.Pending.Enqueue($t) } }
+    Add-TskRowChunk $TskUI.Gen
+}
+function Add-TskRowChunk([int]$Gen) {
+    if ($Gen -ne $TskUI.Gen -or -not $TskUI.Pending) { return }
+    $q = "$($Ui.TskFind.Text)".Trim() -replace '[\[\]\*\?]', ''
+    $n = 0
+    while ($TskUI.Pending.Count -and $n -lt 40) {
+        $t = $TskUI.Pending.Dequeue(); $row = New-TskRow $t
+        # filtre et recherche en cours appliqués dès la construction
+        $row.Visibility = $(if (Test-TskVisible $t $q) { 'Visible' } else { 'Collapsed' })
+        [void]$Ui.TskList.Children.Add($row); $n++
+    }
+    if ($TskUI.Pending.Count) {
+        if (-not $TskUI.Busy -and -not $TskUI.Reading) { $Ui.TskStatus.Text = 'Affichage des tâches... ({0} sur {1})' -f $TskUI.Rows.Count, @($TskUI.Data).Count }
+        [void]$Window.Dispatcher.BeginInvoke([Action[object]]{ param($g) try { Add-TskRowChunk $g } catch { $TskUI.Pending = $null; Write-Ignored 'Liste des tâches planifiées' $_ } }, [Windows.Threading.DispatcherPriority]::Background, [object]$Gen)
+        return
+    }
+    $TskUI.Pending = $null
     Set-TskOrder
     Update-TskFilter
 }
@@ -129,9 +171,11 @@ function Get-TskLevel($T) {
     if ($T.Ms) { return @{ L = 'Windows'; B = 'MutedBrush'; T = 'Tâche de Windows : à laisser telle quelle sauf besoin précis.' } }
     @{ L = 'Logiciel'; B = 'AccentBrush'; T = 'Créée par un logiciel (auteur : ' + $(if ($T.Author) { $T.Author } else { 'inconnu' }) + ') : souvent sa recherche de mises à jour ; désactivable si le logiciel ne sert plus ou se met à jour autrement.' }
 }
+# colonnes des tâches : celles des services, colonne des boutons élargie pour « Supprimer » (icône)
+$TskColW = @(-2, 110, 100, 130, 0, 240)
 function New-TskRow($T) {
     $b = [Windows.Controls.Border]::new(); $b.Style = $Window.FindResource('SvcRow'); $b.Padding = New-Thickness 10 5 6 5; $b.DataContext = $T
-    $g = [Windows.Controls.Grid]::new(); foreach ($w in $SvcColW) { [void]$g.ColumnDefinitions.Add((New-SvcCol $w)) }
+    $g = [Windows.Controls.Grid]::new(); foreach ($w in $TskColW) { [void]$g.ColumnDefinitions.Add((New-SvcCol $w)) }
     $np = [Windows.Controls.StackPanel]::new(); $np.Margin = New-Thickness 0 0 10 0; $np.VerticalAlignment = 'Center'
     $t1 = New-Text $T.Name; $t1.FontWeight = [Windows.FontWeights]::SemiBold; $t1.TextTrimming = 'CharacterEllipsis'; $t1.TextWrapping = 'NoWrap'
     $help = (@($T.Desc, $(if ($T.Author) { 'Auteur : ' + $T.Author }), $(if ($T.Act) { "Action :`n" + $T.Act })) | Where-Object { $_ }) -join "`n`n"
@@ -151,9 +195,13 @@ function New-TskRow($T) {
     foreach ($x in $b1, $b2) { $x.Width = 98; $x.MinWidth = 0; $x.Height = 28; $x.Padding = New-Thickness 6 0 6 0; $x.Margin = New-Thickness 4 0 0 0; $x.Tag = $T.Key; [void]$bp.Children.Add($x) }
     $b1.Add_Click({ param($s, $e) Invoke-TskAction "$($s.Tag)" "$($s.DataContext)" })
     $b2.Add_Click({ param($s, $e) Invoke-TskAction "$($s.Tag)" "$($s.DataContext)" })
+    # suppression : tâches des logiciels seulement (dossier \Microsoft et tâches de Microsoft : désactivables, jamais
+    # supprimées, Windows en dépend ou les recrée) ; place gardée sinon, boutons alignés d'une ligne à l'autre
+    $b3 = New-ToolIconButton 0xE74D 'Supprimer la tâche (copie gardée, restaurable)' $T.Key { param($s, $e) Invoke-TskAction "$($s.Tag)" 'delete' }
+    $b3.Margin = New-Thickness 4 0 0 0; $b3.Visibility = $(if ($T.Ms) { 'Hidden' } else { 'Visible' }); [void]$bp.Children.Add($b3)
     [Windows.Controls.Grid]::SetColumn($bp, 5); [void]$g.Children.Add($bp)
     $b.Child = $g
-    $TskUI.Rows[$T.Key] = @{ Row = $b; Dot = $dot; State = $st; L1 = $l1; L2 = $l2; Next = $nx; B1 = $b1; B2 = $b2; Level = $lv }
+    $TskUI.Rows[$T.Key] = @{ Row = $b; Dot = $dot; State = $st; L1 = $l1; L2 = $l2; Next = $nx; B1 = $b1; B2 = $b2; B3 = $b3; Level = $lv }
     Set-TskRowLook $T.Key
     $b
 }
@@ -171,14 +219,19 @@ function Set-TskRowLook([string]$Key) {
     $r.B1.ToolTip = $(if (-not $run -and -not $T.Enabled) { 'Tâche désactivée : l''activer d''abord' } else { $null })
     $r.B2.DataContext = $(if ($T.Enabled) { 'disable' } else { 'enable' }); $r.B2.Content = $(if ($T.Enabled) { 'Désactiver' } else { 'Activer' })
     $r.B2.IsEnabled = -not $busy
+    if ($r.B3) { $r.B3.IsEnabled = -not $busy -and -not $run; $r.B3.ToolTip = $(if ($run) { 'Tâche en cours : l''arrêter d''abord' } else { 'Supprimer la tâche (copie gardée, restaurable)' }) }
+}
+# tâche visible avec la vue (éditeurs, Microsoft, toutes ; actives seulement) et la recherche en cours
+function Test-TskVisible($T, [string]$Q) {
+    -not (($TskUI.Scope -eq 'Other' -and $T.Ms) -or ($TskUI.Scope -eq 'Ms' -and -not $T.Ms) -or ($TskUI.RunOnly -and -not $T.Enabled)) -and
+        (-not $Q -or (Test-TextHas "$($T.Name)" $Q) -or (Test-TextHas "$($T.Folder)" $Q) -or (Test-TextHas "$($T.Author)" $Q) -or (Test-TextHas "$($T.Act)" $Q))
 }
 function Update-TskFilter {
     $d = @($TskUI.Data | Where-Object { $_ -and $_.Key }); $q = "$($Ui.TskFind.Text)".Trim() -replace '[\[\]\*\?]', ''
     $n = 0
     foreach ($t in $d) {
         $r = $TskUI.Rows[$t.Key]; if (-not $r) { continue }
-        $v = -not (($TskUI.Scope -eq 'Other' -and $t.Ms) -or ($TskUI.Scope -eq 'Ms' -and -not $t.Ms) -or ($TskUI.RunOnly -and -not $t.Enabled)) -and
-            (-not $q -or (Test-TextHas "$($t.Name)" $q) -or (Test-TextHas "$($t.Folder)" $q) -or (Test-TextHas "$($t.Author)" $q) -or (Test-TextHas "$($t.Act)" $q))
+        $v = Test-TskVisible $t $q
         $r.Row.Visibility = $(if ($v) { 'Visible' } else { 'Collapsed' }); if ($v) { $n++ }
     }
     $ms = @($d | Where-Object { $_.Ms }).Count
@@ -186,8 +239,8 @@ function Update-TskFilter {
     foreach ($p in @(@($Ui.TskFOther, 'Other'), @($Ui.TskFMs, 'Ms'), @($Ui.TskFAll, 'All'))) { $p[0].Tag = $(if ($p[1] -eq $TskUI.Scope) { 'on' } else { '' }) }
     $Ui.TskFRun.Tag = $(if ($TskUI.RunOnly) { 'on' } else { '' })
     $Ui.TskEmpty.Text = $(if ($n) { '' } elseif ($q) { 'Aucune tâche pour cette recherche.' } else { 'Aucune tâche dans cette vue.' })
-    $Ui.TskEmpty.Visibility = $(if ($n) { 'Collapsed' } else { 'Visible' })
-    if (-not $TskUI.Busy -and -not $TskUI.Reading) {
+    $Ui.TskEmpty.Visibility = $(if ($n -or $TskUI.Pending) { 'Collapsed' } else { 'Visible' })
+    if (-not $TskUI.Busy -and -not $TskUI.Reading -and -not $TskUI.Pending) {
         $off = @($d | Where-Object { -not $_.Enabled }).Count
         $Ui.TskStatus.Text = '{0} {1} sur {2}  ·  {3} {4}  ·  lu {5}  ·  détail (auteur, programme lancé) au survol' -f $n, (Get-Plural $n 'tâche affichée' 'tâches affichées'), $d.Count, $off, (Get-Plural $off 'désactivée' 'désactivées'), (Format-Age $TskUI.Stamp)
     }
@@ -204,25 +257,93 @@ function Invoke-TskAction([string]$Key, [string]$Op) {
     }
     elseif ($Op -eq 'disable' -and -not (Confirm-Action ((("Désactiver la tâche « {0} » ({1}) ?`n`nElle ne se lance plus, ni à l'heure prévue ni sur événement. Réactivable ici." -f $T.Name, $T.Folder)) + $warn))) { return }
     if ($Op -eq 'stop' -and -not (Confirm-Action ('Arrêter la tâche « {0} » en cours ?' -f $T.Name))) { return }
-    $TskUI.Busy = @{ Key = $Key; Op = $Op; Name = $T.Name; T0 = [DateTime]::Now }
-    $Sync.TskActReq = @{ Key = $Key; Op = $Op; Folder = $T.Folder; Name = $T.Name }; $Sync.TskActRes = $null
-    foreach ($k in @($TskUI.Rows.Keys)) { $TskUI.Rows[$k].B1.IsEnabled = $false; $TskUI.Rows[$k].B2.IsEnabled = $false }
-    $Ui.TskRefresh.IsEnabled = $false; $Ui.TskProg.Visibility = 'Visible'
-    $Ui.TskStatus.Text = '{0} de « {1} »...' -f $(switch ($Op) { 'run' { 'Lancement' } 'stop' { 'Arrêt' } 'disable' { 'Désactivation' } default { 'Activation' } }), $T.Name
+    $bak = $null
+    if ($Op -eq 'delete') {
+        if ($T.Ms) { return }
+        $why = $(if ($r.Level.L -eq 'À garder') { "`n`n" + $r.Level.T } else { '' })
+        $msg = "Supprimer la tâche « {0} » ({1}) ?{2}`n`nLe logiciel qui l'a créée peut la recréer à sa prochaine installation ou mise à jour. Une copie est gardée : restaurable ici avec le bouton « Tâches supprimées »." -f $T.Name, $T.Folder, $why
+        if ((Show-Dialog $msg 'Warn' @(@{ T = 'Annuler'; V = $false; D = $true; C = $true }, @{ T = 'Supprimer'; V = $true; S = 'WarnBtn' })) -ne $true) { return }
+        $bak = Join-Path (Get-LogPath 'TachesSuppr') ('{0:yyyyMMdd-HHmmss-fff}_{1}.xml' -f (Get-Date), ($T.Name -replace '[\\/:*?"<>|]', '_'))
+    }
+    Start-TskAct @{ Key = $Key; Op = $Op; Folder = $T.Folder; Name = $T.Name; Bak = $bak }
+}
+# action lancée en tâche de fond (boutons bloqués jusqu'au résultat)
+# état, résultat et dates d'une ligne (action terminée, suivi d'une tâche en cours)
+function Set-TskRowState($Row, $R) {
+    $o = $Row.Row.DataContext; $o.State = $R.State; $o.Enabled = $R.Enabled; $o.Res = $R.Res
+    $o.Last = $(if ($R.Last) { ([DateTime]$R.Last).ToString('o') } else { $null }); $o.Next = $(if ($R.Next) { ([DateTime]$R.Next).ToString('o') } else { $null })
+}
+# suivi d'une tâche lancée : état relu en tâche de fond toutes les 5 s, 10 min au plus, jusqu'à ce qu'elle ne tourne plus
+$TskPollScript = @'
+$q = $Sync.TskPoll
+try {
+    $svc = New-Object -ComObject Schedule.Service; $svc.Connect()
+    $t = $svc.GetFolder($q.Folder).GetTask($q.Name)
+    $q.State = [int]$t.State; $q.Enabled = [bool]$t.Enabled; $q.Res = [int]$t.LastTaskResult
+    $l = [DateTime]$t.LastRunTime; $n = [DateTime]$t.NextRunTime
+    $q.Last = $(if ($l.Year -ge 2000) { $l } else { $null }); $q.Next = $(if ($n.Year -ge 2000) { $n } else { $null })
+} catch { $q.Err = $true }
+$q.Done = $true
+'@
+function Watch-TskRun([string]$Key, [string]$Folder, [string]$Name) {
+    $TskUI.Poll = @{ Key = $Key; Folder = $Folder; Name = $Name; Until = [DateTime]::Now.AddMinutes(10); Job = $null }
+    if (-not $TskUI.PollTimer) {
+        $TskUI.PollTimer = [Windows.Threading.DispatcherTimer]::new(); $TskUI.PollTimer.Interval = [TimeSpan]::FromSeconds(5)
+        $TskUI.PollTimer.Add_Tick({ try { Update-TskRunPoll } catch { $TskUI.PollTimer.Stop(); Write-Ignored 'Suivi de la tâche lancée' $_ } })
+    }
+    $TskUI.PollTimer.Start()
+}
+function Update-TskRunPoll {
+    $p = $TskUI.Poll; if (-not $p) { $TskUI.PollTimer.Stop(); return }
+    if ($p.Job) {
+        if (-not $p.Job.Handle.IsCompleted) { return }
+        try { [void]$p.Job.PS.EndInvoke($p.Job.Handle) } catch { Write-Ignored 'Suivi de la tâche lancée' $_ }
+        try { $p.Job.PS.Dispose() } catch { $null = $_ }
+        $p.Job = $null; $q = $Sync.TskPoll
+        $row = $TskUI.Rows[$p.Key]
+        if ($q -and -not $q.Err -and $row -and -not $TskUI.Busy -and -not $TskUI.Reading) { Set-TskRowState $row $q; Set-TskRowLook $p.Key; Update-TskFilter }
+        if (-not $q -or $q.Err -or $q.State -ne 4 -or -not $row -or [DateTime]::Now -gt $p.Until) { $TskUI.Poll = $null; $TskUI.PollTimer.Stop() }
+        return
+    }
+    if ($TskUI.Busy -or $TskUI.Reading) { return }
+    $Sync.TskPoll = [hashtable]::Synchronized(@{ Folder = $p.Folder; Name = $p.Name; Done = $false })
+    $p.Job = New-PsJob $TskPollScript
+}
+function Start-TskAct($Req) {
+    $TskUI.Busy = @{ Key = $Req.Key; Op = $Req.Op; Name = $Req.Name; Bak = $Req.Bak; T0 = [DateTime]::Now }
+    $Sync.TskActReq = $Req; $Sync.TskActRes = $null
+    foreach ($k in @($TskUI.Rows.Keys)) { $TskUI.Rows[$k].B1.IsEnabled = $false; $TskUI.Rows[$k].B2.IsEnabled = $false; if ($TskUI.Rows[$k].B3) { $TskUI.Rows[$k].B3.IsEnabled = $false } }
+    $Ui.TskRefresh.IsEnabled = $false; $Ui.TskRestore.IsEnabled = $false; $Ui.TskProg.Visibility = 'Visible'
+    $Ui.TskStatus.Text = '{0} de « {1} »...' -f $(switch ($Req.Op) { 'run' { 'Lancement' } 'stop' { 'Arrêt' } 'disable' { 'Désactivation' } 'delete' { 'Suppression' } 'restore' { 'Restauration' } default { 'Activation' } }), $Req.Name
     Start-BgJob 'TskAct' $TskActScript
 }
 $BgJobDone['TskAct'] = {
     $b = $TskUI.Busy; $TskUI.Busy = $null
-    $Ui.TskProg.Visibility = 'Collapsed'; $Ui.TskRefresh.IsEnabled = $true
+    $Ui.TskProg.Visibility = 'Collapsed'; $Ui.TskRefresh.IsEnabled = $true; $Ui.TskRestore.IsEnabled = $true
     $r = $Sync.TskActRes
     # tâche de fond terminée sans résultat (runspace en erreur) : échec affiché (avant : état « en cours » effacé sans message)
     if ($b -and -not $r) { $r = @{ Ok = $false; Msg = 'action interrompue sans résultat (tâche de fond en erreur)' } }
     if ($b -and $r) {
         $row = $TskUI.Rows[$b.Key]
-        $v = $(switch ($b.Op) { 'run' { 'lancée' } 'stop' { 'arrêtée' } 'disable' { 'désactivée' } default { 'activée' } })
-        if ($r.Ok) {
-            if ($row) { $o = $row.Row.DataContext; $o.State = $r.State; $o.Enabled = $r.Enabled; $o.Res = $r.Res; $o.Last = $(if ($r.Last) { ([DateTime]$r.Last).ToString('o') } else { $null }); $o.Next = $(if ($r.Next) { ([DateTime]$r.Next).ToString('o') } else { $null }) }
+        $v = $(switch ($b.Op) { 'run' { 'lancée' } 'stop' { 'arrêtée' } 'disable' { 'désactivée' } 'delete' { 'supprimée' } 'restore' { 'restaurée' } default { 'activée' } })
+        if ($r.Ok -and $b.Op -eq 'delete') {
+            # ligne retirée de la liste et du cache ; copie indiquée au Journal
+            if ($row) { [void]$Ui.TskList.Children.Remove($row.Row); $TskUI.Rows.Remove($b.Key) }
+            $TskUI.Data = @($TskUI.Data | Where-Object { $_ -and "$($_.Key)" -ne $b.Key })
+            try { Save-ListCache 'taches' $TskUI.Data $TskUI.Stamp } catch { Write-Ignored 'Liste des tâches (cache)' $_ }
+            Write-UiLog ('Tâche planifiée « {0} » supprimée (copie : {1}).' -f $b.Name, $b.Bak) 'OK'; Add-SessionEvent 'Réglages' ('Tâche ' + $b.Name) 'supprimée' 'ok'
+            Show-Toast ('Tâche « {0} » supprimée' -f $b.Name)
+        } elseif ($r.Ok -and $b.Op -eq 'restore') {
+            # copie gardée dans « restaurées » (jamais effacée), tâche relue dans la liste
+            try { $dn = Join-Path (Split-Path $b.Bak) 'restaurees'; [void][IO.Directory]::CreateDirectory($dn); foreach ($x in $b.Bak, [IO.Path]::ChangeExtension($b.Bak, '.json')) { if ([IO.File]::Exists($x)) { Move-Item -LiteralPath $x -Destination $dn -Force } } } catch { Write-Ignored 'Tâche restaurée (copie)' $_ }
+            Write-UiLog ('Tâche planifiée « {0} » restaurée.' -f $b.Name) 'OK'; Add-SessionEvent 'Réglages' ('Tâche ' + $b.Name) 'restaurée' 'ok'
+            Show-Toast ('Tâche « {0} » restaurée' -f $b.Name)
+            $TskUI.ReadAfter = $true
+        } elseif ($r.Ok) {
+            if ($row) { Set-TskRowState $row $r }
             Write-UiLog ('Tâche planifiée « {0} » {1}.' -f $b.Name, $v) 'OK'; Add-SessionEvent 'Réglages' ('Tâche ' + $b.Name) $v 'ok'
+            # tâche encore en cours (lancée, ou arrêt pas encore effectif) : état relu jusqu'à sa fin (avant : « En cours » figé)
+            if ($r.State -eq 4 -and $b.Op -in 'run', 'stop') { Watch-TskRun $b.Key $Sync.TskActReq.Folder $Sync.TskActReq.Name }
         } else {
             Write-UiLog ('Tâche planifiée « {0} » non {1} : {2}' -f $b.Name, $v, $r.Msg) 'ERROR'
             Show-Info ("Tâche « {0} » non {1}.`n`n{2}" -f $b.Name, $v, $r.Msg) 'Error'
@@ -230,7 +351,45 @@ $BgJobDone['TskAct'] = {
     }
     foreach ($k in @($TskUI.Rows.Keys)) { Set-TskRowLook $k }
     Update-TskFilter
+    Update-TskRestoreButton
+    if ($TskUI.ReadAfter) { $TskUI.ReadAfter = $false; Start-TskRead }
 }
+# copies des tâches supprimées (dossier protégé de l'application, jamais purgé) : .xml + .json (dossier, nom, date)
+function Get-TskDeleted {
+    $d = Get-LogPath 'TachesSuppr'; if (-not [IO.Directory]::Exists($d)) { return @() }
+    @(foreach ($j in [IO.Directory]::GetFiles($d, '*.json')) {
+        $x = [IO.Path]::ChangeExtension($j, '.xml'); if (-not [IO.File]::Exists($x)) { continue }
+        try { $m = [IO.File]::ReadAllText($j) | ConvertFrom-Json; @{ Bak = $x; Folder = "$($m.Folder)"; Name = "$($m.Name)"; Date = [DateTime]$m.Date } } catch { Write-Ignored 'Tâches supprimées (copie illisible)' $_ }
+    }) | Sort-Object { $_.Date } -Descending
+}
+function Update-TskRestoreButton {
+    $n = @(Get-TskDeleted).Count
+    $Ui.TskRestore.Content = 'Tâches supprimées ({0})' -f $n
+    $Ui.TskRestore.Visibility = $(if ($n) { 'Visible' } else { 'Collapsed' })
+}
+# liste des copies : une ligne par tâche, bouton « Restaurer » (tâche du même nom déjà présente : refusé par Windows, message)
+function Show-TskDeleted {
+    $items = @(Get-TskDeleted); if (-not $items.Count) { Update-TskRestoreButton; return }
+    $sp = [Windows.Controls.StackPanel]::new()
+    foreach ($it in $items) {
+        $g = [Windows.Controls.DockPanel]::new(); $g.Margin = New-Thickness 0 0 0 8
+        $bt = New-Button 'Restaurer'; $bt.MinWidth = 0; $bt.Padding = New-Thickness 12 0 12 0; $bt.Height = 28; $bt.Tag = $it
+        [Windows.Controls.DockPanel]::SetDock($bt, 'Right'); [void]$g.Children.Add($bt)
+        $tx = [Windows.Controls.StackPanel]::new(); $tx.VerticalAlignment = 'Center'
+        $t1 = New-Text $it.Name; $t1.FontWeight = [Windows.FontWeights]::SemiBold; $t1.TextTrimming = 'CharacterEllipsis'
+        $t2 = New-Text ('{0}  ·  supprimée le {1:dd/MM/yyyy HH:mm}' -f $it.Folder, $it.Date) 'Muted'; $t2.FontSize = 11; $t2.TextTrimming = 'CharacterEllipsis'
+        [void]$tx.Children.Add($t1); [void]$tx.Children.Add($t2); [void]$g.Children.Add($tx)
+        $bt.Add_Click({ param($s, $e)
+            $x = $s.Tag; $w = [Windows.Window]::GetWindow($s); if ($w) { $w.Close() }
+            if ($TskUI.Busy -or $TskUI.Reading) { Show-Info 'Une lecture ou une action sur les tâches est en cours : réessayer dans un instant.' 'Info'; return }
+            Start-TskAct @{ Key = ''; Op = 'restore'; Folder = $x.Folder; Name = $x.Name; Bak = $x.Bak } })
+        [void]$sp.Children.Add($g)
+    }
+    [void](Show-Dialog ("Tâches planifiées supprimées depuis l'application ({0}). Restaurer remet la tâche telle qu'elle était, sous son nom et dans son dossier d'origine." -f $items.Count) 'Info' @(@{ T = 'Fermer'; V = $false; D = $true; C = $true }) $null $null 620 $sp)
+    if ($sp.Parent) { $sp.Parent.Content = $null }
+}
+$Ui.TskRestore.Add_Click({ Show-TskDeleted })
+Update-TskRestoreButton
 foreach ($p in @(@($Ui.TskFOther, 'Other'), @($Ui.TskFMs, 'Ms'), @($Ui.TskFAll, 'All'))) {
     $p[0].DataContext = $p[1]; $p[0].Add_Click({ param($s, $e) $TskUI.Scope = "$($s.DataContext)"; Update-TskFilter; $Ui.TskScroll.ScrollToTop() })
 }
@@ -242,7 +401,7 @@ $Ui.TskFind.Add_TextChanged({ $Ui.TskFindHint.Visibility = $(if ($Ui.TskFind.Tex
 $Ui.TskFind.Add_GotKeyboardFocus({ $Ui.TskFindBox.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'AccentBrush') })
 $Ui.TskFind.Add_LostKeyboardFocus({ $Ui.TskFindBox.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'LineBrush') })
 $Ui.TskFindBox.Add_MouseLeftButtonDown({ [void]$Ui.TskFind.Focus() })
-$Ui.TskScroll.Add_SizeChanged({ $sb = [math]::Max([double]0, $Ui.TskScroll.ActualWidth - $Ui.TskScroll.ViewportWidth); $Ui.TskHead.Margin = New-Thickness 14 8 (10 + $sb) 6 })
+$Ui.TskScroll.Add_ScrollChanged({ param($s, $e) if ($e.ViewportWidthChange -or $e.ExtentHeightChange) { Set-ListHeadMargin $Ui.TskScroll $Ui.TskHead } })
 
 # en-tête des tâches : colonnes triables (tri par défaut : logiciels d'abord, puis nom)
 function Set-TskOrder {
@@ -259,4 +418,4 @@ function Set-TskOrder {
     }
 }
 $TskUI.SortKey = 'Default'; $TskUI.SortDesc = $false
-Set-ListHeader $Ui.TskHead @(@{ T = 'TÂCHE'; W = 0; K = 'Name' }, @{ T = 'IMPORTANCE'; W = 140; K = 'Level' }, @{ T = 'ÉTAT'; W = 110; K = 'State' }, @{ T = 'DERNIÈRE EXÉCUTION'; W = 160; K = 'Last' }, @{ T = 'PROCHAINE'; W = 170; K = 'Next' }, @{ T = ''; W = 206 }) $TskUI { Set-TskOrder }
+Set-ListHeader $Ui.TskHead @(@{ T = 'TÂCHE'; W = -2; K = 'Name' }, @{ T = 'IMPORTANCE'; W = 110; K = 'Level' }, @{ T = 'ÉTAT'; W = 100; K = 'State' }, @{ T = 'DERNIÈRE EXÉCUTION'; W = 130; K = 'Last' }, @{ T = 'PROCHAINE'; W = 0; K = 'Next' }, @{ T = ''; W = 240 }) $TskUI { Set-TskOrder }

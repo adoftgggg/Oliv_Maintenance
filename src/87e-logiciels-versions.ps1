@@ -62,9 +62,13 @@ $BgJobDone['SoftNotes'] = {
     $btns += @{ T = 'Fermer'; V = $null; C = $true; D = -not $n.Url }
     $list = $(if ($n.Notes) { @($n.Notes -split "`n" | Select-Object -First 120) } else { @() })
     $msg = ('Nouveautés de {0} {1}' -f $nm, $a.To) + $(if ($a.From) { "`n`nVersion installée : $($a.From)" } else { '' }) + $(if (-not $n.Notes) { "`n`nL'éditeur publie ses notes sur sa page." } else { '' })
-    if ((Show-Dialog $msg 'Info' $btns $list 'Source : manifeste du paquet dans le dépôt winget.') -eq 'Url') {
-        try { Open-WebPage $n.Url } catch { Write-UiLog "Ouverture de la page des nouveautés : $($_.Exception.Message)" 'ERROR' }
-    }
+    # fenêtre ouverte après le passage du minuteur (suite de tâche de fond)
+    Invoke-OutOfTick {
+        param($x)
+        if ((Show-Dialog $x.Msg 'Info' $x.Btns $x.List 'Source : manifeste du paquet dans le dépôt winget.') -eq 'Url') {
+            try { Open-WebPage $x.Url } catch { Write-UiLog "Ouverture de la page des nouveautés : $($_.Exception.Message)" 'ERROR' }
+        }
+    } @{ Msg = $msg; Btns = $btns; List = $list; Url = $n.Url }
 }
 function Show-SoftNote($App) {
     if (-not $App -or -not $App.To -or -not (Test-WingetRepoId "$($App.Id)")) { return }
@@ -84,7 +88,9 @@ function Invoke-SoftRollback($H) {
     if (-not (Confirm-Action $msg)) { return }
     $app = @{ Name = "$($H.Name)"; Id = "$($H.Id)"; Src = 'winget' }
     if (-not $SoftExcl[(Get-SoftKey $app)]) { Set-SoftExcluded @($app) $true }
-    $prm = @{ Soft = @(@{ Name = "$($H.Name)"; Id = "$($H.Id)"; Src = 'winget'; Pfn = ''; From = "$($H.To)"; To = "$($H.From)"; Ver = "$($H.From)"; Match = $false; Unknown = $false; User = $false }) }
+    # logiciel installé par utilisateur (Discord, Slack...) : ancienne version installée sous son compte, pas dans le profil
+    # de l'administrateur qui exécute l'application
+    $prm = @{ Soft = @(@{ Name = "$($H.Name)"; Id = "$($H.Id)"; Src = 'winget'; Pfn = ''; From = "$($H.To)"; To = "$($H.From)"; Ver = "$($H.From)"; Match = $false; Unknown = $false; User = ($AppUserScope.Contains("$($H.Id)") -or (Test-SoftUserScope $app)) }) }
     [void](Request-Run @{ Kind = 'Worker'; Ids = @('SoftUpgrade'); Params = $prm; Label = ('Retour de {0} à la version {1}' -f $nm, $H.From) })
     Update-SoftStatus
 }

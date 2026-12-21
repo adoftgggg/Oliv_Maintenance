@@ -10,6 +10,7 @@ $LogCats = [ordered]@{
     Logiciels    = 'Maintenance\Logiciels'
     Restauration = 'Systeme\Point de restauration'
     Demarrage    = 'Systeme\Applications au demarrage'
+    TachesSuppr  = 'Services et taches\Taches supprimees'
     Applications = 'Personnalisation\Applications preinstallees'
     Journal      = 'Journal'
     Rapports     = 'Rapports'

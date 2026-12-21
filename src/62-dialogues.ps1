@@ -11,7 +11,7 @@ function Add-AppChrome($W) {
     $rb.BorderThickness = New-Thickness 1 1 1 1
     $rb.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'LineBrush')
     $dp = [Windows.Controls.DockPanel]::new(); $dp.LastChildFill = $true; $rb.Child = $dp
-    $bar = [Windows.Controls.Grid]::new(); $bar.Height = 40; $bar.SetResourceReference([Windows.Controls.Panel]::BackgroundProperty, 'PanelBrush')
+    $bar = [Windows.Controls.Grid]::new(); $bar.Height = 40; $bar.SetResourceReference([Windows.Controls.Panel]::BackgroundProperty, 'SideBrush')
     [Windows.Controls.DockPanel]::SetDock($bar, 'Top')
     [void]$bar.ColumnDefinitions.Add([Windows.Controls.ColumnDefinition]::new())
     $c2 = [Windows.Controls.ColumnDefinition]::new()
@@ -30,20 +30,19 @@ function Add-AppChrome($W) {
     [void]$bar.Children.Add($tp)
     $bp = [Windows.Controls.StackPanel]::new()
     $bp.Orientation = 'Horizontal'
-    $bp.VerticalAlignment = 'Center'
-    $bp.Margin = New-Thickness 0 0 4 0
+    $bp.VerticalAlignment = 'Stretch'
     [Windows.Controls.Grid]::SetColumn($bp, 1)
     $mk = { param($G, $Tip, $St)
         $b = [Windows.Controls.Button]::new()
         $b.Content = [string][char]$G
         $b.Style = $Window.FindResource($St)
         $b.ToolTip = $Tip
-        $b.Height = 30
+        $b.Height = 40
         $b.Tag = $W
         [void]$bp.Children.Add($b)
         $b
     }
-    $bMin = & $mk 0xE921 'Réduire' 'IconBtn'; $bMax = & $mk 0xE922 'Agrandir' 'IconBtn'; $bCl = & $mk 0xE8BB 'Fermer' 'CloseBtn'
+    $bMin = & $mk 0xE921 'Réduire' 'CaptionBtn'; $bMax = & $mk 0xE922 'Agrandir' 'CaptionBtn'; $bCl = & $mk 0xE8BB 'Fermer' 'CaptionCloseBtn'
     $bMin.Add_Click({ param($s, $e) $s.Tag.WindowState = 'Minimized' })
     $bMax.Add_Click({ param($s, $e) $s.Tag.WindowState = $(if ($s.Tag.WindowState -eq 'Maximized') { 'Normal' } else { 'Maximized' }) })
     $bCl.Add_Click({ param($s, $e) $s.Tag.Close() })
@@ -121,31 +120,34 @@ function Set-DialogLook($Dlg, [double]$Width, [double]$MaxHeight) {
     $Dlg.Add_PreviewKeyDown({ param($s, $e) & $ZoomKeys $s $e; if ($e.Handled) { Set-DialogZoom $s } })
     $Dlg.Add_SourceInitialized({ param($s, $e)
         try { [void][_OlivM.WinPlace]::DarkTitle([Windows.Interop.WindowInteropHelper]::new($s).Handle, ($Sync.Theme -eq 'Dark')) } catch { Write-Ignored 'Barre de titre des boîtes de dialogue' $_ }
+        # Windows 11 : barre de titre de la couleur de la barre latérale (SideBrush), comme les fenêtres de l'application
+        try { $c = $Window.Resources['SideBrush'].Color; [void][_OlivM.WinPlace]::CaptionColor([Windows.Interop.WindowInteropHelper]::new($s).Handle, ([int]$c.R -shl 16) -bor ([int]$c.G -shl 8) -bor [int]$c.B) } catch { Write-Ignored 'Couleur de la barre de titre' $_ }
     })
 }
 # Boîte de dialogue de l'application (remplace la MessageBox Windows, non thémable et à largeur fixe) :
 # icône de type, titre (1er paragraphe du message), texte, liste défilante optionnelle, note, boutons personnalisés.
 # Boutons : @{ T = 'texte'; V = 'valeur renvoyée'; S = 'PrimaryBtn|WarnBtn|ActionBtn'; D = défaut (Entrée); C = annulation (Échap) }
 function Show-Dialog([string]$Message, [string]$Kind = 'Info', [object[]]$Buttons, [string[]]$List, [string]$Foot, [int]$Width = 0, $Extra, [scriptblock]$OnReady) {
+    if ($Kind -eq 'Error') { Set-UiErrShown }
     if (-not $Buttons) { $Buttons = @(@{ T = 'OK'; V = 'OK'; S = 'PrimaryBtn'; D = $true; C = $true }) }
     if (-not $Width) { $Width = $(if ($List) { 760 } else { 600 }) }
     $x = [xml]@"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Oliv_Maintenance" Width="$Width" SizeToContent="Height" MaxHeight="780" WindowStartupLocation="CenterOwner" ResizeMode="NoResize"
-        ShowInTaskbar="False" Background="{DynamicResource BgBrush}" Foreground="{DynamicResource FgBrush}" FontFamily="Segoe UI" FontSize="13" UseLayoutRounding="True">
+        ShowInTaskbar="False" Background="{DynamicResource PanelBrush}" Foreground="{DynamicResource FgBrush}" FontFamily="Segoe UI" FontSize="13" UseLayoutRounding="True">
   <DockPanel>
-    <Border DockPanel.Dock="Bottom" Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Padding="22,12,22,12">
+    <Border DockPanel.Dock="Bottom" Background="{DynamicResource SideBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Padding="24,14,24,14">
       <StackPanel x:Name="Btns" Orientation="Horizontal" HorizontalAlignment="Right"/>
     </Border>
-    <Grid Margin="22,20,22,18">
+    <Grid Margin="24,22,24,20">
       <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-      <TextBlock x:Name="Ico" FontFamily="Segoe MDL2 Assets" FontSize="26" VerticalAlignment="Top" Margin="0,0,16,0"/>
+      <TextBlock x:Name="Ico" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="24" VerticalAlignment="Top" Margin="0,0,16,0"/>
       <DockPanel Grid.Column="1">
-        <TextBlock x:Name="Head" DockPanel.Dock="Top" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap"/>
+        <TextBlock x:Name="Head" DockPanel.Dock="Top" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap"/>
         <TextBlock x:Name="Body" DockPanel.Dock="Top" TextWrapping="Wrap" Margin="0,8,0,0" Foreground="{DynamicResource FgBrush}"/>
         <TextBlock x:Name="Foot" DockPanel.Dock="Bottom" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="0,12,0,0"/>
         <ContentControl x:Name="Extra" DockPanel.Dock="Bottom" Margin="0,14,0,0" Focusable="False"/>
-        <Border x:Name="ListBox" Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="6" Margin="0,12,0,0">
+        <Border x:Name="ListBox" Background="{DynamicResource BgBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="8" Margin="0,14,0,0">
           <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="460"><StackPanel x:Name="List" Margin="12,8,12,8"/></ScrollViewer>
         </Border>
       </DockPanel>
@@ -206,7 +208,14 @@ function Show-Dialog([string]$Message, [string]$Kind = 'Info', [object[]]$Button
     [void]$dlg.ShowDialog()
     $(if ($null -ne $res.V) { $res.V } else { $cancelV })
 }
-function Show-Info([string]$Message, [string]$Kind = 'Info') { [void](Show-Dialog $Message $Kind) }
+# Message seul (aucune réponse attendue). Demandé pendant un passage du minuteur principal (suite d'une tâche de fond :
+# historique, licence, services, mise à jour...) : ouvert juste après le passage (Invoke-OutOfTick). Avant : boucle modale
+# dans le passage, minuteur arrêté tant que le message restait ouvert (collectes, tâches, chien de garde : faux blocage)
+function Show-Info([string]$Message, [string]$Kind = 'Info') {
+    if ($Kind -eq 'Error') { Set-UiErrShown }
+    if ($script:InMainTick) { Invoke-OutOfTick { param($a) [void](Show-Dialog $a.M $a.K) } @{ M = $Message; K = $Kind }; return }
+    [void](Show-Dialog $Message $Kind)
+}
 # Confirmation avec liste longue (restauration d'instantané ou d'usine) : Non par défaut
 function Confirm-List([string]$Head, [string[]]$Lines, [string]$Foot, [string]$YesText = 'Oui', [string]$YesStyle = 'WarnBtn') {
     (Show-Dialog $Head 'Warn' @(@{ T = 'Non'; V = $false; D = $true; C = $true }, @{ T = $YesText; V = $true; S = $YesStyle }) $Lines $Foot) -eq $true

@@ -56,7 +56,7 @@ function Set-ListHeader($Head, $Cols, $ListUI, [scriptblock]$Apply) {
         if ($c.T) {
             $sp = [Windows.Controls.StackPanel]::new(); $sp.Orientation = 'Horizontal'; $sp.Background = [Windows.Media.Brushes]::Transparent
             $t = New-Text $c.T 'Muted'; $t.FontSize = 11; $t.FontWeight = [Windows.FontWeights]::SemiBold; $t.TextWrapping = 'NoWrap'
-            $ar = New-Text ''; $ar.FontFamily = [Windows.Media.FontFamily]::new('Segoe MDL2 Assets'); $ar.FontSize = 9; $ar.Margin = New-Thickness 6 2 0 0; $ar.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'AccentBrush')
+            $ar = New-Text ''; $ar.FontFamily = [Windows.Media.FontFamily]::new('Segoe Fluent Icons, Segoe MDL2 Assets'); $ar.FontSize = 9; $ar.Margin = New-Thickness 6 2 0 0; $ar.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'AccentBrush')
             [void]$sp.Children.Add($t); [void]$sp.Children.Add($ar)
             if ($c.K) {
                 $sp.Cursor = [Windows.Input.Cursors]::Hand; $sp.ToolTip = 'Trier sur cette colonne (nouveau clic : ordre inverse)'
@@ -69,6 +69,13 @@ function Set-ListHeader($Head, $Cols, $ListUI, [scriptblock]$Apply) {
         $i++
     }
 }
+# en-tête aligné sur les lignes : marge droite = largeur de la barre de défilement. 2.0 b12 : zone d'affichage encore
+# vide (largeur 0 pendant la lecture) ignorée, au plus 40 px (avant : marge = toute la largeur, en-tête vide pour de bon)
+function Get-ListHeadRight([double]$Actual, [double]$Viewport) {
+    if ($Viewport -le 0) { return [double]10 }
+    10 + [math]::Min([double]40, [math]::Max([double]0, $Actual - $Viewport))
+}
+function Set-ListHeadMargin($Scroll, $Head) { $Head.Margin = New-Thickness 14 8 (Get-ListHeadRight $Scroll.ActualWidth $Scroll.ViewportWidth) 6 }
 function Update-HeadArrow($ListUI) { foreach ($k in @($ListUI.HeadCells.Keys)) { $ListUI.HeadCells[$k].Text = $(if ($k -eq $ListUI.SortKey) { [string][char]$(if ($ListUI.SortDesc) { 0xE70D } else { 0xE70E }) } else { '' }) } }
 # réordonne les lignes déjà construites (pas de reconstruction) selon la clé de tri
 function Set-ListOrder($ListUI, $Panel, [string]$KeyProp, [scriptblock]$SortVal) {
@@ -78,10 +85,12 @@ function Set-ListOrder($ListUI, $Panel, [string]$KeyProp, [scriptblock]$SortVal)
     foreach ($o in $sorted) { [void]$Panel.Children.Add($ListUI.Rows["$($o.$KeyProp)"].Row) }
     Update-HeadArrow $ListUI
 }
-function New-SvcCol([double]$W) { $c = [Windows.Controls.ColumnDefinition]::new(); $c.Width = $(if ($W -gt 0) { [Windows.GridLength]::new($W) } else { [Windows.GridLength]::new(1, 'Star') }); $c }
+# largeur de colonne : > 0 en pixels, 0 = part de la place restante, < 0 = |W| parts (colonne du nom plus large)
+function New-SvcCol([double]$W) { $c = [Windows.Controls.ColumnDefinition]::new(); $c.Width = $(if ($W -gt 0) { [Windows.GridLength]::new($W) } else { [Windows.GridLength]::new([math]::Max([double]1, -$W), 'Star') }); $c }
 # date courte : aujourd'hui / hier / date
 function Format-TskDate($D) {
     if (-not $D) { return 'jamais' }
-    $d = [DateTime]$D; $days = ([DateTime]::Today - $d.Date).Days
+    # date par défaut du Planificateur (30/11/1999, liste en cache d'une version précédente comprise) : jamais
+    $d = [DateTime]$D; if ($d.Year -lt 2000) { return 'jamais' }; $days = ([DateTime]::Today - $d.Date).Days
     $(if ($days -eq 0) { "aujourd'hui {0:HH:mm}" -f $d } elseif ($days -eq 1) { 'hier {0:HH:mm}' -f $d } elseif ($days -eq -1) { 'demain {0:HH:mm}' -f $d } else { '{0:dd/MM/yyyy HH:mm}' -f $d })
 }

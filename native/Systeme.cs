@@ -1,6 +1,6 @@
 // Code natif de Oliv_Maintenance : compilé par build.ps1 dans une seule DLL embarquée dans le script (chargée en mémoire
 // au démarrage, aucune compilation sur le poste, aucun fichier DLL écrit). Syntaxe C# 5 (compilateur du .NET Framework).
-// Shell : AppUserModelID ; Perf : processeur et mémoire (moniteur d'activité) ; Pwr : capacités d'alimentation ; WinPlace : position des fenêtres
+// Shell : AppUserModelID ; Perf : processeur, mémoire et disques (moniteur d'activité) ; Pwr : capacités d'alimentation ; WinPlace : position des fenêtres
 using System;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -62,6 +62,33 @@ public static class Perf {
     [DllImport("kernel32.dll")] static extern bool GlobalMemoryStatusEx([In, Out] MS m);
     public static long[] Times() { long i, k, u; if (!GetSystemTimes(out i, out k, out u)) return null; return new long[] { i, k, u }; }
     public static ulong[] Mem() { MS m = new MS(); if (!GlobalMemoryStatusEx(m)) return null; return new ulong[] { m.TotalPhys, m.AvailPhys, m.TotalPage, m.AvailPage }; }
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr CreateFile(string name, uint access, uint share, IntPtr sa, uint disp, uint flags, IntPtr tpl);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool DeviceIoControl(IntPtr h, uint code, IntPtr inBuf, uint inSize, IntPtr outBuf, uint outSize, out uint ret, IntPtr ov);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    // Disques physiques (IOCTL_DISK_PERFORMANCE, handle sans droit de lecture) : octets lus et écrits cumulés de tous les
+    // disques, puis pour chacun : numéro, temps d'inactivité et horodatage (unités de 100 ns). Activité d'un disque entre 2
+    // relevés = 1 - inactivité / durée, comme le Gestionnaire des tâches. Aucun disque lisible : tableau vide.
+    public static long[] Disk() {
+        System.Collections.Generic.List<long> res = new System.Collections.Generic.List<long>();
+        long rd = 0, wr = 0;
+        res.Add(0); res.Add(0);
+        IntPtr buf = Marshal.AllocHGlobal(128);
+        try {
+            for (int i = 0; i < 16; i++) {
+                IntPtr h = CreateFile(@"\\.\PhysicalDrive" + i, 0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+                if (h == new IntPtr(-1)) continue;
+                try {
+                    uint got;
+                    if (!DeviceIoControl(h, 0x70020, IntPtr.Zero, 0, buf, 128, out got, IntPtr.Zero) || got < 64) continue;
+                    rd += Marshal.ReadInt64(buf, 0); wr += Marshal.ReadInt64(buf, 8);
+                    res.Add(i); res.Add(Marshal.ReadInt64(buf, 32)); res.Add(Marshal.ReadInt64(buf, 56));
+                } finally { CloseHandle(h); }
+            }
+        } finally { Marshal.FreeHGlobal(buf); }
+        if (res.Count == 2) return new long[0];
+        res[0] = rd; res[1] = wr;
+        return res.ToArray();
+    }
 }
 public static class Pwr {
     [DllImport("powrprof.dll")] public static extern byte GetPwrCapabilities(IntPtr caps);
@@ -198,6 +225,12 @@ public static class WinPlace {
         int v = dark ? 1 : 0;
         if (DwmSetWindowAttribute(h, 20, ref v, 4) == 0) return true;
         return DwmSetWindowAttribute(h, 19, ref v, 4) == 0;
+    }
+    // couleur de la barre de titre native assortie au thème (DWMWA_CAPTION_COLOR = 35, Windows 11 seulement ; sans effet
+    // avant : code d'erreur renvoyé, ignoré). rgb : 0xRRGGBB, converti en COLORREF (0x00BBGGRR)
+    public static bool CaptionColor(IntPtr h, int rgb) {
+        int v = ((rgb & 0xFF) << 16) | (rgb & 0xFF00) | ((rgb >> 16) & 0xFF);
+        return DwmSetWindowAttribute(h, 35, ref v, 4) == 0;
     }
     public static int[] Overhang(IntPtr h) {
         RC w; if (!GetWindowRect(h, out w)) return null;

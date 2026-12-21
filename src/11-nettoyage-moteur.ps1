@@ -9,6 +9,8 @@ function Get-CleanDrive {
 }
 function UP([string]$Kind, [string[]]$Rel) { foreach ($p in $CleanProfiles) { foreach ($r in $Rel) { '{0}:{1}\{2}' -f $Kind, $p, $r } } }
 function Get-FastSize([string]$Path) {
+    # code natif (10 à 20 fois plus rapide) ; boucle PowerShell en secours (code natif non chargé)
+    if ('_OlivM.DirSize' -as [type]) { return [double]([_OlivM.DirSize]::Measure($Path, $false)[0]) }
     $total = [double]0
     $stack = [System.Collections.Stack]::new()
     $stack.Push($Path)
@@ -40,12 +42,18 @@ function Get-OldDriver {
 function Stop-ExplorerForClean {
     $v = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' -Name AutoRestartShell -ErrorAction SilentlyContinue
     if ($v -and "$($v.AutoRestartShell)" -eq '0') { Write-TaskLog 'Relance automatique de l''Explorateur désactivée : Explorateur laissé ouvert, fichiers en cours d''utilisation conservés.' 'WARN'; return }
-    Get-Process -Name explorer -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    # une seule fois par nettoyage (miniatures puis icônes : la barre des tâches disparaissait deux fois de suite), et dans la
+    # session de l'utilisateur seulement (avant : Explorateur des autres sessions ouvertes fermé aussi ; leurs caches,
+    # verrouillés, sont alors simplement gardés)
+    if ($script:ExplorerStopAt -and ([DateTime]::Now - $script:ExplorerStopAt).TotalSeconds -lt 120) { return }
+    $ses = $Sync.UserSession
+    Get-Process -Name explorer -ErrorAction SilentlyContinue | Where-Object { $null -eq $ses -or $_.SessionId -eq $ses } | Stop-Process -Force -ErrorAction SilentlyContinue
+    $script:ExplorerStopAt = [DateTime]::Now
     Start-Sleep -Milliseconds 800
 }
 $CleanItems = @(
     [pscustomobject]@{ Id='Temp'; Group='Système'; Label='Fichiers temporaires'
-        Tip='%LOCALAPPDATA%\Temp (tous profils), %windir%\Temp. Fichiers verrouillés ignorés.'
+        Tip='%LOCALAPPDATA%\Temp (tous profils), %windir%\Temp. Fichiers verrouillés et fichiers de moins de 24 h gardés.'
         Targets={ @(UP 'D' 'AppData\Local\Temp') + "D:$env:windir\Temp" } }
     [pscustomobject]@{ Id='WinUpdate'; Group='Système'; Label='Mises à jour Windows (téléchargements)'
         Tip='%windir%\SoftwareDistribution\Download. Arrêt / relance de wuauserv et BITS.'
@@ -305,8 +313,14 @@ $CleanScanScript = @'
 $ProgressPreference = 'SilentlyContinue'
 # navigateurs trouvés publiés avant la mesure des tailles : lignes affichées tout de suite
 $Sync.CleanBrowsers = @($CleanItems | Where-Object { $_.Group -eq 'Cache des navigateurs' } | ForEach-Object { @{ Id = $_.Id; Group = $_.Group; Label = $_.Label; Tip = $_.Tip; Paths = @($_.Paths) } })
-foreach ($it in $CleanItems) {
-    if ($Sync.CleanScanStop) { break }
+# génération de la mesure : une mesure relancée (après un nettoyage) rend celle-ci caduque, plus rien n'est publié
+$gen = $Sync.CleanGen
+# dossiers simples d'abord (Temp, caches, navigateurs : quelques secondes), puis les éléments à requête lente (points de
+# restauration = démarrage de VSS, anciens pilotes = DISM, Windows.old) : avant, les caches des navigateurs, ajoutés en fin
+# de liste, restaient « ... » pendant toute la mesure des composants Windows
+$order = @($CleanItems | Where-Object { -not $_.Size -and -not $_.Present }) + @($CleanItems | Where-Object { $_.Size -or $_.Present })
+foreach ($it in $order) {
+    if ($Sync.CleanScanStop -or $Sync.CleanGen -ne $gen) { break }
     if ($it.Present) {
         $here = $true
         try { $here = [bool](& $it.Present) } catch { Write-Ignored "Présence de « $($it.Label) »" $_ }
@@ -316,9 +330,10 @@ foreach ($it in $CleanItems) {
     # taille non mesurable : aucune valeur publiée (« taille inconnue » à l'écran, jamais « vide »)
     if ($it.Size) { try { $s = [double](& $it.Size) } catch { Write-Ignored "Taille de « $($it.Label) »" $_; continue } }
     else { foreach ($t in @(Resolve-CleanTarget $it)) { if ($t.Kind -eq 'D') { $s += Get-FastSize $t.Path } else { $s += $t.Len } } }
+    if ($Sync.CleanGen -ne $gen) { break }
     $Sync.CleanSizes[$it.Id] = $s
 }
-$Sync.CleanScanDone = $true
+if ($Sync.CleanGen -eq $gen) { $Sync.CleanScanDone = $true }
 '@
 
 $CleanSkipBrowsers = $true

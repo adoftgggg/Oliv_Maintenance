@@ -340,5 +340,26 @@ public static class Alim {
     [DllImport("powrprof.dll")] static extern uint PowerSetActiveOverlayScheme(Guid g);
     public static string GetOverlay() { Guid g; try { if (PowerGetEffectiveOverlayScheme(out g) == 0) return g.ToString(); } catch { } return ""; }
     public static uint SetOverlay(string g) { try { return PowerSetActiveOverlayScheme(new Guid(g)); } catch { return 0xFFFFFFFF; } }
+    [DllImport("powrprof.dll")] static extern uint PowerEnumerate(IntPtr root, IntPtr scheme, IntPtr sub, uint access, uint index, byte[] buf, ref uint size);
+    [DllImport("powrprof.dll")] static extern uint PowerReadFriendlyName(IntPtr root, ref Guid scheme, IntPtr sub, IntPtr setting, byte[] buf, ref uint size);
+    [DllImport("powrprof.dll")] static extern uint PowerGetActiveScheme(IntPtr root, out IntPtr guid);
+    [DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr p);
+    // plans d'alimentation (« guid|nom|1 » pour le plan actif) par l'API de Windows : menu de la zone de notification ouvert
+    // sans lancer powercfg /list (50 à 150 ms par ouverture, sur le fil de l'interface)
+    public static string[] Plans() {
+        List<string> l = new List<string>();
+        Guid act = Guid.Empty; IntPtr pa;
+        if (PowerGetActiveScheme(IntPtr.Zero, out pa) == 0 && pa != IntPtr.Zero) { try { act = (Guid)Marshal.PtrToStructure(pa, typeof(Guid)); } finally { LocalFree(pa); } }
+        for (uint i = 0; i < 64; i++) {
+            byte[] gb = new byte[16]; uint sz = 16;
+            if (PowerEnumerate(IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, 16, i, gb, ref sz) != 0) break;
+            Guid g = new Guid(gb); uint n = 0;
+            PowerReadFriendlyName(IntPtr.Zero, ref g, IntPtr.Zero, IntPtr.Zero, null, ref n);
+            string name = g.ToString();
+            if (n > 1) { byte[] nb = new byte[n]; if (PowerReadFriendlyName(IntPtr.Zero, ref g, IntPtr.Zero, IntPtr.Zero, nb, ref n) == 0) name = System.Text.Encoding.Unicode.GetString(nb, 0, (int)n).TrimEnd('\0'); }
+            l.Add(g.ToString() + "|" + name.Replace("|", "/") + "|" + (g == act ? "1" : "0"));
+        }
+        return l.ToArray();
+    }
 }
 }
