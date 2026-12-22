@@ -2036,6 +2036,23 @@ Test-Eq 'HPIA : extraction dans Program Files\HP\HPIA'    ($oj -match ([regex]::
 Test-Eq 'Dell : arguments winget sans override'           ((@(Get-OemToolArg 'Dell.CommandUpdate.Universal') -join ' ') -match '--override|--force') $false
 $oemSrc = [IO.File]::ReadAllText((Join-Path (Join-Path $root 'src') '52-constructeur.ps1'), [Text.UTF8Encoding]::new($false))
 Test-Eq 'Outil constructeur : un seul jeu d''arguments winget' ([regex]::Matches($oemSrc, "'install', '-e', '--id'").Count -eq 1 -and [regex]::Matches($oemSrc, 'Get-OemToolArg (\$Id|\$Sync\.OemToolId)').Count -eq 2) $true
+# rapport 2.0.0 : Dell Command | Update inscrit comme installé mais dcu-cli.exe introuvable, winget 0x8A15002B à chaque essai
+Test-Eq 'Outil constructeur 0x8A15002B : réinstallation forcée (auto et bouton)' ([regex]::Matches($oemSrc, "\`$rc -eq -1978335189 -and \`$a -notcontains '--force'").Count -eq 2 -and [regex]::Matches($oemSrc, "\(\`$a \+ '--force'\)").Count -eq 2) $true
+$fdm = [regex]::Match($oemSrc, '(?ms)^\s*\$findDcu = (\{.*?^\s{16}\})')
+Test-Eq 'Dell : recherche de dcu-cli extraite'            $fdm.Success $true
+if ($fdm.Success) {
+    $fdSb = & ([scriptblock]::Create($fdm.Groups[1].Value))
+    $fdTmp = Join-Path ([IO.Path]::GetTempPath()) ('olivm-dcu-' + [guid]::NewGuid().ToString('N'))
+    $fdPf = $env:ProgramFiles; $fdPf86 = ${env:ProgramFiles(x86)}
+    try {
+        [void][IO.Directory]::CreateDirectory((Join-Path $fdTmp 'pf\Dell\CommandUpdate'))
+        $env:ProgramFiles = Join-Path $fdTmp 'pf'; ${env:ProgramFiles(x86)} = Join-Path $fdTmp 'pf86'
+        Test-Eq 'Dell : dcu-cli absent = rien'                ([string](& $fdSb)) ''
+        [IO.File]::WriteAllText((Join-Path $fdTmp 'pf\Dell\CommandUpdate\dcu-cli.exe'), '')
+        Test-Eq 'Dell : dcu-cli trouvé dans Program Files'    ([string](& $fdSb)) (Join-Path $fdTmp 'pf\Dell\CommandUpdate\dcu-cli.exe')
+    } finally { $env:ProgramFiles = $fdPf; ${env:ProgramFiles(x86)} = $fdPf86; Remove-Item -LiteralPath $fdTmp -Recurse -Force -ErrorAction SilentlyContinue }
+}
+Test-Eq 'Dell : dossier inscrit retenu sous Program Files seulement' ($fdm.Groups[1].Value -match 'GetFullPath' -and $fdm.Groups[1].Value -match '\$p\.StartsWith\(\$_, \[StringComparison\]::OrdinalIgnoreCase\)') $true
 Test-Eq 'HPIA hors Program Files : installation tentée'   ($code -match 'if \(-not \$pfHp -and \(Install-OemTool ''HP\.ImageAssistant''') $true
 Test-Eq 'HPIA 4096 (grand public) : pas une erreur'       ($code -match '(?s)elseif \(\$rc -in 4096, 16386\) \{.*?\$res\.Note = .*?\}\s*elseif \(\$rc -ne 0 -and \$rc -ne 4104\)') $true
 Test-Eq 'Outil constructeur en échec : pilotes WU lus'    ($code -match '(?s)\$res\.Error = \$_\.Exception\.Message; Write-TaskLog "Mises à jour constructeur.*?Get-WuDriverItem 3 4') $true

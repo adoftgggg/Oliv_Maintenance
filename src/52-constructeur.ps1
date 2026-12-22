@@ -112,8 +112,17 @@ function Register-OemAppForUser([string]$Pfn) {
             Write-TaskLog "$Name absent : installation automatique par winget ($Id)."
             # par Invoke-Native : PID publié ($Sync.OemChildPid), Annuler arrête winget (avant : Start-Process -Wait, annulation
             # sans effet jusqu'à la fin de l'installation, plusieurs minutes)
-            $rc = Invoke-Native $wg (Get-OemToolArg $Id)
+            $a = @(Get-OemToolArg $Id)
+            $rc = Invoke-Native $wg $a
             if ($Sync.OemCancelled) { throw 'installation interrompue (recherche annulée).' }
+            # 0x8A15002B : winget croit l'outil installé (inscrit dans Programmes et fonctionnalités) alors qu'il est
+            # introuvable (fichiers supprimés, installation abîmée) : réinstallé par-dessus (--force). Avant : échec à chaque
+            # recherche et bouton « Installer » sans effet (rapport 2.0.0, Dell Command | Update)
+            if ($rc -eq -1978335189 -and $a -notcontains '--force') {
+                Write-TaskLog "$Name inscrit comme installé mais introuvable sur le poste : réinstallation forcée (--force)." 'WARN'
+                $rc = Invoke-Native $wg ($a + '--force')
+                if ($Sync.OemCancelled) { throw 'installation interrompue (recherche annulée).' }
+            }
             Write-TaskLog ('{0} : code retour winget {1}' -f $Name, $rc) $(if ($rc -eq 0) { 'OK' } else { 'ERROR' })
             $rc -eq 0
         } catch { Write-TaskLog "Installation de $Name : $($_.Exception.Message)" 'ERROR'; $false }
@@ -270,7 +279,16 @@ function Register-OemAppForUser([string]$Pfn) {
             }
             '^Dell' {
                 Set-JobStep 'Oem' 1 4 'outil Dell Command | Update'
-                $findDcu = { @("$env:ProgramFiles\Dell\CommandUpdate\dcu-cli.exe", "${env:ProgramFiles(x86)}\Dell\CommandUpdate\dcu-cli.exe") | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1 }
+                # dossier par défaut, sinon dossier d'installation inscrit par l'installeur (installation dans un autre dossier,
+                # option COMMANDUPDATE1 du paquet) : retenu seulement sous Program Files (dcu-cli exécuté en administrateur,
+                # jamais depuis un dossier modifiable par un utilisateur standard)
+                $findDcu = {
+                    $pf = @($env:ProgramFiles, ${env:ProgramFiles(x86)} | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\') + '\' })
+                    $loc = @(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue |
+                        Where-Object { "$($_.DisplayName)" -match '^Dell Command \| Update' -and "$($_.InstallLocation)" } | ForEach-Object { "$($_.InstallLocation)" })
+                    @(@($pf | ForEach-Object { $_ + 'Dell\CommandUpdate' }) + $loc) | ForEach-Object { try { [IO.Path]::GetFullPath((Join-Path $_ 'dcu-cli.exe')) } catch { $null = $_ } } |
+                        Where-Object { $p = $_; ($pf | Where-Object { $p.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) }) -and (Test-Path -LiteralPath $p -PathType Leaf) } | Select-Object -First 1
+                }
                 $dcu = & $findDcu
                 # outil absent : installé tout seul (winget), puis recherche poursuivie
                 if (-not $dcu -and (Install-OemTool 'Dell.CommandUpdate.Universal' 'Dell Command | Update')) { $dcu = & $findDcu }
@@ -622,18 +640,29 @@ $Sync.OemToolOk = $false
 try {
     $wg = Find-Winget
     if (-not $wg) { throw 'winget introuvable (Programme d''installation d''application / App Installer absent).' }
-    $a = Get-OemToolArg $Sync.OemToolId
-    Write-TaskLog ('> winget {0}' -f ($a -join ' ')) 'CMD'
-    $psi = [Diagnostics.ProcessStartInfo]::new($wg, ($a -join ' ')); $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
-    $psi.RedirectStandardOutput = $true; $psi.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
-    $p = [Diagnostics.Process]::Start($psi)
-    while ($null -ne ($l = $p.StandardOutput.ReadLine())) {
-        $t = ($l -replace '[\u2580-\u259F\u2500-\u257F]', '').Trim()
-        if ($t -and $t -notmatch '^[-\\|/]$' -and $t -notmatch '^\d+([.,]\d+)?\s*(KB|MB|GB|Ko|Mo|Go)\s*/') { Write-TaskLog $t }
+    $runWg = {
+        param([string[]]$a)
+        Write-TaskLog ('> winget {0}' -f ($a -join ' ')) 'CMD'
+        $psi = [Diagnostics.ProcessStartInfo]::new($wg, ($a -join ' ')); $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+        $psi.RedirectStandardOutput = $true; $psi.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+        $p = [Diagnostics.Process]::Start($psi)
+        while ($null -ne ($l = $p.StandardOutput.ReadLine())) {
+            $t = ($l -replace '[\u2580-\u259F\u2500-\u257F]', '').Trim()
+            if ($t -and $t -notmatch '^[-\\|/]$' -and $t -notmatch '^\d+([.,]\d+)?\s*(KB|MB|GB|Ko|Mo|Go)\s*/') { Write-TaskLog $t }
+        }
+        $p.WaitForExit()
+        $p.ExitCode
     }
-    $p.WaitForExit()
-    Write-TaskLog "Code retour winget : $($p.ExitCode)" $(if ($p.ExitCode -eq 0) { 'OK' } else { 'ERROR' })
-    $Sync.OemToolOk = $p.ExitCode -eq 0
+    $a = @(Get-OemToolArg $Sync.OemToolId)
+    $rc = & $runWg $a
+    # 0x8A15002B : outil inscrit comme installé mais introuvable (fichiers supprimés, installation abîmée) : réinstallé
+    # par-dessus (--force). Avant : « No available upgrade found », échec, puis même bouton à chaque recherche
+    if ($rc -eq -1978335189 -and $a -notcontains '--force') {
+        Write-TaskLog "$($Sync.OemToolName) inscrit comme installé mais introuvable sur le poste : réinstallation forcée (--force)." 'WARN'
+        $rc = & $runWg ($a + '--force')
+    }
+    Write-TaskLog "Code retour winget : $rc" $(if ($rc -eq 0) { 'OK' } else { 'ERROR' })
+    $Sync.OemToolOk = $rc -eq 0
 } catch { Write-TaskLog "Installation de $($Sync.OemToolName) : $($_.Exception.Message)" 'ERROR' }
 '@
 function Start-OemToolInstall {
