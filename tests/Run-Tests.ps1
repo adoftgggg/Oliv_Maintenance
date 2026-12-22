@@ -808,13 +808,13 @@ $grpSrc = [IO.File]::ReadAllText((Join-Path $root 'src\10-catalogue.ps1'), $utf8
 $grpMiss = @([regex]::Matches($grpSrc, "Group='([^']+)'") | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique | Where-Object { -not $GroupInfo.ContainsKey($_) })
 Test-Eq 'Groupes de réglages : icône'            ($grpMiss -join ', ') ''
 
-# ---------- choix du réglage : écriture refusée = $false, rien d'affiché comme pris (I1)
-Import-SrcFunction 'Set-AffichageValue'
-function global:Open-RegKey { throw 'accès refusé' }
-function global:Show-Info { $null = $args }
-function global:Write-UiLog { $null = $args }
-Test-Eq 'Choix enregistré : échec signalé'       (Set-AffichageValue 'Test' 1) $false
-Remove-Item function:global:Open-RegKey, function:global:Show-Info, function:global:Write-UiLog
+# ---------- 2.0.1 : alertes réduites, mises à jour de l'application et des logiciels toujours actives, sans option ;
+# logiciels recherchés dès l'ouverture (avant : 30 s après)
+$optSrc = (@(Get-ChildItem -LiteralPath (Join-Path $root 'src') -Filter '*.ps1') | ForEach-Object { [IO.File]::ReadAllText($_.FullName, $utf8) }) -join "`n"
+Test-Eq 'Options forcées : plus de choix ni de lecture' ($optSrc -cmatch 'Get-(Upd|Soft)Auto|Get-AlertOn|SetUI\.(AlertOn|UpdAuto|SoftAuto)|AlertesPoste|MajLogicielsAuLancement|MajAuLancement') $false
+$updSrc = [IO.File]::ReadAllText((Join-Path $root 'src\94-mise-a-jour.ps1'), $utf8)
+Test-Eq 'Defender arrêté : date des signatures lue dans le registre' ([IO.File]::ReadAllText((Join-Path $root 'src\50-collecte.ps1'), $utf8) -cmatch '(?s)if \(-not \$d\).*SignaturesLastUpdated.*FromFileTime') $true
+Test-Eq 'Logiciels : recherche dès l''ouverture'  ($updSrc -cmatch 'BeginInvoke\(\[Action\]\{ Invoke-SoftAutoSearch \}' -and $updSrc -cnotmatch 'FromSeconds\(30\)') $true
 
 # ---------- libellé court des mises à jour Windows
 Import-SrcFunction 'Get-WuShortTitle'
@@ -2162,7 +2162,7 @@ $mon2 = Get-Content -Raw -Encoding UTF8 (Join-Path $root 'src\79-moniteur.ps1')
 Test-Eq 'Processeur : plus de « Cœurs 1 à 1 »'              ($mon2 -match "'Cœurs \{0\} à \{1\}'" -or $mon2 -notmatch "'Puce de cœurs \{0\} \(CCD\)'") $false
 Test-Eq 'Processeur : charge des cœurs transmise et tracée'  ($mon2 -match 'T = \$x\.T; L = \$x\.L; Sub = \$true' -and $mon2 -match '\$x\.HL = \[bool\]\(\$x\.Sub -and \$null -ne \$x\.L\)') $true
 $par = Get-Content -Raw -Encoding UTF8 (Join-Path $root 'src\81-parametres.ps1')
-Test-Eq 'Paramètres : 4 rubriques, Général regroupé'       ('{0}|{1}' -f ([regex]::Matches(([regex]::Match($par, '(?s)\$SettingsSections = \[ordered\]@\{.*?\n\}').Value), '(?m)^\s+\w+\s+= @\{ T = ')).Count, ($par -match "General = @\{ T = 'Général'.*Merge = \`$true")) '4|True'
+Test-Eq 'Paramètres : 3 rubriques, Général regroupé'       ('{0}|{1}' -f ([regex]::Matches(([regex]::Match($par, '(?s)\$SettingsSections = \[ordered\]@\{.*?\n\}').Value), '(?m)^\s+\w+\s+= @\{ T = ')).Count, ($par -match "General = @\{ T = 'Général'.*Merge = \`$true")) '3|True'
 Test-Eq 'Paramètres : carte À propos retirée'               ($par -match "New-Card 'À propos'") $false
 # 1.21.54 : nouveautés d'une mise à jour (manifeste winget) et retour à la version précédente
 Import-SrcFunction Get-WingetManifestUrl, Test-WingetRepoId, ConvertFrom-ManifestNote, Test-SoftRollback
@@ -2640,11 +2640,10 @@ Test-Eq 'Helpers : New-CheckBox, New-RadioButton, New-Toggle, New-HoverCheck' ((
 Test-Eq 'Avertissements de carte : New-NoteText'        ($codeNc -cnotmatch '\$w\.SetResourceReference\(\[Windows\.Controls\.TextBlock\]::ForegroundProperty, ''WarnFgBrush''\)|\$warn\.SetResourceReference') $true
 Test-Eq 'Texte muet : pas de taille 12 redondante'      ($codeNc -cnotmatch "'Muted'\)?; *\`$\w+(\.\w+)?\.FontSize = 12;") $true
 # D-24 / E-20 / I-22 : composants communs définis dans les fichiers de base (0x à 3x), avant les onglets qui les utilisent
-$baseFn = 'New-PickBox', 'Set-PickBoxValue', 'Show-PickMenu', 'Get-PickLabel', 'New-ToolRow', 'New-ToolIconButton', 'New-ToolButton', 'New-ToolBar', 'New-ToolTextBox', 'Select-Folder', 'Get-UpdAuto', 'Get-SoftAuto', 'Get-AlertOn', 'Set-AffichageValue', 'Get-JobProgress', 'Add-StateLine', 'Get-InstallLabel', 'Show-CopyFeedback', 'Read-ListCache', 'Save-ListCache', 'Merge-ListData', 'Set-ListHeader', 'Set-ListOrder', 'New-SvcCol', 'Format-TskDate', 'Get-Plural'
+$baseFn = 'New-PickBox', 'Set-PickBoxValue', 'Show-PickMenu', 'Get-PickLabel', 'New-ToolRow', 'New-ToolIconButton', 'New-ToolButton', 'New-ToolBar', 'New-ToolTextBox', 'Select-Folder', 'Get-JobProgress', 'Add-StateLine', 'Get-InstallLabel', 'Show-CopyFeedback', 'Read-ListCache', 'Save-ListCache', 'Merge-ListData', 'Set-ListHeader', 'Set-ListOrder', 'New-SvcCol', 'Format-TskDate', 'Get-Plural'
 $fnFile = @{}
 foreach ($sf in Get-ChildItem -LiteralPath (Join-Path $root 'src') -Filter '*.ps1') { foreach ($mm in [regex]::Matches([IO.File]::ReadAllText($sf.FullName, $utf8), '(?m)^function ([\w-]+)')) { $fnFile[$mm.Groups[1].Value] = $sf.Name } }
 Test-Eq 'D-24 : composants communs dans les fichiers de base' (@($baseFn | Where-Object { "$($fnFile[$_])" -notmatch '^[0-3]\d' }) -join ', ') ''
-Test-Eq 'I-22 : choix enregistrés par Set-AffichageValue' ((Get-SrcFunctionText 'Set-AppPref') -cnotmatch "SetValue\('AlertesPoste'") $true
 Test-Eq 'Couleurs : ligne « À appliquer » et texte sur accent en ressources' ($codeNc -cnotmatch "New-Brush '#2ED97706'|if \(\`$sel\) \{ \`$(n|pt)\.Foreground = \[Windows\.Media\.Brushes\]::White" -and (Get-SrcValue 'Themes').Dark.StagedRowBrush -eq (Get-SrcValue 'Themes').Light.StagedRowBrush) $true
 Test-Eq 'Accords : Doublons, portable, processus arrêtés' ($codeNc -cnotmatch 'fichier\(s\) cochés|fichier\(s\) en double|fichier\(s\) à la corbeille|lancée\(s\)|processus arrêté\(s\)') $true
 
@@ -2686,6 +2685,10 @@ Test-Eq '2.0 : version installée dans l''en-tête' ($x8 -match 'x:Name="HeadVer
 Test-Eq '2.0 : filtres Services et Tâches en sélecteur segmenté' (([regex]::Matches($x8, 'x:Name="(Svc|Tsk)F(All|Ms|Other)" Style="\{StaticResource SegBtn\}"')).Count) 6
 # 2.0.0-beta.6 : fiche Ce PC, tuiles Matériel (lignes d'origine masquées gardées pour la copie)
 Test-Eq '2.0 : fiche Ce PC et tuiles Matériel' ((Get-SrcFunctionText 'Initialize-InfoPage') -match 'New-PcHero' -and (Get-SrcFunctionText 'Initialize-InfoPage') -match 'New-SpecTile') $true
+$accSrc = Get-SrcFunctionText 'Initialize-InfoPage'
+Test-Eq 'Matériel : tuiles N° de série et BIOS, détail mémoire dans sa tuile' ($accSrc -match "@\('N° de série', 0x[0-9A-F]+\), @\('BIOS / UEFI'" -and $accSrc -match "\.Body\.Children\.Add\(\`$InfoUI\.RamPanel\)" -and $accSrc -notmatch 'UniformGrid') $true
+Test-Eq 'Matériel : valeurs des tuiles copiables' ((Get-SrcFunctionText 'New-SpecTile') -match "\`$val = New-SelText" -and (Get-SrcFunctionText 'New-SpecTile') -match 'TextBox\]::TextProperty') $true
+Test-Eq 'Antivirus : noms alignés (bloc à gauche)'  ((Get-SrcFunctionText 'Add-AvScanMenu') -match "\`$V\.Uid = 'block'" -and (Get-SrcFunctionText 'Set-TileInline') -match "'block'") $true
 Test-Eq '2.0 : copie des lignes de données masquées' ((Get-SrcFunctionText 'Add-InfoLine') -match '-ne ''kvdata''') $true
 # 2.0.0-beta.7 : tuiles d'état (Sécurité, Connexion, Imprimantes)
 Test-Eq '2.0 : tuiles d''état dans Sécurité, Connexion, Imprimantes' ((Get-SrcFunctionText 'Show-DiagResult') -match 'Add-TileKV' -and (Get-SrcFunctionText 'Update-Printer') -match 'Add-TileKV') $true

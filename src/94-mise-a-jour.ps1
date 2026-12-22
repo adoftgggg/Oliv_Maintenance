@@ -1,10 +1,9 @@
 # ---------- Mises à jour de l'application : dernière version publiée sur GitHub (Releases du dépôt public)
-# Recherche au lancement (Paramètres > Mises à jour de l'application, activée par défaut) puis bandeau « Version X
+# Recherche à l'ouverture (toujours, sans option depuis la 2.0.1) puis bandeau « Version X
 # disponible » : Mettre à jour = téléchargement de l'exe publié (pièce jointe de la version, sinon branche « binaires »
 # du dépôt) dans le dossier protégé C:\ProgramData\Oliv_Maintenance\MiseAJour, contrôle de la taille et de l'empreinte
 # SHA-256 publiées, puis relance sur la nouvelle version par l'exe stable (copie pour l'utilisateur à côté de l'exe en
 # cours, ancien exe supprimé après fermeture).
-# Choix enregistré dans HKCU\Software\Oliv_Maintenance\Affichage\MajAuLancement (conservé d'une version à l'autre).
 $UpdRepo = 'adoftgggg/Oliv_Maintenance'
 # Éditeurs acceptés pour une mise à jour (N2) : empreintes (SHA-1, comme Get-AuthenticodeSignature) des certificats de
 # signature de code Oliv (tools\New-CertificatSignature.ps1), à inscrire ici dès le premier livrable signé (build.ps1
@@ -12,8 +11,6 @@ $UpdRepo = 'adoftgggg/Oliv_Maintenance'
 # protégé). Changement de certificat : publier d'abord une version signée par l'ancien qui liste les deux empreintes.
 $UpdSigners = @()
 $UpdUI = @{ Info = $null; Dismissed = $false; Checked = $null }
-function Set-SoftAuto([bool]$On) { $ok = Set-AffichageValue 'MajLogicielsAuLancement' ([int]$On); if ($ok -and $On) { Start-SoftAutoTimer }; $ok }
-function Set-UpdAuto([bool]$On) { Set-AffichageValue 'MajAuLancement' ([int]$On) }
 # numéro sans suffixe de bêta (v2.0.0-beta.3 : 2.0.0)
 function Get-UpdVersion([string]$Tag) { $t = ($Tag -replace '^[vV]', '') -replace '-.*$', ''; try { [version]$t } catch { $null } }
 # version publiée plus récente que celle lancée ; une bêta est plus ancienne que la version finale du même numéro (bêtas
@@ -369,30 +366,25 @@ $Ui.UpdLater.Add_Click({
     # 2.0 b39 : bandeau masqué pendant le téléchargement (interrompu depuis le pied de page) : « Plus tard » seulement
     $UpdUI.Dismissed = $true; $Ui.UpdBar.Visibility = 'Collapsed'
 })
-# recherche au lancement, une fois l'interface prête (réseau en tâche de fond, sans effet sur l'ouverture) ; minuteur créé
-# aussi quand l'option est activée dans Paramètres (avant : seulement si elle l'était au démarrage, sans effet avant relance)
-$SoftAutoTimer = $null
-function Start-SoftAutoTimer {
-    if ($script:SoftAutoTimer) { return }
-    $script:SoftAutoTimer = [Windows.Threading.DispatcherTimer]::new(); $SoftAutoTimer.Interval = [TimeSpan]::FromSeconds(30)
-    # 30 s après l'ouverture puis toutes les 12 h (application gardée ouverte dans la zone de notification)
-    $SoftAutoTimer.Add_Tick({
-        $SoftAutoTimer.Interval = [TimeSpan]::FromHours(12)
-        if (-not (Get-SoftAuto)) { return }
-        try {
-            if ($Sync.WgRunning -or $Sync.Running -or (Test-SoftUpgrading)) { $SoftAutoTimer.Interval = [TimeSpan]::FromMinutes(5); Write-FileLog 'Recherche automatique des mises à jour des logiciels : reportée de 5 minutes (tâche déjà en cours).' 'APP'; return }
-            Write-FileLog 'Recherche des mises à jour des logiciels installés en arrière-plan (automatique).' 'APP'
-            Start-SoftSearch
-        } catch { Write-Ignored 'Recherche des mises à jour des logiciels au lancement' $_ }
-    })
-    $SoftAutoTimer.Start()
+# 2.0.1 : mises à jour des logiciels recherchées dès l'ouverture (avant : 30 s après, et désactivables), une fois
+# l'interface prête (réseau en tâche de fond, sans effet sur l'ouverture), puis toutes les 12 h (application gardée
+# ouverte dans la zone de notification) ; tâche déjà en cours (lecture de la liste, installation) : nouvel essai 15 s après
+$SoftAutoTimer = [Windows.Threading.DispatcherTimer]::new(); $SoftAutoTimer.Interval = [TimeSpan]::FromHours(12)
+function Invoke-SoftAutoSearch {
+    try {
+        if ($Sync.WgRunning -or $Sync.Running -or (Test-SoftUpgrading)) { $SoftAutoTimer.Interval = [TimeSpan]::FromSeconds(15); $SoftAutoTimer.Start(); return }
+        $SoftAutoTimer.Interval = [TimeSpan]::FromHours(12); $SoftAutoTimer.Start()
+        Write-FileLog 'Recherche des mises à jour des logiciels installés en arrière-plan (automatique).' 'APP'
+        Start-SoftSearch
+    } catch { Write-Ignored 'Recherche des mises à jour des logiciels à l''ouverture' $_ }
 }
-if (Get-SoftAuto) { Start-SoftAutoTimer }
+$SoftAutoTimer.Add_Tick({ $SoftAutoTimer.Stop(); Invoke-SoftAutoSearch })
+[void]$Window.Dispatcher.BeginInvoke([Action]{ Invoke-SoftAutoSearch }, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
 # application restée ouverte (zone de notification, lancement à l'ouverture de session) : nouvelle vérification toutes les 6 h,
 # sinon la version annoncée au lancement peut avoir été remplacée sur le dépôt
 $UpdUI.Recheck = [Windows.Threading.DispatcherTimer]::new(); $UpdUI.Recheck.Interval = [TimeSpan]::FromHours(6)
-$UpdUI.Recheck.Add_Tick({ if ((Get-UpdAuto) -and -not $BgJobs.ContainsKey('UpdDl')) { try { Start-UpdCheck $false } catch { Write-Ignored 'Recherche de mise à jour' $_ } } })
+$UpdUI.Recheck.Add_Tick({ if (-not $BgJobs.ContainsKey('UpdDl')) { try { Start-UpdCheck $false } catch { Write-Ignored 'Recherche de mise à jour' $_ } } })
 $UpdUI.Recheck.Start()
 # mise à jour de la session précédente non appliquée : expliquée une fois la fenêtre prête
 [void]$Window.Dispatcher.BeginInvoke([Action]{ try { Test-UpdResult } catch { Write-Ignored 'Résultat de la mise à jour' $_ } }, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
-if (Get-UpdAuto) { [void]$Window.Dispatcher.BeginInvoke([Action]{ try { Start-UpdCheck $false } catch { Write-Ignored 'Recherche de mise à jour' $_ } }, [Windows.Threading.DispatcherPriority]::ApplicationIdle) }
+[void]$Window.Dispatcher.BeginInvoke([Action]{ try { Start-UpdCheck $false } catch { Write-Ignored 'Recherche de mise à jour' $_ } }, [Windows.Threading.DispatcherPriority]::ApplicationIdle)

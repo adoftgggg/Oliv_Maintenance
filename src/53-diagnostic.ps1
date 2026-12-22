@@ -234,6 +234,8 @@ $SophosCli = Join-Path $env:ProgramFiles 'Sophos\Endpoint Defense\SophosIntercep
 $SophosUi = Join-Path $env:ProgramFiles 'Sophos\Sophos UI\Sophos UI.exe'
 function Add-AvScanMenu($V, [string]$Main, [int]$Threats = 0, [int]$Active = 0) {
     $g = $V.Parent
+    # 2.0.1 : un produit par ligne, noms alignés les uns sous les autres (avant : lignes calées à droite, noms décalés)
+    $V.Uid = 'block'; $V.TextAlignment = 'Left'; $V.HorizontalAlignment = 'Right'
     $cm = [Windows.Controls.ContextMenu]::new()
     $eng = $(if ($Main -eq 'defender') { 'Defender' } elseif ($Main -match '(?i)^other:.*sophos' -and (Test-Path -LiteralPath $SophosCli)) { 'Sophos' } else { '' })
     $name = $(if ($eng -eq 'Defender') { 'Microsoft Defender' } elseif ($eng -eq 'Sophos') { 'Sophos' } else { $Main -replace '^other:', '' })

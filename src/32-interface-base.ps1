@@ -897,7 +897,10 @@ function Set-TileInline($G, [bool]$On) {
     $k = $G.Children[0]; $v = $G.Children[1]
     [Windows.Controls.Grid]::SetRow($v, $(if ($On) { 0 } else { 1 })); [Windows.Controls.Grid]::SetColumn($v, $(if ($On) { 1 } else { 0 }))
     [Windows.Controls.Grid]::SetColumnSpan($v, $(if ($On) { 1 } else { 2 }))
-    $v.TextAlignment = $(if ($On) { 'Right' } else { 'Left' }); $v.Margin = New-Thickness 0 $(if ($On) { 0 } else { 1 }) 0 0
+    # valeur en bloc (Uid « block » : antivirus, un produit par ligne) : lignes alignées à gauche, bloc calé à droite
+    $blk = "$($v.Uid)" -eq 'block'
+    $v.TextAlignment = $(if ($On -and -not $blk) { 'Right' } else { 'Left' }); $v.HorizontalAlignment = $(if ($On -and $blk) { 'Right' } else { 'Stretch' })
+    $v.Margin = New-Thickness 0 $(if ($On) { 0 } else { 1 }) 0 0
     $k.Margin = New-Thickness 0 0 $(if ($On) { 12 } else { 0 }) 0
 }
 function Add-Spacer($Body) { $s = [Windows.Controls.Border]::new(); $s.Height = 10; [void]$Body.Children.Add($s) }
@@ -1074,15 +1077,6 @@ function Select-Folder([string]$Title, [string]$Start, $Owner) {
         return $null
     }
 }
-function Get-UpdAuto { $v = Get-RegValue $CardRegKey 'MajAuLancement'; $null -eq $v -or [int]$v -eq 1 }
-# recherche des mises à jour des logiciels installés (winget, Microsoft Store) en arrière-plan 30 s après le lancement ;
-# choix dans HKCU\Software\Oliv_Maintenance\Affichage\MajLogicielsAuLancement (activé par défaut)
-function Get-SoftAuto { $v = Get-RegValue $CardRegKey 'MajLogicielsAuLancement'; $null -eq $v -or [int]$v -eq 1 }
-# choix enregistré dans le registre : $true si l'écriture a réussi (l'interface n'affiche le choix qu'à cette condition)
-function Set-AffichageValue([string]$Name, [int]$Value) {
-    try { $k = Open-RegKey $CardRegKey $true $true; try { $k.SetValue($Name, $Value, [Microsoft.Win32.RegistryValueKind]::DWord) } finally { $k.Close() }; $true }
-    catch { Write-UiLog "Enregistrement du choix impossible ($Name) : $($_.Exception.Message)" 'ERROR'; Show-Info "Choix non enregistré.`n`n$($_.Exception.Message)" 'Error'; $false }
-}
 # ---------- Avancement réel des recherches en arrière-plan : étape publiée par le script (Set-JobStep) et, pendant une étape
 # longue, dernière progression publiée par la commande elle-même (Write-Progress d'Install-Module, d'un module constructeur...).
 # Étape sans mesure possible (recherche Windows Update : l'API ne donne aucune progression) : pourcentage du début d'étape.
@@ -1157,8 +1151,6 @@ function Show-CopyFeedback($Btn, [bool]$Ok, [string]$Word = 'Copié') {
     })
     $st.Timer = $t; $t.Start()
 }
-# alertes du poste en notification Windows (Paramètres > Général > Fenêtre et zone de notification), activées par défaut
-function Get-AlertOn { $v = Get-RegValue $CardRegKey 'AlertesPoste'; $null -eq $v -or [int]$v -eq 1 }
 
 # 2.0 b20 : champ de recherche des fenêtres, identique à celui des pages (cadre arrondi, loupe, texte d'aide, clic sur le
 # cadre = saisie, cadre en couleur d'accent pendant la saisie) ; renvoie @{ Box; Text }

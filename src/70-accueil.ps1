@@ -235,15 +235,35 @@ function New-SpecTile($Field, $Icon) {
     $ic = New-TileIcon $Icon 18; $ic.Margin = New-Thickness 0 2 12 0; $ic.VerticalAlignment = 'Top'; [void]$g.Children.Add($ic)
     $st = [Windows.Controls.StackPanel]::new(); [Windows.Controls.Grid]::SetColumn($st, 1); [void]$g.Children.Add($st)
     $lab = New-Text '' 'Muted'; $lab.TextWrapping = 'NoWrap'; $lab.TextTrimming = 'CharacterEllipsis'; [void]$st.Children.Add($lab)
-    $val = New-Text ''; $val.FontWeight = [Windows.FontWeights]::SemiBold; $val.Margin = New-Thickness 0 2 0 0; $val.MaxHeight = 40; $val.TextTrimming = 'CharacterEllipsis'; [void]$st.Children.Add($val)
+    # 2.0.2 : valeur sélectionnable et copiable (Ctrl+C, clic droit > Copier) comme les lignes des autres cartes
+    $val = New-SelText '' 'FgBrush'; $val.FontWeight = [Windows.FontWeights]::SemiBold; $val.Margin = New-Thickness 0 2 0 0; $val.MaxHeight = 40; $val.TextWrapping = 'Wrap'; [void]$st.Children.Add($val)
     $bind = { param($El, $Prop, $Src, [string]$Path) $x = [Windows.Data.Binding]::new($Path); $x.Source = $Src; $x.Mode = 'OneWay'; [void]$El.SetBinding($Prop, $x) }
     & $bind $lab ([Windows.Controls.TextBlock]::TextProperty) $key 'Text'
-    & $bind $val ([Windows.Controls.TextBlock]::TextProperty) $Field 'Text'
-    & $bind $val ([Windows.Controls.TextBlock]::ForegroundProperty) $Field 'Foreground'
+    & $bind $val ([Windows.Controls.TextBox]::TextProperty) $Field 'Text'
+    & $bind $val ([Windows.Controls.Control]::ForegroundProperty) $Field 'Foreground'
     & $bind $val ([Windows.FrameworkElement]::ToolTipProperty) $Field 'Text'
     & $bind $b ([Windows.UIElement]::VisibilityProperty) $row 'Visibility'
     & $bind $b ([Windows.FrameworkElement]::ToolTipProperty) $Field.Parent 'ToolTip'
-    @{ Root = $b; Grid = $g; Value = $val }
+    @{ Root = $b; Grid = $g; Value = $val; Body = $st; Label = $lab }
+}
+# 2.0.1 : tuiles Matériel en grille (2 colonnes, 1 si la carte est étroite), tuiles masquées sautées ; tuile Mémoire
+# dépliée = étendue sur toute la largeur, détail de la mémoire dedans (avant : UniformGrid, détail sous les tuiles)
+function Update-SpecLayout {
+    $g = $InfoUI.SpecGrid; if (-not $g) { return }
+    $n = $(if ($g.ActualWidth -gt 0 -and $g.ActualWidth -lt 360) { 1 } else { 2 })
+    $r = 0; $c = 0
+    foreach ($t in @($InfoUI.SpecTiles)) {
+        if ("$($t.Visibility)" -eq 'Collapsed') { continue }
+        $wide = $n -gt 1 -and $t -eq $InfoUI.RamRow -and [bool]$InfoUI.RamOpen
+        if ($wide -and $c -gt 0) { $r++; $c = 0 }
+        [Windows.Controls.Grid]::SetRow($t, $r); [Windows.Controls.Grid]::SetColumn($t, $c); [Windows.Controls.Grid]::SetColumnSpan($t, $(if ($wide) { $n } else { 1 }))
+        if ($wide) { $c = $n } else { $c++ }
+        if ($c -ge $n) { $r++; $c = 0 }
+    }
+    $rows = [int][math]::Max([double]1, $r + [int]($c -gt 0))
+    while ($g.RowDefinitions.Count -lt $rows) { $rd = [Windows.Controls.RowDefinition]::new(); $rd.Height = [Windows.GridLength]::Auto; [void]$g.RowDefinitions.Add($rd) }
+    while ($g.RowDefinitions.Count -gt $rows) { $g.RowDefinitions.RemoveAt($g.RowDefinitions.Count - 1) }
+    $g.ColumnDefinitions[1].Width = $(if ($n -gt 1) { [Windows.GridLength]::new(1, 'Star') } else { [Windows.GridLength]::new(0) })
 }
 # fiche d'identité du poste, en tête de l'Accueil (2.0) : icône, nom du poste en grand, modèle et Windows, pastilles d'état
 # (allumé depuis, redémarrage, domaine, compte, date d'installation, dossier des journaux)
@@ -359,37 +379,55 @@ function Set-HeroLayout([bool]$Stack) {
     Add-CardCopy $c; $c.Body.Children[0].Margin = New-Thickness 22 20 14 12; $c.Card.Margin = New-Thickness 0 0 0 0
     [void]$Ui.HeroGrid.Children.Add($c.Card)
 
-    # 2.0 : Matériel en tuiles (icône, composant, valeur) pour l'essentiel : modèle, processeur, mémoire, carte graphique,
-    # batterie ; N° de série et BIOS en lignes dessous. Lignes d'origine gardées masquées (rapport, copie, mises à jour) :
+    # 2.0 : Matériel en tuiles (icône, composant, valeur) : modèle, processeur, mémoire, carte graphique, batterie, et depuis
+    # la 2.0.1 N° de série et BIOS (avant : lignes sous les tuiles). Lignes d'origine gardées masquées (rapport, copie, mises à jour) :
     # chaque tuile en suit le texte, la couleur et la visibilité. Fabricant : donnée masquée (ligne Modèle composée)
     $c = New-Card 'Matériel' '' ([string][char]0xE7F4)
     $hid = New-KvDataPanel; [void]$c.Body.Children.Add($hid)
-    $tg = [Windows.Controls.Primitives.UniformGrid]::new(); $tg.Columns = 2; $tg.Margin = New-Thickness 34 0 6 8; [void]$c.Body.Children.Add($tg)
-    $tg.Add_SizeChanged({ param($s, $e) $n = $(if ($e.NewSize.Width -lt 360) { 1 } else { 2 }); if ($s.Columns -ne $n) { $s.Columns = $n } })
-    foreach ($k in 'Modèle', 'Processeur', 'Mémoire', 'Carte graphique', 'Batterie') { $f[$k] = Add-KV $hid $k '' }
-    foreach ($k in 'N° de série', 'BIOS / UEFI', 'Fabricant') { $f[$k] = Add-KV $c.Body $k '' }
+    $tg = [Windows.Controls.Grid]::new(); $tg.Margin = New-Thickness 34 0 6 8; [void]$c.Body.Children.Add($tg)
+    foreach ($i in 0, 1) { [void]$tg.ColumnDefinitions.Add([Windows.Controls.ColumnDefinition]::new()) }
+    $InfoUI.SpecGrid = $tg; $InfoUI.SpecTiles = [Collections.Generic.List[object]]::new(); $InfoUI.RamOpen = $false
+    $tg.Add_SizeChanged({ param($s, $e) if ($e.WidthChanged) { Update-SpecLayout } })
+    foreach ($k in 'Modèle', 'Processeur', 'Mémoire', 'Carte graphique', 'Batterie', 'N° de série', 'BIOS / UEFI') { $f[$k] = Add-KV $hid $k '' }
+    $f['Fabricant'] = Add-KV $c.Body 'Fabricant' ''
     $f['Fabricant'].Parent.Parent.Visibility = 'Collapsed'; $f['Fabricant'].Tag = 'data'
     $f['Carte graphique'].Parent.Parent.Visibility = 'Collapsed'
     $f['Batterie'].Parent.Parent.Visibility = 'Collapsed'
     $f['Modèle'].Add_TextChanged({ try { Update-PcHero } catch { Write-Ignored 'Fiche Ce PC' $_ } })
     $tiles = @{}
-    foreach ($ti in @(@('Modèle', 0xE7F8), @('Processeur', $IconPathCpu), @('Mémoire', $IconPathMem), @('Carte graphique', 0xE7F4), @('Batterie', 0xE83F))) {
-        $tiles[$ti[0]] = New-SpecTile $f[$ti[0]] $ti[1]; [void]$tg.Children.Add($tiles[$ti[0]].Root)
+    # tuile masquée ou réaffichée (carte graphique, batterie) : grille recomposée
+    $visDesc = [ComponentModel.DependencyPropertyDescriptor]::FromProperty([Windows.UIElement]::VisibilityProperty, [Windows.Controls.Border])
+    foreach ($ti in @(@('Modèle', 0xE7F8), @('Processeur', $IconPathCpu), @('Mémoire', $IconPathMem), @('Carte graphique', 0xE7F4), @('Batterie', 0xE83F), @('N° de série', 0xE8EC), @('BIOS / UEFI', 0xE950))) {
+        $tiles[$ti[0]] = New-SpecTile $f[$ti[0]] $ti[1]; [void]$tg.Children.Add($tiles[$ti[0]].Root); $InfoUI.SpecTiles.Add($tiles[$ti[0]].Root)
+        [Windows.Automation.AutomationProperties]::SetAutomationId($tiles[$ti[0]].Label, 'SpecTile' + $InfoUI.SpecTiles.Count)
+        $visDesc.AddValueChanged($tiles[$ti[0]].Root, [EventHandler]{ try { Update-SpecLayout } catch { Write-Ignored 'Tuiles Matériel' $_ } })
     }
-    # barrettes mémoire sous les tuiles (SMBIOS via Win32_PhysicalMemory, lu en arrière-plan) : emplacement, fabricant,
-    # référence, capacité, vitesse configurée / nominale ; emplacements libres (Win32_PhysicalMemoryArray)
-    $InfoUI.RamPanel = [Windows.Controls.StackPanel]::new()
-    $c.Body.Children.Insert($c.Body.Children.IndexOf($tg) + 1, $InfoUI.RamPanel)
-    # détail replié : clic sur la tuile Mémoire pour le dérouler / l'enrouler (main, chevron et infobulle posés seulement
-    # quand le détail est lu et non vide : Set-RamFold)
+    Update-SpecLayout
+    # détail de la mémoire dans la tuile Mémoire (SMBIOS via Win32_PhysicalMemory, lu en arrière-plan) : type, emplacement,
+    # fabricant, référence, capacité, vitesse configurée / nominale ; emplacements libres (Win32_PhysicalMemoryArray)
+    $InfoUI.RamPanel = [Windows.Controls.StackPanel]::new(); [void]$tiles['Mémoire'].Body.Children.Add($InfoUI.RamPanel)
+    # détail replié : clic sur la tuile Mémoire pour l'étendre (toute la largeur, détail affiché) ou la réduire (main,
+    # chevron et infobulle posés seulement quand le détail est lu et non vide : Set-RamFold) ; clic dans le détail (sélection
+    # du texte) sans effet
     $InfoUI.RamPanel.Visibility = 'Collapsed'; $mr = $tiles['Mémoire'].Root; $InfoUI.RamRow = $mr
     $InfoUI.RamChev = New-FoldChevron $false; $InfoUI.RamChev.VerticalAlignment = 'Center'; $InfoUI.RamChev.Margin = New-Thickness 8 0 0 0
     $InfoUI.RamChev.Visibility = 'Hidden'; [Windows.Controls.Grid]::SetColumn($InfoUI.RamChev, 2); [void]$tiles['Mémoire'].Grid.Children.Add($InfoUI.RamChev)
-    $mr.Add_MouseLeftButtonUp({ param($s, $e)
+    # clic reçu même sur la valeur (zone de texte sélectionnable, qui garde le clic pour elle) ; texte sélectionné à la
+    # souris (copie) : tuile inchangée
+    $mr.AddHandler([Windows.UIElement]::MouseLeftButtonUpEvent, [Windows.Input.MouseButtonEventHandler]{ param($s, $e)
         if (-not $InfoUI.RamFoldOn) { return }
-        $op = $InfoUI.RamPanel.Visibility -ne 'Visible'
+        try {
+            $x = $e.OriginalSource
+            while ($x -and $x -ne $s) {
+                if ($x -eq $InfoUI.RamPanel) { return }
+                if ($x -is [Windows.Controls.TextBox] -and $x.SelectionLength -gt 0) { return }
+                $x = $(if ($x -is [Windows.Media.Visual]) { [Windows.Media.VisualTreeHelper]::GetParent($x) } else { [Windows.LogicalTreeHelper]::GetParent($x) })
+            }
+        } catch { $null = $_ }
+        $op = -not $InfoUI.RamOpen; $InfoUI.RamOpen = $op
+        try { Update-SpecLayout } catch { Write-Ignored 'Tuiles Matériel' $_ }
         # dépliage animé comme les autres dépliants (Set-Fold), chevron commun
-        Set-Fold $InfoUI.RamPanel $op; Set-FoldChevron $InfoUI.RamChev $op })    # détail des barrettes déjà lu (passe initiale terminée avant la construction de la page) : affiché tout de suite
+        Set-Fold $InfoUI.RamPanel $op; Set-FoldChevron $InfoUI.RamChev $op }, $true)    # détail des barrettes déjà lu (passe initiale terminée avant la construction de la page) : affiché tout de suite
     if ($Sync.RamMods) { try { Show-RamModule } catch { Write-Ignored 'Détail de la mémoire' $_ } }
     # températures (processeur, carte graphique) : relevé demandé toutes les 2 s au fil des capteurs quand l'Accueil est
     # affiché (même relevé que le moniteur d'activité), relevé arrivé affiché au contrôle suivant (1 s ; capteurs relus à la seconde) ; ligne masquée si
@@ -973,13 +1011,13 @@ function Set-RamFold([bool]$On) {
     $mr.Cursor = $(if ($On) { [Windows.Input.Cursors]::Hand } else { $null })
     $mr.ToolTip = $(if ($On) { 'Cliquer pour afficher ou masquer le détail de la mémoire' } else { $null })
     if ($InfoUI.RamChev) { $InfoUI.RamChev.Visibility = $(if ($On) { 'Visible' } else { 'Hidden' }) }
-    if (-not $On) { $InfoUI.RamPanel.Visibility = 'Collapsed' }
+    if (-not $On) { $InfoUI.RamPanel.Visibility = 'Collapsed'; if ($InfoUI.RamOpen) { $InfoUI.RamOpen = $false; Update-SpecLayout; Set-FoldChevron $InfoUI.RamChev $false } }
 }
 function Show-RamModule {
     $p = $InfoUI.RamPanel; $r = $Sync.RamMods; if (-not $p -or -not $r) { return }; $p.Children.Clear()
     Set-RamFold (@($r.Mods | Where-Object { $_ }).Count -gt 0)
-    # lignes de détail décalées sous Mémoire (clé indentée comme les cœurs sous le processeur)
-    $p.Margin = New-Thickness 22 0 0 0
+    # lignes de détail dans la tuile Mémoire, sous sa valeur (lignes sans retrait)
+    $p.Margin = New-Thickness 0 8 0 0
     $ty = @{ 24 = 'DDR3'; 26 = 'DDR4'; 34 = 'DDR5'; 35 = 'LPDDR5'; 30 = 'LPDDR4'; 29 = 'LPDDR3' }
     $mods = @($r.Mods | Where-Object { $_ })
     $desc = { param($m, [int]$Gb) $parts = @()
@@ -992,9 +1030,11 @@ function Show-RamModule {
         $tot = [int](($mods | Measure-Object -Property Gb -Sum).Sum)
         $v = Add-KV $p 'Type' ('Soudée sur la carte mère (non remplaçable)  ·  ' + (& $desc $mods[0] $tot)); $v.FontSize = 12
         $v.ToolTip = 'Windows la décrit en {0} {1} de {2} Go (canaux ou puces), pas en barrettes.' -f $mods.Count, (Get-Plural $mods.Count 'bloc' 'blocs'), $mods[0].Gb
+        foreach ($x in $p.Children) { $x.Margin = New-Thickness 0 }
         return
     }
     foreach ($m in $mods) { $v = Add-KV $p $(if ($m.Slot) { $m.Slot } else { 'Barrette' }) (& $desc $m $m.Gb); $v.FontSize = 12; $v.ToolTip = 'Lu dans le SMBIOS. Timings (CL...) non fournis par Windows.' }
     $free = [math]::Max([int]0, $r.Slots - $mods.Count)
     if ($r.Slots -gt 0) { $v = Add-KV $p 'Emplacements' ('{0} sur {1} {2}  ·  {3} {4}' -f $mods.Count, $r.Slots, (Get-Plural $mods.Count 'utilisé' 'utilisés'), $free, (Get-Plural $free 'libre' 'libres')); $v.FontSize = 12 }
+    foreach ($x in $p.Children) { $x.Margin = New-Thickness 0 }
 }

@@ -263,12 +263,12 @@ function Update-Overview {
 }
 # besoin que « Tout corriger » traite : à traiter (orange), action disponible, et qui corrige (pas une recherche ni une mesure)
 # vérification encore attendue : recherche ou mesure en cours, ou recherche automatique pas encore faite (mesure du
-# nettoyage, logiciels 30 s après le lancement si le réglage est actif) ; une installation en cours n'en est pas une
+# nettoyage, logiciels recherchés à l'ouverture) ; une installation en cours n'en est pas une
 function Test-OvPending([string]$Key, $S) {
     if (-not $S) { return $false }
     if ($S.Lvl -eq 'busy') { return [bool]("$($S.Main)" -match '^(Recherche|Mesure)') }
     if ($S.Lvl -ne 'idle') { return $false }
-    [bool]($Key -eq 'Clean' -or ($Key -eq 'Soft' -and (Get-SoftAuto)))
+    [bool]($Key -in 'Clean', 'Soft')
 }
 function Get-OvVerdict([int]$Err, [int]$Warn, [int]$Busy, [int]$Pend) {
     $(if ($Pend) { 'busy' } elseif ($Err) { 'err' } elseif ($Warn) { 'warn' } elseif ($Busy) { 'busy' } else { 'ok' })

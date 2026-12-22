@@ -74,10 +74,9 @@ $Ui.AutoReboot.Add_Click({ param($s, $e)
 })
 # Alertes du poste en notification Windows (application réduite ou dans la zone de notification) : redémarrage en
 # attente, mises à jour Windows, mises à jour de logiciels, disque presque plein, disque usé ou chaud. Une notification par alerte nouvelle
-# (rien de répété tant que l'alerte reste la même), contrôle toutes les 60 s. Réglage : Paramètres > Général > Fenêtre et zone de notification.
+# (rien de répété tant que l'alerte reste la même), contrôle toutes les 60 s. Toujours actives depuis la 2.0.1 (plus d'option).
 $AlertSeen = @{}
 function Watch-PcAlert {
-    if (-not (Get-AlertOn)) { return }
     $al = [ordered]@{}
     try { $rs = Get-RebootState; if ($rs -and @($rs.Why).Count) { $al['reboot|' + (@($rs.Why) -join ';')] = @('Redémarrage en attente', ((@($rs.Why) -join ' ; ') + '. Cliquer pour voir le détail.'), 'Warning', { Show-Page 'Info' }) } } catch { $null = $_ }
     try { $n = @($Sync.WuPending.Items | Where-Object { $_ }).Count; if ($n) { $al["wu|$n"] = @('Mises à jour Windows', ('{0} {1}. Cliquer pour les voir.' -f $n, (Get-Plural $n 'mise à jour disponible' 'mises à jour disponibles')), 'Info', { Show-Page 'Info' }) } } catch { $null = $_ }

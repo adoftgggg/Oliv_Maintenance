@@ -563,7 +563,19 @@ foreach ($n in @($av | ForEach-Object { "$($_.displayName)" } | Where-Object { $
 }
 $mpMode = ''
 # Defender passif ou arrêté (autre antivirus actif) : affiché comme tel, ses signatures ne comptent pas dans la couleur
-try { $mp = Get-MpComputerStatus -ErrorAction Stop; $mpMode = "$($mp.AMRunningMode)"; $avs.Add(@{ Name = 'Windows Defender'; Date = $mp.AntivirusSignatureLastUpdated; Passive = $mpMode -ne 'Normal' }) } catch {}
+# 2.0.1 : Defender arrêté (« Not running », autre antivirus actif) : Get-MpComputerStatus ne donne plus la date des
+# signatures (« maj le : inconnue ») alors que Windows Update continue de les installer ; date lue dans le registre de
+# Defender (SignaturesLastUpdated, FILETIME de 8 octets)
+try {
+    $mp = Get-MpComputerStatus -ErrorAction Stop; $mpMode = "$($mp.AMRunningMode)"; $d = $mp.AntivirusSignatureLastUpdated
+    if (-not $d) {
+        try {
+            $raw = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows Defender\Signature Updates' -Name SignaturesLastUpdated -ErrorAction Stop).SignaturesLastUpdated
+            if ($raw -is [byte[]] -and $raw.Length -ge 8) { $ft = [BitConverter]::ToInt64($raw, 0); if ($ft -gt 0) { $d = [DateTime]::FromFileTime($ft) } }
+        } catch { $d = $null }
+    }
+    $avs.Add(@{ Name = 'Windows Defender'; Date = $d; Passive = $mpMode -ne 'Normal' })
+} catch {}
 if ($avs.Count) {
     $txt = ($avs | ForEach-Object { '{0} ({1}maj le : {2})' -f $_.Name, $(if ($_.Passive) { 'passif, ' } else { '' }), $(if ($_.Date) { '{0:dd/MM/yyyy HH:mm}' -f $_.Date } else { 'inconnue' }) }) -join "`n"
     # couleur : âge des signatures des antivirus actifs dont la date est connue (date illisible pour la plupart des produits

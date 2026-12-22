@@ -123,7 +123,8 @@ function New-SettingsPage {
     [void]$lb.Children.Add($b3); [void]$lb.Children.Add($b2); [void]$lb.Children.Add($b1); [void]$c.Body.Children.Add($lb)
     [void]$p.Children.Add($c.Card)
 
-    # Fenêtre et zone de notification : réduction, bouton Fermer, position mémorisée, alertes quand l'application est réduite
+    # Fenêtre et zone de notification : réduction, bouton Fermer, position mémorisée (alertes quand l'application est réduite
+    # toujours actives depuis la 2.0.1, sans option)
     $c = New-Card 'Fenêtre et zone de notification' '' ([string][char]0xE737)
     $SetUI.TrayMin = Add-SettingsChoice $c.Body 'Bouton Réduire' '' ([ordered]@{ Bar = 'Barre des tâches'; Tray = 'Près de l''horloge' }) $(if ($Tray.Min) { 'Tray' } else { 'Bar' }) {
         param($s, $e)
@@ -148,12 +149,6 @@ function New-SettingsPage {
         foreach ($b in $SetUI.WinPos) { $b.Tag = $(if ($b.DataContext -eq $s.DataContext) { 'on' } else { '' }) }
         Write-UiLog $(if ($WinPos.Enabled) { 'Taille et position des fenêtres : mémorisées.' } else { 'Taille et position des fenêtres : par défaut.' }) 'APP'
     }
-    $SetUI.AlertOn = Add-SettingsChoice $c.Body 'Alertes quand l''application est réduite' 'Redémarrage en attente, mises à jour disponibles, disque presque plein.' ([ordered]@{ On = 'Activées'; Off = 'Désactivées' }) $(if (Get-AlertOn) { 'On' } else { 'Off' }) {
-        param($s, $e) $on = "$($s.DataContext)" -eq 'On'
-        # écriture en échec : erreur affichée, bouton et Journal inchangés (avant : choix affiché comme pris)
-        if (-not (Set-AffichageValue 'AlertesPoste' ([int]$on))) { return }
-        foreach ($x in $SetUI.AlertOn) { $x.Tag = $(if ($x.DataContext -eq $s.DataContext) { 'on' } else { '' }) }
-        Write-UiLog ('Alertes du poste en notification : {0}.' -f $(if ($on) { 'activées' } else { 'désactivées' })) 'APP' }
     [void]$p.Children.Add($c.Card)
 
     # Configuration du poste : exportation / importation (préparer un autre PC à l'identique)
@@ -208,17 +203,8 @@ function New-SettingsPage {
     [void]$bar.Children.Add($rb); [void]$c.Body.Children.Add($bar)
     & $setFoot $c $bar; & $setCell $c 1 2
 
-    $c = New-Card 'Mises à jour de l''application' '' ([string][char]0xE895)
-    $SetUI.UpdAuto = Add-SettingsChoice $c.Body 'Nouvelle version d''Oliv_Maintenance' 'Recherchée au lancement, jamais installée sans ton accord.' ([ordered]@{ On = 'Activée'; Off = 'Désactivée' }) $(if (Get-UpdAuto) { 'On' } else { 'Off' }) {
-        param($s, $e) if (-not (Set-UpdAuto ("$($s.DataContext)" -eq 'On'))) { return }; foreach ($x in $SetUI.UpdAuto) { $x.Tag = $(if ($x.DataContext -eq $s.DataContext) { 'on' } else { '' }) }
-        Write-UiLog ('Recherche de mise à jour au lancement : {0}.' -f $(if ("$($s.DataContext)" -eq 'On') { 'activée' } else { 'désactivée' })) 'APP' }
-    $SetUI.SoftAuto = Add-SettingsChoice $c.Body 'Mises à jour des logiciels' 'Recherchées 30 s après le lancement (winget et Microsoft Store), jamais installées sans ton accord.' ([ordered]@{ On = 'Activée'; Off = 'Désactivée' }) $(if (Get-SoftAuto) { 'On' } else { 'Off' }) {
-        param($s, $e) if (-not (Set-SoftAuto ("$($s.DataContext)" -eq 'On'))) { return }; foreach ($x in $SetUI.SoftAuto) { $x.Tag = $(if ($x.DataContext -eq $s.DataContext) { 'on' } else { '' }) }
-        Write-UiLog ('Recherche des mises à jour des logiciels au lancement : {0}.' -f $(if ("$($s.DataContext)" -eq 'On') { 'activée' } else { 'désactivée' })) 'APP' }
-    # recherche manuelle et état : en-tête de Paramètres (pas de doublon dans cette carte ; état affiché à la fin de la construction)
-    $c.Card.Margin = New-Thickness 0 12 0 0
-    [void]$p.Children.Add($c.Card)
-
+    # 2.0.1 : recherches de mise à jour (application et logiciels) toujours faites à l'ouverture, sans option ; état et
+    # recherche manuelle dans l'en-tête des Paramètres
     $c = New-Card 'Onglets et cartes affichés' 'Onglets de la barre et cartes de chaque onglet : affichés ou masqués, ordre des cartes (raccourci : clic droit sur une carte)' ([string][char]0xE8A9)
     $SetUI.CardsBody = [Windows.Controls.StackPanel]::new(); [void]$c.Body.Children.Add($SetUI.CardsBody); $c.Card.Margin = New-Thickness 0 12 0 12
     [void]$p.Children.Add($c.Card)
@@ -229,10 +215,9 @@ function New-SettingsPage {
 }
 # Disposition des Paramètres : toutes les cartes à droite, rubrique par rubrique ; sommaire à gauche, qui reste visible
 # pendant le défilement, amène à la rubrique choisie et suit la rubrique affichée.
-# rubrique Mises à jour en premier : visible dès l'ouverture des paramètres ; 4 rubriques depuis la 1.21.53 (avant : 6,
-# Apparence, Démarrage, Fenêtre et Raccourcis séparés), réglages de l'application réunis dans « Général »
+# 3 rubriques depuis la 2.0.1 (rubrique Mises à jour retirée : recherches sans option) ; réglages de l'application réunis
+# dans « Général » depuis la 1.21.53
 $SettingsSections = [ordered]@{
-    Update  = @{ T = 'Mises à jour'; G = 0xE895; C = @('Mises à jour de l''application') }
     General = @{ T = 'Général'; G = 0xE713; C = @('Apparence', 'Démarrage', 'Fenêtre et zone de notification', 'Raccourcis'); Merge = $true }
     Tabs    = @{ T = 'Onglets et cartes'; G = 0xE8A9; C = @('Onglets et cartes affichés') }
     Save    = @{ T = 'Sauvegarde et réinitialisation'; N = 'Sauvegarde'; G = 0xE777; C = @('Configuration du poste', 'Restauration des réglages', 'Réinitialisation'); Merge = $true }
@@ -322,7 +307,7 @@ function Set-SettingsLayout($P, $Cols) {
         $SetUI.SecScrollHooked = $true
         $Ui.PageSettings.Add_ScrollChanged({ Update-SettingsNav })
     }
-    Set-SettingsNavOn 'Update'
+    Set-SettingsNavOn @($SettingsSections.Keys)[0]
 }
 # texte d'un élément d'interface (libellés, boutons) sans accents ni casse, pour la recherche dans les Paramètres
 # (expression régulière : avant, chaque caractère passait dans un Where-Object, 0,3 à 1 s par lettre tapée)
@@ -607,14 +592,14 @@ function Export-PcConfig {
     Add-SessionEvent 'Configuration' 'Exportation de la configuration' ('{0} réglages, {1} applications' -f $tw.Count, $inst.Count) 'ok'
     Show-Info ("Configuration exportée.`n`n{0} réglages, {1} applications du catalogue.`n`n{2}" -f $tw.Count, $inst.Count, $dlg.FileName) 'Ok'
 }
-# Paramètres de l'application elle-même (thème, taille, animations, démarrage, fenêtre, zone de notification, alertes,
-# recherches au lancement, ordre des cartes) : exportés avec la configuration pour cloner l'application d'un PC à l'autre
+# Paramètres de l'application elle-même (thème, taille, animations, démarrage, fenêtre, zone de notification, ordre des
+# cartes) : exportés avec la configuration pour cloner l'application d'un PC à l'autre
 function Get-AppPref {
     $st = 'Info'; try { if (Test-Path -LiteralPath $StartFile) { $st = [IO.File]::ReadAllText($StartFile).Trim() } } catch { $null = $_ }
     $ord = [ordered]@{}; foreach ($pg in $CardPages.Keys) { $v = @((Get-RegValue $CardRegKey "CartesOrdre_$pg") | Where-Object { $_ }); if ($v.Count) { $ord[$pg] = $v } }
     [ordered]@{ Theme = "$($Sync.ThemeMode)"; Zoom = $UiZoom; Onglet = $st; Positions = [bool]$WinPos.Enabled
         ReduireZone = [bool]$Tray.Min; FermerReduit = [bool]$Tray.Close; DemarrageReduit = [bool]$Tray.StartMin; OuvertureSession = [bool](Get-AutoStartTask)
-        Alertes = [bool](Get-AlertOn); MajAuLancement = [bool](Get-UpdAuto); MajLogiciels = [bool](Get-SoftAuto); OrdreCartes = $ord }
+        OrdreCartes = $ord }
 }
 # lignes du récapitulatif d'importation (différences seulement) et application
 function Get-AppPrefDiff($P) {
@@ -624,7 +609,7 @@ function Get-AppPrefDiff($P) {
     if ($P.Theme -and "$($P.Theme)" -ne $cur.Theme -and $ThemeModes.Contains("$($P.Theme)")) { $l += 'Thème : ' + $ThemeModes["$($P.Theme)"].Label }
     if ($P.Zoom -and [double]$P.Zoom -ne [double]$cur.Zoom) { $l += 'Taille de l''interface : {0:N0} %' -f ([double]$P.Zoom * 100) }
     if ($P.Onglet -and "$($P.Onglet)" -ne $cur.Onglet -and $StartPages.Contains("$($P.Onglet)")) { $l += 'Onglet à l''ouverture : ' + $StartPages["$($P.Onglet)"] }
-    foreach ($x in @(@('Positions', 'Taille et position des fenêtres mémorisées'), @('ReduireZone', 'Réduire dans la zone de notification'), @('FermerReduit', 'Bouton Fermer : réduire'), @('DemarrageReduit', 'Démarrage réduit'), @('OuvertureSession', 'Ouverture à l''ouverture de session'), @('Alertes', 'Alertes du poste en notification'), @('MajAuLancement', 'Recherche de mise à jour au lancement'), @('MajLogiciels', 'Recherche des mises à jour des logiciels au lancement'))) {
+    foreach ($x in @(@('Positions', 'Taille et position des fenêtres mémorisées'), @('ReduireZone', 'Réduire dans la zone de notification'), @('FermerReduit', 'Bouton Fermer : réduire'), @('DemarrageReduit', 'Démarrage réduit'), @('OuvertureSession', 'Ouverture à l''ouverture de session'))) {
         if ($null -ne $P.($x[0]) -and [bool]$P.($x[0]) -ne [bool]$cur[$x[0]]) { $l += '{0} : {1}' -f $x[1], (& $on $P.($x[0])) }
     }
     $n = 0; if ($P.OrdreCartes) { foreach ($pp in $P.OrdreCartes.PSObject.Properties) { if ((@($pp.Value) -join '§') -ne (@($cur.OrdreCartes[$pp.Name]) -join '§')) { $n++ } } }
@@ -639,8 +624,7 @@ function Set-AppPref($P) {
     # mémorisation désactivée : positions oubliées, comme le choix fait à la main (avant : gardées et reprises à la réactivation)
     try { if ($null -ne $P.Positions) { $WinPos.Enabled = [bool]$P.Positions; if (-not $WinPos.Enabled) { $WinPos.W = @{} }; Save-WindowPositionStore } } catch { Write-Ignored 'Importation : positions' $_ }
     try { if ($null -ne $P.ReduireZone) { $Tray.Min = [bool]$P.ReduireZone }; if ($null -ne $P.FermerReduit) { $Tray.Close = [bool]$P.FermerReduit; $Tray.CloseSet = $true }; if ($null -ne $P.DemarrageReduit) { $Tray.StartMin = [bool]$P.DemarrageReduit }; Save-TraySetting } catch { Write-Ignored 'Importation : zone de notification' $_ }
-    try { if ($null -ne $P.Alertes) { [void](Set-AffichageValue 'AlertesPoste' ([int][bool]$P.Alertes)) } } catch { Write-Ignored 'Importation : alertes' $_ }
-    try { if ($null -ne $P.MajAuLancement) { [void](Set-UpdAuto ([bool]$P.MajAuLancement)) }; if ($null -ne $P.MajLogiciels) { [void](Set-SoftAuto ([bool]$P.MajLogiciels)) } } catch { Write-Ignored 'Importation : recherches au lancement' $_ }
+    # champs alertes et recherches au lancement des fichiers d'avant la 2.0.1 : ignorés (toujours actifs, sans option)
     try { if ($null -ne $P.OuvertureSession -and [bool]$P.OuvertureSession -ne [bool](Get-AutoStartTask)) { Set-AutoStart ([bool]$P.OuvertureSession) } } catch { Write-UiLog "Importation : ouverture de session - $($_.Exception.Message)" 'WARN' }
     try {
         if ($P.OrdreCartes) {
@@ -653,8 +637,7 @@ function Set-AppPref($P) {
     if ($SetUI.Built) {
         $now = Get-AppPref
         $map = @{ Start = "$($now.Onglet)"; WinPos = $(if ($now.Positions) { 'On' } else { 'Off' }); TrayMin = $(if ($now.ReduireZone) { 'Tray' } else { 'Bar' })
-                  TrayClose = $(if ($now.FermerReduit) { 'Tray' } else { 'Close' }); StartMin = $(if ($now.DemarrageReduit) { 'Tray' } else { 'Window' }); AutoStart = $(if ($now.OuvertureSession) { 'On' } else { 'Off' })
-                  AlertOn = $(if ($now.Alertes) { 'On' } else { 'Off' }); UpdAuto = $(if ($now.MajAuLancement) { 'On' } else { 'Off' }); SoftAuto = $(if ($now.MajLogiciels) { 'On' } else { 'Off' }) }
+                  TrayClose = $(if ($now.FermerReduit) { 'Tray' } else { 'Close' }); StartMin = $(if ($now.DemarrageReduit) { 'Tray' } else { 'Window' }); AutoStart = $(if ($now.OuvertureSession) { 'On' } else { 'Off' }) }
         foreach ($k in $map.Keys) { foreach ($b in @($SetUI[$k])) { if ($b) { $b.Tag = $(if ("$($b.DataContext)" -eq $map[$k]) { 'on' } else { '' }) } } }
     }
 }
