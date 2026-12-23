@@ -30,8 +30,8 @@ Chaque réglage est expliqué en clair, et tout ce que fait l'application est no
 
 ## Démarrer
 
-1. [Télécharger le fichier `Oliv_Maintenance_x.y.z.exe`](https://github.com/adoftgggg/Oliv_Maintenance/releases/latest)
-   (rubrique *Assets* de la page).
+1. Ouvrir la [page de la dernière version](https://github.com/adoftgggg/Oliv_Maintenance/releases/latest) et cliquer
+   sur le lien **Téléchargement** : le fichier `Oliv_Maintenance_x.y.z.exe` arrive dans Téléchargements.
 2. Le lancer : Windows demande l'autorisation administrateur, nécessaire pour réparer et régler le système.
 
 C'est tout : rien à installer, rien à configurer.
