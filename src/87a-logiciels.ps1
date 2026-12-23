@@ -1,6 +1,23 @@
 # Logiciels : carte compacte en Maintenance (sous Espace disque) qui ouvre une fenêtre d'inventaire. Inventaire et mises à jour
 # par winget (module Microsoft.WinGet.Client, installés au besoin) ; une mise à jour n'est
 # proposée que si la version disponible est réellement supérieure. Exclusions mémorisées par logiciel.
+# comparaison de versions par segments numériques (1.2 = 1.2.0.0) ; -1 / 0 / 1
+# bibliothèque chargée dans l'interface (fin de tâche, suivi des installeurs) et ajoutée en tête du script de recherche
+# (Start-SoftSearch), comme $PluralLib. Avant : seulement dans $SoftScript, absente du fil de l'interface, d'où l'échec de
+# la fin de tâche (mise à jour réussie toujours proposée dans la carte Logiciels)
+$VerLib = @'
+function Compare-Ver([string]$A, [string]$B) {
+    $x = @([regex]::Matches($A, '\d+') | ForEach-Object { [decimal]$_.Value }); $y = @([regex]::Matches($B, '\d+') | ForEach-Object { [decimal]$_.Value })
+    if (-not $x.Count -or -not $y.Count) { return [math]::Sign([string]::Compare($A, $B, $true)) }
+    for ($i = 0; $i -lt [math]::Max($x.Count, $y.Count); $i++) {
+        # noms distincts de $A / $B : les variables PowerShell ne sont pas sensibles à la casse
+        $va = $(if ($i -lt $x.Count) { $x[$i] } else { 0 }); $vb = $(if ($i -lt $y.Count) { $y[$i] } else { 0 })
+        if ($va -gt $vb) { return 1 }; if ($va -lt $vb) { return -1 }
+    }
+    0
+}
+'@
+. ([scriptblock]::Create($VerLib))
 $SoftScript = @'
 $ProgressPreference = 'SilentlyContinue'
 # lignes à ajouter pour les applications préinstallées de l'utilisateur ciblé (H-09) : paquets du catalogue ($Catalog : nom du
@@ -15,17 +32,6 @@ function Get-SoftUserAppxRow($Pkgs, $Apps, $Catalog) {
         $seen[$n] = 1
         @{ LocalId = "MSIX\$($p.PackageFullName)"; Name = "$($Catalog[$n])"; Id = "MSIX\$($p.PackageFullName)"; Src = 'store'; SrcLabel = 'Microsoft Store'; From = "$($p.Version)"; To = $null; Unknown = $false; Pfn = "$($p.PackageFamilyName)"; Match = $false; ForUser = $true }
     })
-}
-# comparaison de versions par segments numériques (1.2 = 1.2.0.0) ; -1 / 0 / 1
-function Compare-Ver([string]$A, [string]$B) {
-    $x = @([regex]::Matches($A, '\d+') | ForEach-Object { [decimal]$_.Value }); $y = @([regex]::Matches($B, '\d+') | ForEach-Object { [decimal]$_.Value })
-    if (-not $x.Count -or -not $y.Count) { return [math]::Sign([string]::Compare($A, $B, $true)) }
-    for ($i = 0; $i -lt [math]::Max($x.Count, $y.Count); $i++) {
-        # noms distincts de $A / $B : les variables PowerShell ne sont pas sensibles à la casse
-        $va = $(if ($i -lt $x.Count) { $x[$i] } else { 0 }); $vb = $(if ($i -lt $y.Count) { $y[$i] } else { 0 })
-        if ($va -gt $vb) { return 1 }; if ($va -lt $vb) { return -1 }
-    }
-    0
 }
 # « winget list » lu en tableau (colonnes repérées par la ligne d'en-tête au-dessus des tirets, en-têtes anglais ou
 # français) ; objets aux mêmes propriétés que Get-WinGetPackage (Id, Name, InstalledVersion, AvailableVersions,
@@ -439,7 +445,7 @@ function Start-SoftSearch([switch]$ListOnly, [switch]$NoView) {
     $cat = @{}; foreach ($a in $AppxCatalog) { $cat["$($a.N)"] = "$($a.L)" }
     $Sync.WgUser = @{ Sid = $UserSid; Name = $UserName; Other = ($HkuSidOk -and $UserSid -and $UserSid -ne $me); Catalog = $cat }
     Write-UiLog $(if ($ListOnly -and $Sync.WgPrev) { 'Actualisation de la liste des applications installées (winget), liste enregistrée affichée en attendant.' } elseif ($ListOnly) { 'Lecture des applications installées (winget).' } else { 'Recherche des logiciels et de leurs mises à jour (winget).' })
-    Start-BgJob 'Soft' $SoftScript
+    Start-BgJob 'Soft' ($VerLib + "`n" + $SoftScript)
     # recherche des mises à jour : analyse des logiciels hors winget et Microsoft Store lancée en même temps, sur la liste
     # déjà connue (logiciels nouveaux repris à la fin de la recherche, BgJobDone Soft)
     if (-not $ListOnly -and $Sync.WgPrev) { try { Start-SoftExtra } catch { Write-Ignored 'Analyse des logiciels hors winget' $_ } }

@@ -219,6 +219,26 @@ function Update-OemFooter {
     $Ui.StatusText.Text = (Get-ChainPrefix) + 'Mises à jour constructeur : {0}{1}  ·  {2:hh\:mm\:ss}' -f $step, $(if ($pct -ge 0) { ' - {0:N0} %' -f [math]::Floor($pct) } else { '' }), ([DateTime]::Now - $Sync.OemStart)
     $Sync.FooterKeep = $true
 }
+# mise à jour, installation ou désinstallation de logiciels ($Sync.SoftRun) : logiciel en cours, rang et étape
+# (« : Mozilla Firefox (2/5), téléchargement ») ; applications du Microsoft Store, mises à jour en parallèle (Cur vide,
+# Invoke-StoreUpdate) : celles en cours d'installation (« : Photos et Calculatrice (Microsoft Store) », une seule : avec
+# son étape), sinon la vérification (« : Microsoft Store, vérification de 4 applications ») ; '' sans rien en cours.
+# 2.0.6 : avant, « Mise à jour des logiciels - 34 % » seul pendant toute la tâche, sans dire quel logiciel
+function Get-SoftRunDetail($Run) {
+    if (-not $Run -or -not $Run.Items) { return '' }
+    $short = { param($N) $sh = Get-SoftShortName "$N"; if ($sh) { $sh } else { "$N" } }
+    if ("$($Run.Cur)") {
+        $it = $Run.Items["$($Run.Cur)"]; if (-not $it -or -not "$($it.Name)") { return '' }
+        return ' : {0} ({1}/{2}){3}' -f (& $short $it.Name), [int]$Run.Index, [int]$Run.Count, $(if ("$($it.Phase)") { ', ' + $it.Phase } else { '' })
+    }
+    $run = @($Run.Items.Values | Where-Object { "$($_.State)" -eq 'run' -and "$($_.Name)" } | Sort-Object { "$($_.Name)" })
+    if (-not $run.Count) { return '' }
+    $act = @($run | Where-Object { "$($_.Phase)" -and "$($_.Phase)" -ne 'vérification' })
+    if (-not $act.Count) { return ' : Microsoft Store, vérification de {0} {1}' -f $run.Count, (Get-Plural $run.Count 'application' 'applications') }
+    $noms = @($act | Select-Object -First 2 | ForEach-Object { & $short $_.Name })
+    $txt = $(if ($act.Count -eq 1) { $noms[0] } elseif ($act.Count -eq 2) { '{0} et {1}' -f $noms[0], $noms[1] } else { '{0}, {1} et {2} autres' -f $noms[0], $noms[1], ($act.Count - 2) })
+    ' : {0} (Microsoft Store){1}' -f $txt, $(if ($act.Count -eq 1) { ', ' + $act[0].Phase } else { '' })
+}
 # tâches en cours : avancement réel (tâche et ensemble), sans estimation de temps restant
 function Update-RunProgress {
     if (-not $Sync.Running) { Update-OemFooter; return }
@@ -238,6 +258,7 @@ function Update-RunProgress {
     if ($cr -and -not $cr.Done -and $Sync.TaskRes -and $Sync.TaskRes.Id -eq 'Clean' -and $cr.Cur -and $cr.Items[$cr.Cur]) {
         $ord = @($cr.Order); $det = ' : {0} ({1}/{2})' -f $cr.Items[$cr.Cur].Label, ([array]::IndexOf($ord, $cr.Cur) + 1), $ord.Count
     }
+    elseif ($Sync.TaskRes -and $Sync.TaskRes.Id -in 'SoftUpgrade', 'AppInstall') { $det = Get-SoftRunDetail $Sync.SoftRun }
     $Ui.StatusText.Text = $pre + $stx + $det + $(if ($known) { ' - {0:N0} %' -f [math]::Floor($pct) } else { '' })
     $state = "$($Sync.PS.InvocationStateInfo.State)"
     if ($state -eq 'Failed') {

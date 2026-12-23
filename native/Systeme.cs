@@ -142,8 +142,9 @@ public static class WinPlace {
         if (!GetWindowPlacement(h, ref p)) return null;
         return new int[] { p.Normal.L, p.Normal.T, p.Normal.R, p.Normal.B, p.ShowCmd };
     }
-    public static bool Set(IntPtr h, int l, int t, int r, int b) {
-        WP p = new WP(); p.Length = Marshal.SizeOf(typeof(WP)); p.ShowCmd = 1;
+    // cmd : état d'affichage appliqué avec la position (1 : normal et activée ; 7 : réduite sans activation)
+    public static bool Set(IntPtr h, int l, int t, int r, int b, int cmd) {
+        WP p = new WP(); p.Length = Marshal.SizeOf(typeof(WP)); p.ShowCmd = cmd;
         p.Normal.L = l; p.Normal.T = t; p.Normal.R = r; p.Normal.B = b;
         return SetWindowPlacement(h, ref p);
     }

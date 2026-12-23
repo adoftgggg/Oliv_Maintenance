@@ -2022,7 +2022,8 @@ Test-Eq 'D-12 : Confirm-Action concaténé'              ($code -match 'Confirm-
 Test-Eq 'G-02 : priorité de la tâche'                  ((Get-SrcFunctionText 'Set-AutoStart') -match '\$td\.Settings\.Priority = 4') $true
 Test-Eq 'G-02 : tâche restée à 7 réenregistrée'        ((Get-SrcFunctionText 'Update-AutoStart') -match 'Settings\.Priority -gt 6') $true
 # I-18 / I-19 : mise à jour de l'application
-Test-Eq 'I-18 : bandeau revenu après « Plus tard »'    ($code -match 'if \(\$chg -or \$UpdUI\.Manual\) \{ \$UpdUI\.Dismissed = \$false \}') $true
+# I-18 : bandeau « Plus tard » retiré en 2.0.5 (mise à jour obligatoire) : une recherche demandée relance le même circuit
+Test-Eq 'I-18 : recherche demandée, circuit automatique'  ($code -match '\$UpdUI\.Auto\.Start\(\); Invoke-UpdAuto' -and $code -notmatch 'UpdUI\.Dismissed') $true
 Test-Eq 'I-19 : texte d''état inexistant retiré'       ($code -match 'SetUI\.UpdStatus') $false
 # texte d'une fonction des scripts du worker (here-strings, hors de l'AST principal)
 function Get-WorkerFunctionText([string]$Name) { $m = [regex]::Match($code, '(?ms)^function ' + [regex]::Escape($Name) + '\b.*?(?=^function |^''@)'); if ($m.Success) { $m.Value } else { '' } }
@@ -2199,6 +2200,151 @@ Import-SrcFunction Get-UpdVersion, Test-UpdNewer
 Test-Eq 'Bêta : numéro sans suffixe'                 "$(Get-UpdVersion 'v2.0.0-beta.3')" '2.0.0'
 Test-Eq 'Bêta : version finale proposée à une bêta'   ('{0}|{1}|{2}|{3}' -f (Test-UpdNewer 'v2.0.0' '2.0.0-beta.3'), (Test-UpdNewer 'v2.0.0' '2.0.0'), (Test-UpdNewer 'v1.21.54' '2.0.0-beta.1'), (Test-UpdNewer 'v2.0.1' '2.0.0')) 'True|False|False|True'
 Test-Eq 'Bêta : 1.21.54 mise à jour vers 2.0.0'       (Test-UpdNewer 'v2.0.0' '1.21.54') $true
+# 2.0.5 : décision de la mise à jour obligatoire (pure)
+Import-SrcFunction Get-UpdAction
+Test-Eq 'Get-UpdAction : pas de nouvelle version'            (Get-UpdAction $false $false $false $false $false $false) 'none'
+Test-Eq 'Get-UpdAction : échec récent'                       (Get-UpdAction $true $true $false $false $false $false) 'none'
+Test-Eq 'Get-UpdAction : à télécharger, même pendant une tâche' (Get-UpdAction $true $false $false $false $true $false) 'download'
+Test-Eq 'Get-UpdAction : téléchargement en cours'            (Get-UpdAction $true $false $false $true $false $false) 'wait'
+Test-Eq 'Get-UpdAction : tâche en cours'                     (Get-UpdAction $true $false $true $false $true $false) 'wait'
+Test-Eq 'Get-UpdAction : boîte ouverte'                      (Get-UpdAction $true $false $true $false $false $true) 'wait'
+Test-Eq 'Get-UpdAction : installation immédiate (2.0.6)'     (Get-UpdAction $true $false $true $false $false $false) 'install'
+Test-Eq 'Maj forcée : plus d''attente d''inactivité (2.0.6)'   ($updSrc -notmatch 'LastInput' -and (Get-SrcFunctionText 'Get-UpdDecision') -notmatch 'Test-UpdShown') $true
+# 2.0.6 : logiciel en cours dans le pied de page pendant la mise à jour des logiciels
+Import-SrcFunction Get-SoftShortName, Get-SoftRunDetail, Get-Plural
+$srRun = @{ Cur = 'Mozilla.Firefox'; Index = 2; Count = 5; Items = @{ 'Mozilla.Firefox' = @{ Name = 'Mozilla Firefox (x64 fr)'; Phase = 'téléchargement' } } }
+Test-Eq 'Get-SoftRunDetail : nom, rang et étape'      (Get-SoftRunDetail $srRun) ' : Mozilla Firefox (2/5), téléchargement'
+$srRun.Items['Mozilla.Firefox'].Phase = ''
+Test-Eq 'Get-SoftRunDetail : sans étape'              (Get-SoftRunDetail $srRun) ' : Mozilla Firefox (2/5)'
+$srRun.Cur = ''
+Test-Eq 'Get-SoftRunDetail : aucun logiciel en cours' (Get-SoftRunDetail $srRun) ''
+Test-Eq 'Get-SoftRunDetail : sans tâche'              (Get-SoftRunDetail $null) ''
+# Microsoft Store : applications en parallèle, Cur vide
+$srSt = @{ Cur = ''; Index = 3; Count = 6; Items = @{
+    'w' = @{ Name = 'Mozilla Firefox'; State = 'ok'; Phase = '' }
+    'a' = @{ Name = 'Photos'; State = 'run'; Phase = 'vérification' }
+    'b' = @{ Name = 'Calculatrice'; State = 'run'; Phase = 'vérification' } } }
+Test-Eq 'Get-SoftRunDetail : Store, vérification'      (Get-SoftRunDetail $srSt) ' : Microsoft Store, vérification de 2 applications'
+$srSt.Items['b'].Phase = 'téléchargement'
+Test-Eq 'Get-SoftRunDetail : Store, une application'   (Get-SoftRunDetail $srSt) ' : Calculatrice (Microsoft Store), téléchargement'
+$srSt.Items['a'].Phase = 'installation'
+Test-Eq 'Get-SoftRunDetail : Store, deux applications' (Get-SoftRunDetail $srSt) ' : Calculatrice et Photos (Microsoft Store)'
+$srSt.Items['c'] = @{ Name = 'Xbox'; State = 'run'; Phase = 'mise à jour trouvée' }; $srSt.Items['d'] = @{ Name = 'Météo'; State = 'run'; Phase = 'installation' }
+Test-Eq 'Get-SoftRunDetail : Store, plusieurs'         (Get-SoftRunDetail $srSt) ' : Calculatrice, Météo et 2 autres (Microsoft Store)'
+$srSt.Items['a'].State = 'ok'; $srSt.Items['b'].State = 'ok'; $srSt.Items['c'].State = 'fail'; $srSt.Items['d'].State = 'ok'
+Test-Eq 'Get-SoftRunDetail : Store terminé'            (Get-SoftRunDetail $srSt) ''
+Test-Eq 'Get-SoftRunDetail : pied de page'            ((Get-SrcFunctionText 'Update-RunProgress') -match 'Get-SoftRunDetail \$Sync\.SoftRun') $true
+# 2.0.5 : version en échec retentée seulement après un délai (pas de boucle fermeture / relance), relance cachée
+Import-SrcFunction Test-UpdFailRecent, Get-UpdRelaunchMode, Get-UpdFailDelay, Get-UpdFailCount
+$ufNow = [datetime]'2026-12-22 12:00'
+Test-Eq 'Test-UpdFailRecent : aucun échec'             (Test-UpdFailRecent '2.0.6' $null $ufNow) $false
+Test-Eq 'Test-UpdFailRecent : même version il y a 1 h' (Test-UpdFailRecent '2.0.6' ([pscustomobject]@{ Version = '2.0.6'; Date = '2026-12-22T11:00:00' }) $ufNow) $true
+Test-Eq 'Test-UpdFailRecent : même version il y a 7 h' (Test-UpdFailRecent '2.0.6' ([pscustomobject]@{ Version = '2.0.6'; Date = '2026-12-22T05:00:00' }) $ufNow) $false
+Test-Eq 'Test-UpdFailRecent : autre version'           (Test-UpdFailRecent '2.0.6' ([pscustomobject]@{ Version = '2.0.5'; Date = '2026-12-22T11:00:00' }) $ufNow) $false
+Test-Eq 'Test-UpdFailRecent : date illisible'          (Test-UpdFailRecent '2.0.6' ([pscustomobject]@{ Version = '2.0.6'; Date = 'abc' }) $ufNow) $false
+Test-Eq 'Test-UpdFailRecent : relu du fichier (JSON)'  (Test-UpdFailRecent '2.0.6' ('{"Version":"2.0.6","Date":"2026-12-22T10:30:00"}' | ConvertFrom-Json) $ufNow) $true
+# échecs répétés de la même version : délai croissant (1er 6 h, 2e 24 h, 3e et plus 72 h), Essais absent = 1
+$ufAt = { param($n, $h) $o = [pscustomobject]@{ Version = '2.0.6'; Date = $ufNow.AddHours(-$h).ToString('s') }; if ($null -ne $n) { $o | Add-Member -NotePropertyName Essais -NotePropertyValue $n }; Test-UpdFailRecent '2.0.6' $o $ufNow }
+Test-Eq 'Test-UpdFailRecent : 1 essai, 5 h / 7 h'       ('{0}|{1}' -f (& $ufAt 1 5), (& $ufAt 1 7)) 'True|False'
+Test-Eq 'Test-UpdFailRecent : 2 essais, 23 h / 25 h'    ('{0}|{1}' -f (& $ufAt 2 23), (& $ufAt 2 25)) 'True|False'
+Test-Eq 'Test-UpdFailRecent : 3 essais, 71 h / 73 h'    ('{0}|{1}' -f (& $ufAt 3 71), (& $ufAt 3 73)) 'True|False'
+Test-Eq 'Test-UpdFailRecent : 5 essais, plafond 72 h'   ('{0}|{1}' -f (& $ufAt 5 71), (& $ufAt 5 73)) 'True|False'
+Test-Eq 'Test-UpdFailRecent : essais absents = 6 h'     ('{0}|{1}' -f (& $ufAt $null 5), (& $ufAt $null 7)) 'True|False'
+Test-Eq 'Test-UpdFailRecent : relu du JSON, 2 essais'   (Test-UpdFailRecent '2.0.6' ('{"Version":"2.0.6","Date":"2026-12-22T00:00:00","Essais":2}' | ConvertFrom-Json) $ufNow) $true
+Test-Eq 'Get-UpdFailDelay : 6, 24, 72, 72 h'            ('{0}|{1}|{2}|{3}|{4}' -f (Get-UpdFailDelay 0), (Get-UpdFailDelay 1), (Get-UpdFailDelay 2), (Get-UpdFailDelay 3), (Get-UpdFailDelay 9)) '6|6|24|72|72'
+Test-Eq 'Get-UpdFailCount : même version, autre, aucun' ('{0}|{1}|{2}|{3}' -f (Get-UpdFailCount ([pscustomobject]@{ Version = '2.0.6'; Essais = 2 }) '2.0.6'), (Get-UpdFailCount ([pscustomobject]@{ Version = '2.0.6'; Essais = 2 }) '2.0.7'), (Get-UpdFailCount ([pscustomobject]@{ Version = '2.0.6' }) '2.0.6'), (Get-UpdFailCount $null '2.0.6')) '2|0|1|0'
+# statistiques d'utilisation (2.0.5) : adresse /stat dérivée du relais des rapports, JSON de deux champs exactement
+Import-SrcFunction Get-StatUrl, Get-StatBody
+Test-Eq 'Get-StatUrl : /stat à partir du relais'       (Get-StatUrl 'https://oliv-rapports.exemple.workers.dev/rapport') 'https://oliv-rapports.exemple.workers.dev/stat'
+Test-Eq 'Get-StatUrl : sans relais'                    (Get-StatUrl '') ''
+Test-Eq 'Get-StatUrl : relais illisible'               (Get-StatUrl 'pas une adresse') ''
+Test-Eq 'Get-StatUrl : http refusé'                    (Get-StatUrl 'http://exemple.workers.dev/rapport') ''
+Test-Eq 'Get-StatBody : JSON exact, deux champs'       (Get-StatBody '2.0.5') '{"app":"Oliv_Maintenance","version":"2.0.5"}'
+Test-Eq 'Get-StatBody : caractères spéciaux échappés'  ((Get-StatBody '2.0"\x') | ConvertFrom-Json).version '2.0"\x'
+Test-Eq 'Maj : statistiques par le minuteur 6 h'       ([regex]::Matches($updSrc, '(?s)\$UpdUI\.Recheck\.Add_Tick\(\{.{0,80}Start-StatPing').Count) 1
+# revue finale : envoi du démarrage 60 s après (hors des collectes de l'ouverture), un seul nouvel essai 10 min après un échec
+Test-Eq 'Maj : statistiques 60 s après le démarrage'    ($updSrc -match 'FromSeconds\(60\)' -and $updSrc -notmatch 'BeginInvoke\(\[Action\]\{ try \{ Start-StatPing') $true
+Test-Eq 'Maj : statistiques, nouvel essai 10 min'       ($updSrc -match 'FromMinutes\(10\)' -and $updSrc -match 'Start-StatPing \$true') $true
+Import-SrcFunction Test-StatRetry
+Test-Eq 'Test-StatRetry : échec, nouvel essai unique'   ('{0}|{1}|{2}' -f (Test-StatRetry 'délai dépassé' $false), (Test-StatRetry 'délai dépassé' $true), (Test-StatRetry '' $false)) 'True|False|False'
+# relance dans le même état : cachée dans la zone de notification ('hidden'), réduite dans la barre des tâches ('min'),
+# affichée ('') ; avant (Test-UpdRelaunchHidden) : réduite relancée affichée et activée, au premier plan
+Test-Eq 'Get-UpdRelaunchMode : cachée'                 ('{0}|{1}' -f (Get-UpdRelaunchMode $false 'Normal'), (Get-UpdRelaunchMode $false 'Minimized')) 'hidden|hidden'
+Test-Eq 'Get-UpdRelaunchMode : affichée'               ('{0}|{1}' -f (Get-UpdRelaunchMode $true 'Normal'), (Get-UpdRelaunchMode $true 'Maximized')) '|'
+Test-Eq 'Get-UpdRelaunchMode : réduite'                (Get-UpdRelaunchMode $true 'Minimized') 'min'
+Import-SrcFunction Read-UpdRelaunchMode
+$rmDir = Join-Path $env:TEMP ('olivm-tests-' + [guid]::NewGuid().ToString('N')); [void][IO.Directory]::CreateDirectory($rmDir)
+$UpdRelaunchFile = Join-Path $rmDir 'relance-etat'; $UpdResultFile = Join-Path $rmDir 'resultat.txt'
+try {
+    [IO.File]::WriteAllText($UpdResultFile, '2.0.6|ok')
+    $rmRes = @(foreach ($m in 'min', 'hidden', '2.0.6') { [IO.File]::WriteAllText($UpdRelaunchFile, $m); "$(Read-UpdRelaunchMode)" })
+    Test-Eq 'Read-UpdRelaunchMode : réduite, cachée, illisible' ($rmRes -join '|') 'min|hidden|'
+    Test-Eq 'Read-UpdRelaunchMode : témoin supprimé'         ([IO.File]::Exists($UpdRelaunchFile)) $false
+    [IO.File]::Delete($UpdResultFile); [IO.File]::WriteAllText($UpdRelaunchFile, 'min')
+    Test-Eq 'Read-UpdRelaunchMode : remplacement non lancé'  "$(Read-UpdRelaunchMode)" ''
+} finally { Remove-Item -LiteralPath $rmDir -Recurse -Force -ErrorAction SilentlyContinue }
+$smw = Get-SrcFunctionText 'Start-MainWindow'
+Test-Eq 'Maj obligatoire : relance réduite sans activation' ($smw -match "WindowState = 'Minimized'" -and $smw -match 'ShowActivated = \$false' -and $smw.IndexOf('ShowActivated') -lt $smw.LastIndexOf('$Window.Show()')) $true
+Test-Eq 'Fenêtres : position rendue sans afficher ni activer une fenêtre réduite' ((Get-SrcFunctionText 'Restore-WindowPlacement') -match "Minimized'\) \{ 7 \}") $true
+if (Test-NativeType 'WinPlace' 'Position de fenêtre') {
+    Test-Eq 'Fenêtres : WinPlace.Set avec état d''affichage' (@([_OlivM.WinPlace].GetMethods() | Where-Object { $_.Name -eq 'Set' -and $_.GetParameters().Count -eq 6 }).Count) 1
+}
+# 2.0.5 : câblage de la mise à jour obligatoire (aucun moyen de reporter, aucune boîte bloquante)
+$uw = [IO.File]::ReadAllText((Join-Path $root 'src\94-mise-a-jour.ps1'), $utf8)
+$ux = [IO.File]::ReadAllText((Join-Path $root 'src\30-interface-xaml.ps1'), $utf8)
+Test-Eq 'Maj obligatoire : plus de bandeau ni de bouton'      ($ux -match 'x:Name="Upd(Bar|Go|Later|Notes|Text|Sub)"' -or $uw -match 'Ui\.Upd(Bar|Go|Later|Notes|Text|Sub)\b|Show-UpdBar|Show-UpdNote|Dismissed') $false
+Test-Eq 'Maj obligatoire : sans confirmation'                 ($uw -match 'Confirm-Action') $false
+Test-Eq 'Maj obligatoire : téléchargement non interrompable'  ((Get-SrcFunctionText 'Update-UpdDlActivity') -match '\$null\s*\}?\s*$' -and $uw -notmatch 'UpdDlCancel|Cancelled') $true
+Test-Eq 'Maj obligatoire : aucune boîte au lancement'         ((Get-SrcFunctionText 'Start-UpdInstall') + (Get-SrcFunctionText 'Test-UpdResult') -match 'Show-Info') $false
+Test-Eq 'Maj obligatoire : décision unique'                   ((Get-SrcFunctionText 'Get-UpdDecision') -match 'Get-UpdAction' -and (Get-SrcFunctionText 'Get-UpdDecision') -match 'Test-UpdFailRecent') $true
+Test-Eq 'Maj obligatoire : échec mémorisé'                    ((Get-SrcFunctionText 'Test-UpdResult') -match 'Write-FileAtomic \$UpdFailFile') $true
+Test-Eq 'Maj obligatoire : relance cachée au démarrage'       ((Get-SrcFunctionText 'Start-MainWindow') -match 'Read-UpdRelaunchMode') $true
+Test-Eq 'Maj obligatoire : lancement par le .cmd conservé'    ($uw -match 'if \(-not \$p\.Old\) \{') $true
+# 2.0.5 (revue) : seules les opérations lancées par l'utilisateur font attendre ; suivis passifs et recherches relancées
+# à l'ouverture, non (BitLocker en pause restait affiché indéfiniment et bloquait la mise à jour)
+Import-SrcFunction Test-UpdActBusy, Get-UpdFailState
+Test-Eq 'Test-UpdActBusy : aucune activité'              (Test-UpdActBusy @()) $false
+Test-Eq 'Test-UpdActBusy : suivis passifs et recherches' (Test-UpdActBusy @('UpdDl', 'BitLocker', 'WuSearch', 'OemSearch')) $false
+Test-Eq 'Test-UpdActBusy : opérations de l''utilisateur'  ('{0}|{1}|{2}|{3}' -f (Test-UpdActBusy @('BitLocker', 'Dns')), (Test-UpdActBusy @('RdpFw')), (Test-UpdActBusy @('AvScan')), (Test-UpdActBusy @('Queue'))) 'True|True|True|True'
+Test-Eq 'Test-UpdActBusy : activité inconnue = attente'  (Test-UpdActBusy @('Nouvelle')) $true
+# toute activité du pied de page classée : une nouvelle clé de Set-BgActivity doit être ajoutée ici (attente ou non)
+$actKeys = @([regex]::Matches($code, "Set-BgActivity '(\w+)'") | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+Test-Eq 'Test-UpdActBusy : activités du pied de page classées' ($actKeys -join ',') 'AvScan,BitLocker,Dns,OemSearch,Queue,RdpFw,UpdDl,WuSearch'
+# remplacement jamais lancé (script bloqué par l'antivirus) : échec mémorisé avant la fermeture, signalé au lancement suivant
+Test-Eq 'Get-UpdFailState : remplacement jamais lancé'  (Get-UpdFailState '2.0.6' $true '2.0.5') 'blocked'
+Test-Eq 'Get-UpdFailState : échec déjà signalé'         (Get-UpdFailState '2.0.6' $false '2.0.5') 'keep'
+Test-Eq 'Get-UpdFailState : version installée'          ('{0}|{1}|{2}' -f (Get-UpdFailState '2.0.6' $true '2.0.6'), (Get-UpdFailState '2.0.5' $false '2.0.6'), (Get-UpdFailState '2.0.5' $true '2.0.6-beta.1')) 'stale|stale|stale'
+# revue finale : bêta vers la version finale du même numéro (Test-UpdNewer) : échec gardé (avant : effacé comme « installé »)
+Test-Eq 'Get-UpdFailState : bêta vers la finale'         ('{0}|{1}' -f (Get-UpdFailState '2.0.6' $true '2.0.6-beta.1'), (Get-UpdFailState '2.0.6' $false '2.0.6-beta.2')) 'blocked|keep'
+Test-Eq 'Get-UpdFailState : version illisible'          (Get-UpdFailState 'abc' $true '2.0.5') 'stale'
+$uci = Get-SrcFunctionText 'Complete-UpdInstall'
+Test-Eq 'Maj obligatoire : échec mémorisé avant la fermeture' ($uci.IndexOf('Write-FileAtomic $UpdFailFile') -gt 0 -and $uci.IndexOf('Write-FileAtomic $UpdFailFile') -lt $uci.IndexOf('$Window.Close()')) $true
+Test-Eq 'Maj obligatoire : décision revue avant la fermeture' ($uci -match "\(Get-UpdDecision\)\.Action -ne 'install'" -and (Get-SrcFunctionText 'Invoke-UpdAuto') -match 'Get-UpdDecision') $true
+Test-Eq 'Maj obligatoire : relance cachée par le remplacement seul' ((Get-SrcFunctionText 'Read-UpdRelaunchMode') -match 'Exists\(\$UpdResultFile\)') $true
+Test-Eq 'Maj obligatoire : attente par Test-UpdActBusy'     ((Get-SrcFunctionText 'Test-UpdBusy') -match 'Test-UpdActBusy' -and (Get-SrcFunctionText 'Test-UpdResult') -match 'Get-UpdFailState') $true
+# revue finale : tâches de fond hors du pied de page (pilote PawnIO lancé seul, langue de Windows, suppression de doublons,
+# commande du terminal...) : la mise à jour les attend aussi ; lectures, recherches, mise à jour et statistiques, non
+Import-SrcFunction Get-UpdJobClass, Test-UpdJobBusy
+Test-Eq 'Test-UpdJobBusy : aucune tâche'                 (Test-UpdJobBusy @()) $false
+Test-Eq 'Test-UpdJobBusy : lectures, mise à jour, statistiques' (Test-UpdJobBusy @('Watchdog', 'Upd', 'UpdDl', 'Stat', 'Info', 'Wu', 'Soft', 'BlPoll', 'Temp')) $false
+Test-Eq 'Test-UpdJobBusy : opérations sur le poste'      ('{0}|{1}|{2}|{3}|{4}|{5}' -f (Test-UpdJobBusy @('Info', 'PawnSetup')), (Test-UpdJobBusy @('WinLang')), (Test-UpdJobBusy @('DupDel')), (Test-UpdJobBusy @('Shell')), (Test-UpdJobBusy @('Rapport')), (Test-UpdJobBusy @('TreeDel'))) 'True|True|True|True|True|True'
+Test-Eq 'Test-UpdJobBusy : tâche inconnue = attente'     ('{0}|{1}' -f (Test-UpdJobBusy @('Nouvelle')), (Get-UpdJobClass 'Nouvelle')) 'True|unknown'
+# toute clé de tâche de fond classée : une nouvelle clé de Start-BgJob / Start-OemJob / $BgJobs['...'] doit être ajoutée
+# à Get-UpdJobClass (attente ou non) ; clé variable : seulement Start-OemJob (clés relevées ci-dessus)
+$jobKeys = @(@([regex]::Matches($code, "Start-(?:BgJob|OemJob) '(\w+)'")) + @([regex]::Matches($code, "\`$BgJobs\['(\w+)'\]\s*=")) | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+Test-Eq 'Test-UpdJobBusy : tâches de fond relevées'      ($jobKeys.Count -ge 60) $true
+Test-Eq 'Test-UpdJobBusy : toutes les tâches de fond classées' (@($jobKeys | Where-Object { (Get-UpdJobClass $_) -eq 'unknown' }) -join ',') ''
+Test-Eq 'Test-UpdJobBusy : seule clé variable, Start-OemJob' ([regex]::Matches($code, 'Start-BgJob \$').Count) 1
+Test-Eq 'Maj obligatoire : attente par Test-UpdJobBusy'  ((Get-SrcFunctionText 'Test-UpdBusy') -match 'Test-UpdJobBusy @\(\$BgJobs\.Keys\)') $true
+# revue finale : même texte « disponible » dans les Paramètres et après la recherche ; l'attente y est dite
+Import-SrcFunction Get-UpdAvailText
+Test-Eq 'Get-UpdAvailText : installation automatique'    (Get-UpdAvailText '2.0.6' $null $ufNow) 'Version 2.0.6 disponible : téléchargement et installation immédiats, puis redémarrage de l''application.'
+Test-Eq 'Get-UpdAvailText : échec récent'                (Get-UpdAvailText '2.0.6' ([pscustomobject]@{ Version = '2.0.6'; Date = '2026-12-22T11:00:00' }) $ufNow) 'Version 2.0.6 disponible : installation non aboutie, nouvel essai automatique plus tard.'
+Test-Eq 'Get-UpdAvailText : Paramètres et recherche'     ((Get-SrcFunctionText 'New-SettingsPage') -match 'Get-UpdAvailText' -and $updSrc -match "\`$BgJobDone\['Upd'\][\s\S]*Get-UpdAvailText" -and ([regex]::Matches($code, "'Version \{0\} disponible")).Count -eq 2) $true
+# revue finale : incidents de la fermeture pour mise à jour notés au fichier journal
+Test-Eq 'Maj : script de remplacement non lancé noté'    ((Get-SrcFunctionText 'Exit-App') -match 'Start-UpdHelper[^\r\n]*catch \{ Write-FileLog') $true
+Test-Eq 'Maj : fermeture en erreur = fermeture annulée'  ((Get-SrcFunctionText 'Complete-UpdInstall') -match 'try \{ \$Window\.Close\(\) \} catch \{ Write-FileLog') $true
+Test-Eq 'Maj obligatoire : essais comptés à chaque tentative' ($uci -match 'Essais = \(Get-UpdFailCount \$prevFail \$want\) \+ 1' -and (Get-SrcFunctionText 'Test-UpdResult') -match 'Get-UpdFailDelay' -and (Get-SrcFunctionText 'Test-UpdResult') -match 'Essais = ') $true
 $e00 = Get-Content -Raw -Encoding UTF8 (Join-Path $root 'src\00-entree.ps1')
 $AppVersion = '2.0.0-beta.2'; . ([scriptblock]::Create(([regex]::Match($e00, '(?m)^\$AppVersionLabel = .*$').Value)))
 Test-Eq 'Bêta : libellé affiché'                     $AppVersionLabel '2.0.0 bêta 2'
@@ -2801,7 +2947,7 @@ Test-Eq '2.0 b13 : alerte rétablie'                 ('{0}|{1}' -f $di[0].B, $di
 Set-DiagIgnoreList $di @('BitLocker (C:)|suspended')
 Test-Eq '2.0 b13 : autre état BitLocker : alerte'   $di[0].B 'WarnFgBrush'
 Test-Eq '2.0 b13 : redémarrage hors cartes Accueil' ((Get-SrcFunctionText 'Get-OvState') -notmatch "'redémarrage en attente'" -and (Get-SrcFunctionText 'Get-OvState') -notmatch "Main = 'Redémarrage requis'") $true
-Test-Eq '2.0 b13 : bandeaux sur un seul modèle'     ((Get-SrcFunctionText 'Show-ErrorBanner') -match 'New-NoticeRow' -and (Get-SrcFunctionText 'Update-SoftUpdBanner') -match 'New-NoticeRow' -and $x8 -match 'x:Name="UpdSub"' -and $x8 -match 'x:Name="PendingTitle"') $true
+Test-Eq '2.0 b13 : bandeaux sur un seul modèle'     ((Get-SrcFunctionText 'Show-ErrorBanner') -match 'New-NoticeRow' -and (Get-SrcFunctionText 'Update-SoftUpdBanner') -match 'New-NoticeRow' -and $x8 -match 'x:Name="PendingTitle"') $true
 Import-SrcFunction Get-RecLabel, Format-RowMeta
 $tw = @{ Kind = 'Toggle' }; $twc = @{ Kind = 'Choice'; Options = @(@{ V = 'Always'; L = 'Toujours avertir' }, @{ V = 'Def'; L = 'Par défaut' }) }
 $fm = Format-RowMeta 'Après déconnexion' 'V' $true $false $true $tw

@@ -536,9 +536,10 @@ function Get-CfgSelection {
        Manual = @(if ($d.OtherRows) { foreach ($m in $d.OtherRows.Values) { @{ Name = $m.Name; Msi = $m.Msi; File = $m.File; Url = $m.Url; Fichier = $m.Fichier; Site = $m.Site; Install = [bool]($m.Src -and $m.Cb.IsChecked) } } }) }
 }
 # 2.0 b20 : espace libre du volume de destination (lecteur local ou clé ; partage réseau : rien affiché)
+# Format-SizeUi : Format-Size n'existe que dans le script des tâches (avant : erreur ignorée, espace libre jamais affiché)
 function Get-CfgFreeText([string]$Path) {
     if (-not $Path -or $Path -like '\\*') { return '' }
-    try { $dr = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($Path)); if (-not $dr.IsReady) { return '' }; '{0} libres sur {1}' -f (Format-Size $dr.AvailableFreeSpace), (Format-Size $dr.TotalSize) }
+    try { $dr = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($Path)); if (-not $dr.IsReady) { return '' }; '{0} libres sur {1}' -f (Format-SizeUi $dr.AvailableFreeSpace), (Format-SizeUi $dr.TotalSize) }
     catch { Write-Ignored 'Espace libre de la destination' $_; '' }
 }
 function Update-CfgDestFree {

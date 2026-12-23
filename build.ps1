@@ -170,7 +170,8 @@ foreach ($e in $perr) { $errors.Add("Syntaxe (script principal) ligne $($e.Exten
 foreach ($n in @(Get-DuplicateFunction $code)) { $errors.Add("Fonction définie deux fois dans le script principal : $n (la seconde remplace la première)") }
 # scripts embarqués : here-strings entre apostrophes = code PowerShell (runspaces) ou XAML (commence par <)
 $here = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $n.StringConstantType -eq 'SingleQuotedHereString' }, $true)
-$nPs = 0; $nXml = 0
+$nPs = 0; $nXml = 0; $embFn = @{}; $libFn = @{}; $libVar = @{}
+foreach ($m in [regex]::Matches($code, '(?im)^\s*\.\s*\(\s*\[scriptblock\]::Create\(\s*\$(\w+)\s*\)\s*\)')) { $libVar[$m.Groups[1].Value.ToLowerInvariant()] = 1 }
 foreach ($h in $here) {
     $v = $h.Value
     if ($v.TrimStart().StartsWith('<')) {
@@ -182,7 +183,20 @@ foreach ($h in $here) {
         foreach ($e in $e2) { $errors.Add("Syntaxe (script embarqué ligne $($h.Extent.StartLineNumber)) +$($e.Extent.StartLineNumber) : $($e.Message)") }
         # chaque script embarqué séparément : deux scripts différents peuvent définir la même fonction pour deux runspaces
         foreach ($n in @(Get-DuplicateFunction $v)) { $errors.Add("Fonction définie deux fois dans le script embarqué ligne $($h.Extent.StartLineNumber) : $n") }
+        # bibliothèque aussi chargée dans le script principal ($PluralLib, $VerLib : . ([scriptblock]::Create($X))) : ses fonctions y sont définies
+        $p = $h.Parent; while ($p -and $p -isnot [System.Management.Automation.Language.AssignmentStatementAst]) { $p = $p.Parent }
+        $lib = $p -and $libVar.ContainsKey("$($p.Left)".TrimStart('$').ToLowerInvariant())
+        foreach ($f in [System.Management.Automation.Language.Parser]::ParseInput($v, [ref]$null, [ref]$null).FindAll({ param($x) $x -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)) {
+            if ($lib) { $libFn[$f.Name.ToLowerInvariant()] = 1 } else { $embFn[$f.Name.ToLowerInvariant()] = $h.Extent.StartLineNumber }
+        }
     }
+}
+# fonction d'un script embarqué (autre runspace) appelée depuis le script principal : introuvable à l'exécution
+# (Compare-Ver, 2.0.3 : fin de la mise à jour des logiciels en échec, mise à jour toujours proposée dans la carte)
+$mainFn = $libFn.Clone(); foreach ($f in $ast.FindAll({ param($x) $x -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)) { $mainFn[$f.Name.ToLowerInvariant()] = 1 }
+foreach ($c in $ast.FindAll({ param($x) $x -is [System.Management.Automation.Language.CommandAst] }, $true)) {
+    $n = $c.GetCommandName(); if (-not $n) { continue }; $k = $n.ToLowerInvariant()
+    if ($embFn.ContainsKey($k) -and -not $mainFn.ContainsKey($k)) { $errors.Add("Script principal ligne $($c.Extent.StartLineNumber) : $n n'est défini que dans le script embarqué ligne $($embFn[$k]) (autre runspace, introuvable ici)") }
 }
 # caractères interdits : 3 octets en UTF-8 (lecture incertaine par Invoke-Expression selon la page de codes) et guillemets typographiques
 function Get-BadChar([string]$Text) {

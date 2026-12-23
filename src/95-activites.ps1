@@ -8,7 +8,7 @@
 #   ni nombre de fichiers) : temps écoulé réel et barre continue, sans pourcentage inventé ; Defender interrompable
 #   (MpCmdRun.exe -Scan -Cancel).
 $Activities = [ordered]@{}
-# 2.0 b13 : modèle commun des bandeaux du haut (comme Redémarrage nécessaire et Nouvelle version dans le XAML) : carte
+# 2.0 b13 : modèle commun des bandeaux du haut (comme Redémarrage nécessaire dans le XAML) : carte
 # teintée arrondie, pastille d'icône, titre + détail, actions à droite, croix facultative. Kind : Info, Err, Warn.
 $NoticeLook = @{ Info = @('AccentSoftBrush', 'HeadBrush'); Err = @('ErrBgBrush', 'ErrFgBrush'); Warn = @('WarnBgBrush', 'WarnFgBrush') }
 function New-NoticeRow([string]$Kind, [int]$Glyph, [scriptblock]$Close, [string]$CloseTip = 'Masquer') {

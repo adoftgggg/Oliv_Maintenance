@@ -35,7 +35,11 @@ function Restore-WindowPlacement([string]$Name, $Win) {
         $p = $WinPos.W["$($s.Uid)"]
         try {
             $h = [Windows.Interop.WindowInteropHelper]::new($s).Handle
-            if ([_OlivM.WinPlace]::Set($h, [int]$p.L, [int]$p.T, [int]$p.R, [int]$p.B) -and $p.Max) {
+            # fenêtre ouverte réduite (relance après une mise à jour faite fenêtre réduite) : position rendue en restant
+            # réduite et sans activation (7, SW_SHOWMINNOACTIVE ; avant : toujours 1, SW_SHOWNORMAL, qui affichait et
+            # activait la fenêtre avant même son affichage par WPF)
+            $cmd = $(if ("$($s.WindowState)" -eq 'Minimized') { 7 } else { 1 })
+            if ([_OlivM.WinPlace]::Set($h, [int]$p.L, [int]$p.T, [int]$p.R, [int]$p.B, $cmd) -and $p.Max) {
                 # fenêtre ouverte réduite : agrandie seulement quand elle sera rouverte
                 if ("$($s.WindowState)" -eq 'Minimized') { if ($s -eq $Window) { $Tray.LastState = 'Maximized' } } else { $s.WindowState = 'Maximized' }
             }

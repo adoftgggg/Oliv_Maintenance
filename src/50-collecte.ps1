@@ -240,7 +240,8 @@ function Exit-App([int]$Code = 0) {
     $keep = @()
     foreach ($v in $Sync.ChildPid, $Sync.RelaunchPid) { if ($v) { $keep += [int]$v } }
     # mise à jour prête (94-mise-a-jour) : script de remplacement lancé maintenant que la fenêtre est fermée, jamais arrêté
-    try { if ($Sync.UpdHelper) { $up = Start-UpdHelper; if ($up) { $keep += [int]$up } } } catch {}
+    # échec : fichier journal seulement (fenêtre fermée ; avant : ignoré sans trace)
+    try { if ($Sync.UpdHelper) { $up = Start-UpdHelper; if ($up) { $keep += [int]$up } } } catch { Write-FileLog "Mise à jour : script de remplacement non lancé ($($_.Exception.Message))." 'WARN' }
     # installation constructeur en cours (BIOS, micrologiciel, pilotes : installeurs lancés par le module ou l'outil du
     # constructeur, sans PID connu) : aucun processus enfant arrêté, l'installeur en cours va jusqu'à sa fin (un flash du
     # BIOS interrompu peut rendre le PC inutilisable) ; seules les tâches de fond de l'application sont arrêtées

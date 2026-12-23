@@ -241,17 +241,32 @@ function Request-TaskbarPin {
 
 function Start-MainWindow {
     try { Read-TraySetting } catch { Write-Ignored 'Réglages de la zone de notification' $_ }
+    # 2.0.5 : relance après une mise à jour automatique dans l'état d'avant (fichier témoin du dossier protégé,
+    # 94-mise-a-jour : Read-UpdRelaunchMode, défini plus loin mais appelé ici au démarrage, quand tous les fichiers sont
+    # chargés) : fenêtre cachée dans la zone de notification ('hidden') = démarrage réduit pour ce lancement seulement,
+    # réglage enregistré inchangé ; réduite dans la barre des tâches ('min') = relancée réduite, sans prendre la main
+    $relMode = ''; try { $relMode = "$(Read-UpdRelaunchMode)" } catch { Write-Ignored 'Mise à jour : relance dans le même état' $_ }
+    $startMin = ($Tray.StartMin -or $relMode -eq 'hidden') -and -not $FirstRun
     # icône de la zone de notification (Windows Forms, attente de la barre des tâches) : avant l'affichage seulement pour un
     # démarrage réduit, sinon au premier repos après l'affichage (réduction ou fermeture qui la demande avant : créée à
     # ce moment par Initialize-AppNotifier)
-    if ($Tray.StartMin -and -not $FirstRun) { [void](Initialize-AppNotifier) }
+    if ($startMin) { [void](Initialize-AppNotifier) }
     elseif ($Tray.Min -or $Tray.Close -or $Tray.StartMin) { [void]$Window.Dispatcher.BeginInvoke([Action]{ try { [void](Initialize-AppNotifier) } catch { Write-Ignored 'Zone de notification' $_ } }, [Windows.Threading.DispatcherPriority]::ApplicationIdle) }
     # démarrage réduit (Paramètres > Général > Démarrage) : fenêtre construite puis aussitôt rangée dans la zone de
     # notification (barre des tâches si l'icône est indisponible), sans bulle d'explication ; jamais au 1er lancement
-    if ($Tray.StartMin -and -not $FirstRun) {
+    if ($startMin) {
         $Tray.Tip = $true; $Window.Show()
         [void]$Window.Dispatcher.BeginInvoke([Action]{ try { Hide-MainWindow } catch { Write-Ignored 'Démarrage réduit' $_ } }, [Windows.Threading.DispatcherPriority]::Loaded)
-    } else { $Window.Show() }
+    } else {
+        # revue finale : réduite avant la mise à jour = affichée réduite dans la barre des tâches, sans activation (avant :
+        # relancée affichée au premier plan, devant le travail de l'utilisateur ; position rendue sans afficher la fenêtre,
+        # Restore-WindowPlacement)
+        $relMin = $relMode -eq 'min' -and -not $FirstRun
+        if ($relMin) { $Window.ShowActivated = $false; $Window.WindowState = 'Minimized' }
+        $Window.Show()
+        # activation rétablie pour les affichages suivants (sortie de la zone de notification)
+        if ($relMin) { $Window.ShowActivated = $true }
+    }
     if ($FirstRun) { [void]$Window.Dispatcher.BeginInvoke([Action]{ try { Show-FirstRun } catch { Write-Ignored 'Premier lancement' $_ } }, [Windows.Threading.DispatcherPriority]::ApplicationIdle) }
     # PC installé avec une clé préparée par l'application : restauration proposée (C:\Oliv_Deploiement)
     [void]$Window.Dispatcher.BeginInvoke([Action]{ try { Test-CfgDeploy } catch { Write-Ignored 'Déploiement préparé sur la clé' $_ } }, [Windows.Threading.DispatcherPriority]::ApplicationIdle)

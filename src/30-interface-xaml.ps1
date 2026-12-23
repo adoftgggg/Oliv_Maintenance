@@ -1033,21 +1033,6 @@
       </Border>
 
       <StackPanel Grid.Row="3" Grid.Column="1">
-      <!-- nouvelle version publiée sur GitHub (94-mise-a-jour.ps1) -->
-      <Border x:Name="UpdBar" Background="{DynamicResource AccentSoftBrush}" CornerRadius="10" Padding="12,10,10,10" Margin="20,12,20,0" Visibility="Collapsed">
-        <DockPanel LastChildFill="True">
-          <Border DockPanel.Dock="Left" Width="32" Height="32" CornerRadius="16" Background="{DynamicResource AccentSoftBrush}" VerticalAlignment="Center" Margin="0,0,12,0">
-            <TextBlock Text="&#xE896;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15" Foreground="{DynamicResource HeadBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-          </Border>
-          <Button x:Name="UpdLater" DockPanel.Dock="Right" Content="Plus tard" Style="{StaticResource ActionBtn}" Margin="6,0,0,0" VerticalAlignment="Center"/>
-          <Button x:Name="UpdNotes" DockPanel.Dock="Right" Content="Nouveautés" Style="{StaticResource ActionBtn}" Margin="6,0,0,0" VerticalAlignment="Center"/>
-          <Button x:Name="UpdGo" DockPanel.Dock="Right" Content="Mettre à jour" Style="{StaticResource PrimaryBtn}" Margin="6,0,0,0" VerticalAlignment="Center"/>
-          <StackPanel VerticalAlignment="Center">
-            <TextBlock x:Name="UpdText" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-            <TextBlock x:Name="UpdSub" Style="{StaticResource Muted}" TextTrimming="CharacterEllipsis" Margin="0,1,0,0" Text="Paramètres, historique et sauvegardes conservés ; l'application redémarre seule en quelques secondes."/>
-          </StackPanel>
-        </DockPanel>
-      </Border>
       <!-- messages à lire ou à traiter (logiciels à mettre à jour, erreurs, redémarrage programmé, réglages modifiés hors de
            l'application) : lignes de New-NoticeRow ; ce qui tourne est dans le pied de page (Set-BgActivity) -->
       <Border x:Name="BgBar" Padding="20,12,20,0" Visibility="Collapsed">

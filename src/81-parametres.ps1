@@ -210,7 +210,8 @@ function New-SettingsPage {
     [void]$p.Children.Add($c.Card)
 
     Set-SettingsLayout $p $cols
-    Update-UpdStatus $(if ($UpdUI.Info) { 'Version {0} disponible.' -f (Get-UpdVersion $UpdUI.Info.Tag) } elseif ($UpdUI.Checked) { Get-UpdUpToDate } else { 'Pas encore vérifié pendant cette session.' })
+    # version disponible : même texte qu'après la recherche (Get-UpdAvailText ; avant : « Version X disponible. »)
+    Update-UpdStatus $(if ($UpdUI.Info) { Get-UpdAvailText "$(Get-UpdVersion $UpdUI.Info.Tag)" $UpdUI.Fail ([DateTime]::Now) } elseif ($UpdUI.Checked) { Get-UpdUpToDate } else { 'Pas encore vérifié pendant cette session.' })
     $SetUI.Built = $true
 }
 # Disposition des Paramètres : toutes les cartes à droite, rubrique par rubrique ; sommaire à gauche, qui reste visible
