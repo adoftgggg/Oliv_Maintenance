@@ -177,12 +177,12 @@ function Get-OvState([string]$Key) {
         'Soft' {
             $r = $Sync.WgResult
             if (Test-SoftUpgrading) { return @{ Lvl = 'busy'; Main = 'Mise à jour en cours'; Sub = 'Un logiciel après l''autre'; Btn = 'Mettre à jour'; On = $false } }
-            if ($Sync.WgRunning -and -not $Sync.WgListOnly) { return @{ Lvl = 'busy'; Main = 'Recherche en cours'; Sub = 'winget et Microsoft Store'; Btn = 'Rechercher'; On = $false } }
+            if ($Sync.WgRunning -and (-not $Sync.WgListOnly -or $SoftUI.SearchAfter)) { return @{ Lvl = 'busy'; Main = 'Recherche en cours'; Sub = 'winget et Microsoft Store'; Btn = 'Rechercher'; On = $false } }
             if (-not $r) { return @{ Lvl = 'idle'; Main = 'Pas encore vérifié'; Sub = 'Logiciels installés (winget, Microsoft Store)'; Btn = 'Rechercher'; On = -not $Sync.WgRunning } }
             if ($r.Error) { return @{ Lvl = 'err'; Main = 'Recherche impossible'; Sub = (Format-ErrorText "$($r.Error)"); Btn = 'Rechercher'; On = $true } }
             $up = Get-OvCached 'Soft' { foreach ($u in @(Get-SoftUpdate)) { if (-not $SoftExcl[(Get-SoftKey $u)]) { $u } } }; $age = Format-OvAge (Get-SoftSearchStamp $r)
             if ($up.Count) { return @{ Lvl = 'warn'; Main = '{0} {1}' -f $up.Count, (Get-Plural $up.Count 'logiciel à mettre à jour' 'logiciels à mettre à jour'); Sub = (@($up | Select-Object -First 3 | ForEach-Object { Get-SoftShortName $_.Name }) -join ', ') + $(if ($up.Count -gt 3) { ' ...' } else { '' }); Btn = 'Mettre à jour'; On = -not $Sync.WgRunning } }
-            return @{ Lvl = 'ok'; Main = 'À jour'; Sub = '{0} {1}{2}' -f @($r.Apps).Count, (Get-Plural @($r.Apps).Count 'logiciel' 'logiciels'), $(if ($age) { " · vérifié $age" } else { '' }); Btn = 'Rechercher'; On = -not $Sync.WgRunning }
+            return @{ Lvl = 'ok'; Main = 'À jour'; Sub = '{0} {1}{2}' -f @($r.Apps).Count, (Get-Plural @($r.Apps).Count 'logiciel' 'logiciels'), $(if ($age) { " · vérifié $age" } else { '' }); Btn = 'Rechercher'; On = $true }
         }
         'Clean' {
             if ($Sync.Running -and @($Sync.Selected) -contains 'Clean') { return @{ Lvl = 'busy'; Main = 'Nettoyage en cours'; Sub = 'Bilan affiché à la fin'; Btn = 'Nettoyer'; On = $false } }

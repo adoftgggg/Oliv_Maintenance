@@ -395,7 +395,7 @@ function Get-SoftItemText($It) {
             @{ Text = $t; Brush = 'AccentBrush' }
         }
         'ok'   { @{ Text = $(if ($It.Note) { "$($It.Note)" } else { 'mis à jour' }); Brush = $(if ($It.NoteBrush) { "$($It.NoteBrush)" } else { 'OkFgBrush' }) } }
-        'pend' { @{ Text = $(if ($It.Note) { "$($It.Note)" } else { 'version inchangée' }); Brush = 'WarnFgBrush' } }
+        'pend' { @{ Text = $(if ($It.Note) { "$($It.Note)" } else { 'à rouvrir pour finir' }); Brush = 'WarnFgBrush' } }
         'fail' { @{ Text = 'échec ({0})' -f (Format-WingetCode $It.Code); Brush = 'ErrFgBrush' } }
         'skip' { @{ Text = $(if ($It.Phase -eq 'interrompu') { 'interrompu' } else { 'annulé' }); Brush = 'WarnFgBrush' } }
         default { $null }
@@ -407,9 +407,10 @@ function Get-SoftRunSummary([bool]$Running) {
     $its = @($r.Items.Values)
     $nOk = @($its | Where-Object { $_.State -eq 'ok' }).Count
     $nKo = @($its | Where-Object { $_.State -eq 'fail' }).Count
-    $nSk = @($its | Where-Object { $_.State -eq 'skip' }).Count
+    $nSk = @($its | Where-Object { $_.State -eq 'skip' }).Count; $nWt = @($its | Where-Object { $_.State -eq 'pend' }).Count
     $tot = @()
     if ($nOk) { $tot += '{0} {1}' -f $nOk, (Get-Plural $nOk 'mis à jour' 'mis à jour') }
+    if ($nWt) { $tot += '{0} à rouvrir pour finir' -f $nWt }
     if ($nKo) { $tot += '{0} en échec' -f $nKo }
     if ($nSk) { $tot += '{0} {1}' -f $nSk, (Get-Plural $nSk 'annulé' 'annulés') }
     if ($Running) {
@@ -446,10 +447,12 @@ function Update-SoftRunRow {
 }
 function Update-SoftStatus {
     if (-not $SoftUI.Win) { return }
-    $run = [bool]$Sync.WgRunning -and -not $Sync.WgCancel
+    # simple lecture de la liste en arrière-plan : le bouton Rechercher reste disponible (avant : remplacé par « Annuler »)
+    $read = [bool]$Sync.WgListOnly -and -not $SoftUI.SearchAfter
+    $run = [bool]$Sync.WgRunning -and -not $Sync.WgCancel -and -not $read
     $mineV = $SoftUI.Filter -eq 'All'
     $SoftUI.Go.Visibility = $(if ($run -or $mineV) { 'Collapsed' } else { 'Visible' }); $SoftUI.Stop.Visibility = $(if ($run -and -not $mineV) { 'Visible' } else { 'Collapsed' })
-    $SoftUI.Go.IsEnabled = -not $Sync.WgRunning
+    $SoftUI.Go.IsEnabled = -not $Sync.WgRunning -or ($read -and -not $Sync.WgCancel)
     $SoftUI.Go.Content = $(if ($SoftUI.Done) { 'Nouvelle recherche' } else { 'Rechercher' })
     $upg = Test-SoftUpgrading
     # mise à jour en cours : avancement et bouton Interrompre du panneau d'exécution global (bas de la fenêtre), pas de doublon ici
@@ -484,7 +487,7 @@ function Update-SoftStatus {
     $bs = '{0}|{1}' -f (Test-SoftActBusy $true), (Test-SoftActBusy $false)
     if ($SoftUI.ActSig -ne $bs) { $SoftUI.ActSig = $bs; foreach ($e in @($SoftUI.RowCache.Values)) { if ($e -and $e.Acts) { Set-SoftActEnabled $e } } }
     if ($SoftUI.Filter -eq 'All') { $SoftUI.Run.Visibility = 'Collapsed' }
-    $st = $(if ($Sync.WgRunning) { $(if ($Sync.WgCancel) { 'Arrêt de la recherche...' } else { 'Recherche en cours  ·  {0}  ·  {1}' -f (Format-Elapsed ([DateTime]::Now - $Sync.WgStart)), $Sync.WgStatus }) }
+    $st = $(if ($Sync.WgRunning) { $(if ($Sync.WgCancel) { 'Arrêt de la recherche...' } elseif ($read) { $(if ($SoftUI.Done) { (Get-SoftRunSummary $false) + '  ·  ' } else { '' }) + 'Actualisation de la liste...' } else { 'Recherche en cours  ·  {0}  ·  {1}' -f (Format-Elapsed ([DateTime]::Now - $Sync.WgStart)), $Sync.WgStatus }) }
         elseif ($upg) { Get-SoftRunSummary $true }
         elseif (-not $r) { 'Aucun inventaire.' }
         elseif ($r.Error) { 'Recherche impossible : ' + (Format-ErrorText "$($r.Error)") }
@@ -517,6 +520,7 @@ function Get-SoftAppx($App, $Installed = $Sync.WgResult.Appx) {
 }
 function Get-SoftSrcText($App) {
     if ($SoftUI.Filter -eq 'All') { return $(if ($App.Orphan) { 'reste d''installation' } else { '' }) }
+    if (Test-SoftWait $App) { return 'à rouvrir pour finir' }
     "$($App.SrcLabel)" + $(if ($App.Orphan) { '  ·  reste d''installation' } else { '' })
 }
 # action indisponible ? Recherche complète des mises à jour en cours : toujours ; autre tâche : seulement pour les actions
@@ -840,6 +844,8 @@ function Update-SoftView {
     # mises à jour comptées comme Get-SoftUpdate (bouton « Installer tout », onglet Applications) : version installée inconnue
     # à part ($updUnk), affichées dans l'onglet Mises à jour mais pas comptées (avant : « Mises à jour (7) », « Installer tout (4) »)
     $upd = @($apps | Where-Object { $_.To -and $_.Src -and -not $_.Unknown -and -not $SoftExcl[(Get-SoftKey $_)] })
+    # déjà installées, à finir en rouvrant le logiciel : affichées à la suite, jamais comptées ni relancées par « Installer tout »
+    $updWait = @($upd | Where-Object { Test-SoftWait $_ }); $upd = @($upd | Where-Object { -not (Test-SoftWait $_) })
     $updUnk = @($apps | Where-Object { $_.To -and $_.Src -and $_.Unknown -and -not $SoftExcl[(Get-SoftKey $_)] })
     $exc = @($apps | Where-Object { $SoftExcl[(Get-SoftKey $_)] })
     $hist = @(Get-SoftHistory)
@@ -896,14 +902,15 @@ function Update-SoftView {
     foreach ($pb in $SoftUI.PWg, $SoftUI.PMs) { $pb.Visibility = $(if ($done) { 'Collapsed' } else { 'Visible' }) }
     if ($done) {
         $parts = @('{0} {1}' -f $done.Ok, (Get-Plural $done.Ok 'installée' 'installées'))
+        if ($done.Wait) { $parts += '{0} à finir : fermer puis rouvrir {1}' -f $done.Wait, (Get-Plural $done.Wait 'le logiciel' 'les logiciels') }
         if ($done.Fail) { $parts += '{0} en échec' -f $done.Fail }
         if ($done.Skip) { $parts += '{0} non {1}' -f $done.Skip, (Get-Plural $done.Skip 'installée' 'installées') }
-        $SoftUI.SumTot.Text = $(if (-not $done.Fail -and -not $done.Skip) { 'Toutes les mises à jour disponibles ont été installées.' } else { ($parts -join ', ') + '.' }) + '  Nouvelle recherche : bouton en haut à droite.'
-        $SoftUI.SumTot.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $(if ($done.Fail) { 'WarnFgBrush' } else { 'OkFgBrush' }))
+        $SoftUI.SumTot.Text = $(if (-not $done.Fail -and -not $done.Skip -and -not $done.Wait) { 'Toutes les mises à jour disponibles ont été installées.' } else { ($parts -join ', ') + '.' }) + '  Nouvelle recherche : bouton en haut à droite.'
+        $SoftUI.SumTot.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $(if ($done.Fail -or $done.Wait) { 'WarnFgBrush' } else { 'OkFgBrush' }))
     } else { $SoftUI.SumTot.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'FgBrush') }
     if ($isUpd -and -not $done) {
         $uMs = @($upd | Where-Object { $kind[(Get-SoftKey $_)] -eq 'ms' }).Count; $uWg = $upd.Count - $uMs
-        $SoftUI.SumTot.Text = ('{0} {1}' -f $upd.Count, (Get-Plural $upd.Count 'mise à jour disponible' 'mises à jour disponibles')) + $(if ($updUnk.Count) { '  ·  + {0} à version inconnue (réinstallation à la demande)' -f $updUnk.Count } else { '' })
+        $SoftUI.SumTot.Text = ('{0} {1}' -f $upd.Count, (Get-Plural $upd.Count 'mise à jour disponible' 'mises à jour disponibles')) + $(if ($updUnk.Count) { '  ·  + {0} à version inconnue (réinstallation à la demande)' -f $updUnk.Count } else { '' }) + $(if ($updWait.Count) { '  ·  {0} à finir : fermer puis rouvrir {1}' -f $updWait.Count, (Get-Plural $updWait.Count 'le logiciel' 'les logiciels') } else { '' })
         $SoftUI.SumWg.Text = '{0} par winget' -f $uWg; $SoftUI.SumMs.Text = '{0} par le Microsoft Store' -f $uMs
     } elseif (-not $done) {
         $SoftUI.SumTot.Text = '{0} sur {1} {2}' -f ($nWg + $nMs), $apps.Count, (Get-Plural ($nWg + $nMs) 'logiciel géré' 'logiciels gérés')
@@ -918,14 +925,14 @@ function Update-SoftView {
         $pb.ToolTip = $(if ($isAll) { "$($pb.Uid)" } else { $null })
     }
     # Mes applications : pas d'encart de répartition (winget / Store / non géré)
-    $SoftUI.SumBox.Visibility = $(if ($done -or ($apps.Count -and $isUpd -and ($upd.Count + $updUnk.Count))) { 'Visible' } else { 'Collapsed' })
+    $SoftUI.SumBox.Visibility = $(if ($done -or ($apps.Count -and $isUpd -and ($upd.Count + $updUnk.Count + $updWait.Count))) { 'Visible' } else { 'Collapsed' })
     if ($isAll -and $SoftUI.SrcFilter) { $SoftUI.SrcFilter = $null }
     $SoftUI.H3.Parent.ColumnDefinitions[3].Width = [Windows.GridLength]::new($(if ($isAll) { 250 } else { 170 }))
     $SoftUI.H1.Text = $(if ($isHist) { 'VERSION AVANT' } else { 'VERSION INSTALLÉE' })
     $SoftUI.H2.Text = $(if ($isHist) { 'VERSION APRÈS' } else { 'DISPONIBLE' })
     $SoftUI.H3.Text = Get-SoftColTitle $isHist $false
     if ($isHist) { $SoftUI.H2.Parent.ColumnDefinitions[2].Width = [Windows.GridLength]::new(150); Show-SoftHistory $hist; return }
-    $show = $(switch ($SoftUI.Filter) { 'Upd' { @($upd) + @($updUnk) } 'Excl' { $exc } default { $apps } })
+    $show = $(switch ($SoftUI.Filter) { 'Upd' { @($upd) + @($updWait) + @($updUnk) } 'Excl' { $exc } default { $apps } })
     # colonne DISPONIBLE seulement dans l'onglet Mises à jour (Tous / Exclus : simple inventaire)
     $avail = $SoftUI.Filter -eq 'Upd'
     $SoftUI.H2.Parent.ColumnDefinitions[2].Width = [Windows.GridLength]::new($(if ($avail) { 150 } else { 0 }))

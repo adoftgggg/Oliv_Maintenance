@@ -3671,6 +3671,47 @@ Import-SrcFunction Set-SoftBarWidth
     Test-Eq '2.0.10 : applications, tri sur sa ligne si étroit' ('{0} {1}/{2}' -f $a, [double]::IsNaN($SoftUI.ViewBar.Width), $SoftUI.ViewBar.Margin) '538/0,0,0,8 True/0,0,10,0'
 }
 Test-Eq '2.0.10 : barres d''en-tête, chaque nom existe'  (@([regex]::Matches([regex]::Match($code, '(?s)\$HeadBar = @\{.*?\n\s*function').Value, '(\w+) = @\{ Min') | Where-Object { $code -notmatch ('<DockPanel x:Name="{0}"' -f $_.Groups[1].Value) }).Count) 0
+# 2.0.11 : logiciel ouvert pendant sa mise à jour (« Redémarrez l'application pour terminer ») : dit « installé » mais encore
+# proposé, et relancer l'installation ne changeait rien
+Import-SrcFunction Test-SoftWait, Set-SoftWait, Get-SoftUpdate, Complete-SoftWait, Update-SoftWaitState, Get-SoftRunSummary, Get-SoftItemText, Get-SoftRunBalance, Get-SoftKey, Start-SoftSearch, Stop-SoftSearch, Get-Plural
+& {
+    $h = @{ Id = 'Microsoft.Teams'; Src = 'winget'; From = '1.0'; To = '2.0' }; $o = '{"Id":"X.Y","Src":"winget","From":"1.0","To":"2.0"}' | ConvertFrom-Json
+    Set-SoftWait $h; Set-SoftWait $o
+    Test-Eq '2.0.11 : repère posé sur une table et un objet relu' ('{0}|{1}' -f (Test-SoftWait $h 9999), (Test-SoftWait $o 9999)) 'True|True'
+    Test-Eq '2.0.11 : version plus récente, reproposée'  (Test-SoftWait @{ To = '3.0'; Wait = '2.0'; WaitAt = $h.WaitAt } 9999) $false
+    $at = [DateTime]::Now.AddMinutes(-10).ToString('o')
+    Test-Eq '2.0.11 : PC redémarré depuis, reproposée'    ('{0}|{1}' -f (Test-SoftWait @{ To = '2.0'; Wait = '2.0'; WaitAt = $at } 300), (Test-SoftWait @{ To = '2.0'; Wait = '2.0'; WaitAt = $at } 900)) 'False|True'
+    Test-Eq '2.0.11 : après 24 h, reproposée'             (Test-SoftWait @{ To = '2.0'; Wait = '2.0'; WaitAt = [DateTime]::Now.AddHours(-25).ToString('o') } 1e7) $false
+    $h.WaitAt = [DateTime]::Now.ToString('o')
+    $Sync = @{ WgResult = @{ Apps = @($h, @{ Id = 'A'; Src = 'winget'; From = '1'; To = '2' }) } }
+    Test-Eq '2.0.11 : « Installer tout » sans les logiciels à rouvrir' ((@(Get-SoftUpdate) | ForEach-Object { $_.Id }) -join ',') 'A'
+    # bilan honnête, puis logiciel rouvert
+    $it = @{ 'Microsoft.Teams' = @{ State = 'pend'; Name = 'Teams'; From = '1.0' }; A = @{ State = 'ok'; Name = 'A' } }
+    $Sync.SoftRun = @{ Items = $it }; $SoftUI = @{ Done = @{ Ok = 1; Wait = 1; Fail = 0; Skip = 0 }; RmWatch = @{ 'Microsoft.Teams' = @{} } }
+    Test-Eq '2.0.11 : résumé et état de la ligne'         ('{0}|{1}' -f (Get-SoftRunSummary $false), (Get-SoftItemText $it['Microsoft.Teams']).Text) 'Dernière mise à jour : 1 mis à jour, 1 à rouvrir pour finir|à rouvrir pour finir'
+    Test-Eq '2.0.11 : bilan du journal'                   ((@(Get-SoftRunBalance @(@{ Id = 'Microsoft.Teams'; Name = 'Teams' }, @{ Id = 'A'; Name = 'A' }) $it) | ForEach-Object { $_.Text }) -join ' / ') '1 logiciel à rouvrir pour finir la mise à jour : Teams. / 1/2 logiciels mis à jour.'
+    Update-SoftWaitState @($h); $a = "$($SoftUI.Done.Wait)$($it['Microsoft.Teams'].State)"
+    Update-SoftWaitState @(@{ Id = 'Microsoft.Teams'; From = '2.0' }); Complete-SoftWait 'Microsoft.Teams'
+    Test-Eq '2.0.11 : liste relue, logiciel rouvert compté une fois' ('{0} {1}{2} {3} {4}' -f $a, $SoftUI.Done.Wait, $it['Microsoft.Teams'].State, $SoftUI.Done.Ok, $SoftUI.RmWatch.Count) '1pend 0ok 2 0'
+}
+# 2.0.11 : clic sur Rechercher jamais perdu pendant une lecture de la liste
+& {
+    function Close-BgJob { }; function Update-SoftStatus { }; function Write-UiLog { }; function Add-SessionEvent { }; function Update-SoftView { }
+    $BgJobs = @{ Soft = @{ PS = $null } }; $SoftUI = @{ Done = @{ Ok = 1 } }; $Sync = @{ WgRunning = $true; WgListOnly = $true }
+    Start-SoftSearch -ListOnly; $a = [bool]$SoftUI.SearchAfter; Start-SoftSearch
+    Test-Eq '2.0.11 : recherche demandée pendant une lecture, gardée' ('{0}|{1}' -f $a, [bool]$SoftUI.SearchAfter) 'False|True'
+    $SoftUI.SearchAfter = $false; $Sync.WgListOnly = $false; Start-SoftSearch
+    Test-Eq '2.0.11 : recherche complète déjà en cours, pas doublée' ([bool]$SoftUI.SearchAfter) $false
+    $SoftUI.SearchAfter = $true; Stop-SoftSearch
+    Test-Eq '2.0.11 : annuler oublie la demande'          ([bool]$SoftUI.SearchAfter) $false
+}
+$bjd = [regex]::Match($code, '(?m)^    Soft    = \{.*$').Value
+Test-Eq '2.0.11 : demande gardée lancée en premier'      ($bjd.IndexOf('SearchAfter') -gt 0 -and $bjd.IndexOf('SearchAfter') -lt $bjd.IndexOf('RelistAfter')) $true
+Test-Eq '2.0.11 : liste relue après une mise à jour'     ($code -match '(?s)Update-SoftAfterChange \$gone.{0,400}if \(\$SoftUI\.Done\) \{.{0,200}Start-SoftSearch -ListOnly') $true
+Test-Eq '2.0.11 : bilan gardé pendant la relecture'      ((Get-SrcFunctionText 'Start-SoftSearch') -match 'if \(-not \$ListOnly\) \{ \$SoftUI\.Done = \$null') $true
+Test-Eq '2.0.11 : réponse de winget fait foi'            ($code -match '\(\$n\.Match -or "\$\(\$n\.Src\)" -ne ''winget''\)') $true
+Test-Eq '2.0.11 : suivi en tâche de fond sans effet sur la mise à jour' ($code -match "'SoftNotes', 'SoftVer'") $true
+Test-Eq '2.0.11 : lecture ratée, liste précédente gardée' ($code -match '(?s)if \(\$Sync\.WgListOnly -and \$r\.Error -and \$Sync\.WgPrev -and -not \$Sync\.WgPrev\.Error\) \{ Write-Ignored [^\n]+\}\s+else \{ \$Sync\.WgResult = \$r \}') $true
 $total =$script:Pass + $script:Fail.Count
 if ($script:Skip.Count) {
     Write-Host ("{0} groupe(s) de tests ignoré(s) :" -f $script:Skip.Count) -ForegroundColor Yellow

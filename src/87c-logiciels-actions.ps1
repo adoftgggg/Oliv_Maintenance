@@ -143,7 +143,7 @@ function Watch-SoftRemoval([object[]]$Items, [int]$Minutes = 15) {
 # les 10 s pendant 15 min ; nouvelle version reportée dans la liste, mise à jour retirée. Sinon, mise à jour toujours proposée
 function Watch-SoftVersion([object[]]$Items) {
     if (-not $SoftUI.RmWatch) { $SoftUI.RmWatch = @{} }
-    foreach ($i in $Items) { if ($i.Name) { $SoftUI.RmWatch[$i.Id] = @{ Name = $i.Name; From = "$($i.From)"; Ver = $true; Until = [DateTime]::Now.AddMinutes(15) } } }
+    foreach ($i in $Items) { if ($i.Name) { $SoftUI.RmWatch[$i.Id] = @{ Name = $i.Name; From = "$($i.From)"; Pfn = "$($i.Pfn)"; Ver = $true; Until = [DateTime]::Now.AddMinutes(15) } } }
     Start-SoftWatchTimer
 }
 function Start-SoftWatchTimer {
@@ -154,16 +154,51 @@ function Start-SoftWatchTimer {
     }
     $SoftUI.RmTimer.Start()
 }
+# logiciel rouvert, nouvelle version en place : état et bilan de la dernière installation mis à jour
+function Complete-SoftWait([string]$Id) {
+    $it = $(if ($Sync.SoftRun) { $Sync.SoftRun.Items[$Id] } else { $null })
+    if (-not $it -or "$($it.State)" -ne 'pend') { return }
+    $it.State = 'ok'; if ($SoftUI.Done -and $SoftUI.Done.Wait) { $SoftUI.Done.Wait--; $SoftUI.Done.Ok++ }
+}
+# liste relue : installations en attente dont la version a changé entre-temps (installeur qui finit après coup)
+function Update-SoftWaitState($Apps) {
+    if (-not $Sync.SoftRun) { return }
+    foreach ($k in @($Sync.SoftRun.Items.Keys)) {
+        $it = $Sync.SoftRun.Items[$k]; if ("$($it.State)" -ne 'pend') { continue }
+        $a = @($Apps | Where-Object { $_ -and "$($_.Id)" -eq $k })[0]
+        if ($a -and "$($a.From)" -and "$($a.From)" -ne "$($it.From)") { Complete-SoftWait $k; if ($SoftUI.RmWatch) { [void]$SoftUI.RmWatch.Remove($k) } }
+    }
+}
+# version relue par winget ou Windows (application au format MSIX comme Teams, absente des entrées de désinstallation) : au plus
+# une fois par minute, en arrière-plan, pour les seuls logiciels à rouvrir
+$SoftVerScript = @'
+$res = @{}
+foreach ($q in @($Sync.SoftVerReq)) {
+    try {
+        if ($q.Pfn) { $v = "$(@(Get-AppxPackage -Name ("$($q.Pfn)" -split '_')[0] -ErrorAction Stop | Sort-Object Version -Descending)[0].Version)" }
+        else { Import-Module Microsoft.WinGet.Client -ErrorAction Stop; $v = "$(@(Get-WinGetPackage -Id $q.Id -MatchOption Equals -ErrorAction Stop)[0].InstalledVersion)" }
+        if ($v) { $res["$($q.Id)"] = $v }
+    } catch { Write-Ignored 'Version d''un logiciel à rouvrir' $_ }
+}
+$Sync.SoftVerRes = $res
+'@
+$BgJobDone['SoftVer'] = { try { Test-SoftRemovalDone } catch { Write-Ignored 'Suivi des mises à jour' $_ } }
 function Test-SoftRemovalDone {
+    $req = @(foreach ($k in @($SoftUI.RmWatch.Keys)) { if ($SoftUI.RmWatch[$k].Ver) { @{ Id = "$k"; Pfn = "$($SoftUI.RmWatch[$k].Pfn)" } } })
+    if ($req.Count -and -not $Sync.Running -and -not $Sync.WgRunning -and -not $BgJobs.ContainsKey('SoftVer') -and (-not $SoftUI.VerAt -or ([DateTime]::Now - $SoftUI.VerAt).TotalSeconds -ge 60)) {
+        $SoftUI.VerAt = [DateTime]::Now; $Sync.SoftVerReq = $req; Start-BgJob 'SoftVer' $SoftVerScript
+    }
+    $rd = $Sync.SoftVerRes; $Sync.SoftVerRes = $null
     $SoftUI.ArpIdx = $null; $names = @{}; foreach ($e in (Get-SoftArpIndex)) { $names[$e.Name] = "$($e.Ver)" }
     $done = [Collections.Generic.List[string]]::new(); $upd = 0
     foreach ($k in @($SoftUI.RmWatch.Keys)) {
         $w = $SoftUI.RmWatch[$k]
         if ($w.Ver) {
-            $v = $names[$w.Name]
+            $v = $names[$w.Name]; if ((-not $v -or $v -eq $w.From) -and $rd -and $rd[$k]) { $v = $rd[$k] }
             if ($v -and $v -ne $w.From) {
                 [void]$SoftUI.RmWatch.Remove($k); $upd++
                 foreach ($a in @($Sync.WgResult.Apps | Where-Object { $_ -and "$($_.Id)" -eq $k })) { $a.From = $v; if ($a.To -and "$($a.To)" -ne 'non publiée' -and (Compare-Ver "$($a.To)" $v) -gt 0) { continue }; $a.To = $null; $a.Unknown = $false }
+                Complete-SoftWait $k
                 Write-UiLog ('{0} : mise à jour terminée (version {1}).' -f $w.Name, $v) 'OK'
             } elseif ([DateTime]::Now -gt $w.Until) { [void]$SoftUI.RmWatch.Remove($k) }
             continue

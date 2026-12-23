@@ -377,7 +377,7 @@ function Invoke-StoreUpdate($List, [double]$P0 = 0, [double]$P1 = 100) {
         Set-SoftItem "$($x.Id)" @{ State = 'run'; Phase = 'vérification'; Pct = -1 }
         try { $req["$($x.Id)"] = $asTask.Invoke($null, @($mgr.UpdateAppByPackageFamilyNameAsync("$($x.Pfn)"))) } catch { $req["$($x.Id)"] = $_.Exception }
     }
-    $pending = @{}; $nUp = 0; $nOk = 0; $nNo = 0; $nKo = 0; $done = 0
+    $pending = @{}; $nUp = 0; $nOk = 0; $nNo = 0; $nKo = 0; $nWt = 0; $done = 0
     # réponses attendues 2 min en tout (pas 2 min par application) ; Task.Result après un délai dépassé bloquait sans fin
     $limit = [DateTime]::Now.AddMinutes(2)
     foreach ($x in $List) {
@@ -411,7 +411,7 @@ function Invoke-StoreUpdate($List, [double]$P0 = 0, [double]$P1 = 100) {
                 Write-TaskLog ('{0} : mis à jour par le Store ({1} > {2}).' -f $x.Name, $x.From, $now) 'OK'
                 Add-StoreHistory $x $now
             }
-            else { $nOk++; Set-SoftItem $id @{ State = 'ok'; Note = 'à jour'; NoteBrush = 'MutedBrush'; Phase = ''; End = [DateTime]::Now } }
+            else { $nOk++; Set-SoftItem $id @{ State = 'ok'; Clear = $true; Note = 'à jour'; NoteBrush = 'MutedBrush'; Phase = ''; End = [DateTime]::Now } }
         }
         else {
             $pending[$id] = @{ Item = $item; X = $x }
@@ -457,6 +457,12 @@ function Invoke-StoreUpdate($List, [double]$P0 = 0, [double]$P1 = 100) {
             $pending.Remove($id)
             if ($st -eq 'Completed') {
                 $now = Get-StoreAppVersion $a.X.Pfn
+                # application ouverte : nouvelle version posée à côté, prise en compte à sa réouverture
+                if ($now -and $now -eq "$($a.X.From)") {
+                    $nWt++; Set-SoftItem $id @{ State = 'pend'; Phase = ''; Pct = 100; End = [DateTime]::Now }
+                    Write-TaskLog ('{0} : installée par le Store, prise en compte à la réouverture de l''application (version encore {1}).' -f $a.X.Name, $now) 'WARN'
+                    continue
+                }
                 $nUp++; Set-SoftItem $id @{ State = 'ok'; Note = $(if ($now) { 'mis à jour ({0} > {1})' -f $a.X.From, $now } else { 'mis à jour' }); NoteBrush = 'OkFgBrush'; Phase = ''; Pct = 100; To = $now; End = [DateTime]::Now }
                 Write-TaskLog ('{0} : mis à jour{1}.' -f $a.X.Name, $(if ($now) { " ($($a.X.From) > $now)" } else { '' })) 'OK'
                 Add-StoreHistory $a.X $now
@@ -472,8 +478,8 @@ function Invoke-StoreUpdate($List, [double]$P0 = 0, [double]$P1 = 100) {
         Start-Sleep -Milliseconds 500
     }
     foreach ($id in @($pending.Keys)) { Set-SoftItem $id @{ State = 'skip'; Phase = $(if ($Sync.Cancel) { 'interrompu' } else { 'délai dépassé' }); End = [DateTime]::Now } }
-    $Sync.SoftRun.Ok += $nUp + $nOk + $nNo; $Sync.SoftRun.Fail += $nKo
-    Write-TaskLog ('Microsoft Store : {0} {1}, {2} {3}, {4} à jour{5}{6}.' -f $List.Count, (Get-Plural $List.Count 'application vérifiée' 'applications vérifiées'), $nUp, (Get-Plural $nUp 'mise à jour installée' 'mises à jour installées'), $nOk, $(if ($nNo) { ", $nNo hors Store" } else { '' }), $(if ($nKo) { ", $nKo en échec" } else { '' })) $(if ($nKo) { 'WARN' } else { 'OK' })
+    $Sync.SoftRun.Ok += $nUp + $nOk + $nNo + $nWt; $Sync.SoftRun.Fail += $nKo
+    Write-TaskLog ('Microsoft Store : {0} {1}, {2} {3}, {4} à jour{5}{6}{7}.' -f $List.Count, (Get-Plural $List.Count 'application vérifiée' 'applications vérifiées'), $nUp, (Get-Plural $nUp 'mise à jour installée' 'mises à jour installées'), $nOk, $(if ($nWt) { ", $nWt à rouvrir pour finir" } else { '' }), $(if ($nNo) { ", $nNo hors Store" } else { '' }), $(if ($nKo) { ", $nKo en échec" } else { '' })) $(if ($nKo) { 'WARN' } else { 'OK' })
 }
 # processus d'une application du Store (tous les comptes) : ceux lancés depuis le dossier du paquet, fermés pour que le Store
 # puisse le remplacer ; nombre de processus fermés
@@ -512,6 +518,9 @@ function Get-SoftRunBalance($List, $Items) {
     foreach ($k in @(@('install', 'installé', 'installés'), @('up', 'mis à jour', 'mis à jour'), @('reinstall', 'réinstallé', 'réinstallés'), @('uninstall', 'désinstallé', 'désinstallés'))) {
         $l = @($List | Where-Object { $_ -and $(if ($_.Mode -eq 'reinstall') { 'reinstall' } elseif ($_.Mode) { 'uninstall' } elseif ($_.Install) { 'install' } else { 'up' }) -eq $k[0] }); if (-not $l.Count) { continue }
         $ok = @($l | Where-Object { $it = $Items["$($_.Id)"]; $it -and "$($it.State)" -in 'ok', 'pend' -and "$($it.Note)" -ne 'encore présent' }).Count
+        # mise à jour prise en compte à la réouverture du logiciel : dite à part, avec les noms
+        $wt = @($l | Where-Object { $it = $Items["$($_.Id)"]; $it -and "$($it.State)" -eq 'pend' } | ForEach-Object { "$($_.Name)" })
+        if ($wt.Count -and $k[0] -eq 'up') { @{ Text = '{0} {1} à rouvrir pour finir la mise à jour : {2}.' -f $wt.Count, (Get-Plural $wt.Count 'logiciel' 'logiciels'), ($wt -join ', '); Level = 'WARN' }; $ok -= $wt.Count }
         @{ Text = '{0}/{1} {2} {3}.' -f $ok, $l.Count, (Get-Plural $l.Count 'logiciel' 'logiciels'), (Get-Plural $l.Count $k[1] $k[2]); Level = $(if ($ok -eq $l.Count) { 'OK' } else { 'WARN' }) }
     }
 }

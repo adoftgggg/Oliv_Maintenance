@@ -128,7 +128,7 @@ function Complete-Run {
         $its = @($Sync.SoftRun.Items.Values)
         # bilan « mises à jour installées » : seulement s'il y avait des mises à jour (pas pour une désinstallation seule)
         $SoftUI.Done = $null
-        if (@($Sync.Params.Soft | Where-Object { $_ -and -not $_.Mode }).Count) { $SoftUI.Done = @{ Ok = @($its | Where-Object { $_.State -in 'ok', 'pend' }).Count; Fail = @($its | Where-Object { $_.State -eq 'fail' }).Count; Skip = @($its | Where-Object { $_.State -in 'skip', 'wait' }).Count } }
+        if (@($Sync.Params.Soft | Where-Object { $_ -and -not $_.Mode }).Count) { $SoftUI.Done = @{ Ok = @($its | Where-Object { $_.State -eq 'ok' }).Count; Wait = @($its | Where-Object { $_.State -eq 'pend' }).Count; Fail = @($its | Where-Object { $_.State -eq 'fail' }).Count; Skip = @($its | Where-Object { $_.State -in 'skip', 'wait' }).Count } }
         # logiciels désinstallés (absents de l'inventaire après coup) : retirés tout de suite de la liste et de l'inventaire enregistré
         $gone = @($its | Where-Object { $_.Removed } | ForEach-Object { "$($_.Id)" })
         # retour à une version précédente réussi : logiciel exclu des mises à jour (la version refusée n'est pas reproposée)
@@ -155,7 +155,9 @@ function Complete-Run {
             foreach ($k in @($Sync.SoftRun.Items.Keys)) {
                 $it = $Sync.SoftRun.Items[$k]; if ($it.State -notin 'ok', 'pend' -or $it.Removed) { continue }
                 foreach ($a in @($Sync.WgResult.Apps | Where-Object { "$($_.Id)" -eq $k })) {
-                    if ($it.State -eq 'pend') { $pend.Add(@{ Id = "$k"; Name = "$($a.Name)"; From = "$($a.From)" }); continue }
+                    if ($it.State -eq 'pend') { $pend.Add(@{ Id = "$k"; Name = "$($a.Name)"; From = "$($a.From)"; Pfn = "$($a.Pfn)" }); if ($a.To) { Set-SoftWait $a; $chg++ }; continue }
+                    # le Store n'a rien à installer : ligne retirée, version installée inchangée
+                    if ($it.Clear) { if ($a.To) { $a.To = $null; $chg++ }; continue }
                     $nv = $(if ("$($it.Now)") { "$($it.Now)" } elseif ($a.To -and "$($it.To)" -and "$($it.To)" -ne 'non publiée') { "$($it.To)" } else { '' })
                     if ($nv -and $nv -ne "$($a.From)") { $a.From = $nv; $chg++ }
                     if ($a.To -and (-not $nv -or (Compare-Ver "$($a.To)" $nv) -le 0 -or "$($a.To)" -eq 'non publiée')) { $a.To = $null; $a.Unknown = $false; $chg++ }
@@ -165,6 +167,12 @@ function Complete-Run {
         }
         if ($pend.Count) { try { Watch-SoftVersion $pend } catch { Write-Ignored 'Suivi des mises à jour' $_ } }
         Update-SoftAfterChange $gone
+        # versions réellement installées relues tout de suite (simple lecture, quelques secondes) : la liste suit sans relancer
+        # l'application. Avant : anciennes versions gardées, logiciels à jour encore proposés jusqu'au lancement suivant
+        if ($SoftUI.Done) {
+            if ($Sync.WgRunning -or $BgJobs.ContainsKey('Soft')) { $SoftUI.RelistAfter = $true }
+            else { try { Start-SoftSearch -ListOnly } catch { Write-Ignored 'Actualisation de la liste des logiciels' $_ } }
+        }
     }
     if ($Sync.Selected -contains 'AppInstall') { try { Reset-SvcTskList } catch { Write-Ignored 'Services après installation' $_ } }
     if (@($Sync.Selected | Where-Object { $_ -in 'AppInstall', 'SoftUpgrade', 'AppxRemove', 'CfgRestore' }).Count) {

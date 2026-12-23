@@ -97,7 +97,7 @@ function Get-UpdJobClass([string]$Key) {
     $wait = 'AvAct', 'AvScan', 'BitLocker', 'BtOp', 'Dns', 'DupDel', 'Game', 'LeftDel', 'OemInst', 'OemTool', 'OffLang', 'PawnSetup',
         'Port', 'Rapport', 'RdpFw', 'Reboot', 'Shell', 'SoftFix', 'SvcAct', 'TreeDel', 'TskAct', 'Usb', 'WinLang', 'WuHide'
     $passive = 'Acc', 'Appx', 'AppsIcons', 'AppsInv', 'AvThreats', 'BlPoll', 'Bt', 'Clean', 'Ctx', 'Diag', 'Hist', 'Info', 'InfoDisk',
-        'InfoPrn', 'Lic', 'NetConn', 'Oem', 'RestPts', 'ScrBright', 'Soft', 'SoftAdv', 'SoftDl', 'SoftExtra', 'SoftMeta', 'SoftNotes',
+        'InfoPrn', 'Lic', 'NetConn', 'Oem', 'RestPts', 'ScrBright', 'Soft', 'SoftAdv', 'SoftDl', 'SoftExtra', 'SoftMeta', 'SoftNotes', 'SoftVer',
         'Ssid', 'Stat', 'SvcRead', 'Temp', 'TskRead', 'TwPrefetch', 'Upd', 'UpdDl', 'Watchdog', 'Wifi', 'WinPacks', 'Wu', 'WuHist'
     if ($Key -cin $wait) { 'wait' } elseif ($Key -cin $passive) { 'passive' } else { 'unknown' }
 }

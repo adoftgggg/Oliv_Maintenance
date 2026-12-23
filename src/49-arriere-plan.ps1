@@ -61,7 +61,7 @@ $BgJobDone = @{
     # préinstallée) : relancée à sa fin, sinon le résultat lu avant la suppression faisait réapparaître la ligne
     # recherche des mises à jour terminée : analyse des logiciels hors winget et Microsoft Store apparus depuis (catalogues,
     # installeur d'origine, lien public), une fois par logiciel, enregistrée (75b-configuration.ps1)
-    Soft    = { $Sync.WgRunning = $false; if ($SoftUI.RelistAfter) { $SoftUI.RelistAfter = $false; try { Start-SoftSearch -ListOnly } catch { Write-Ignored 'Actualisation de Mes applications' $_ } } elseif (-not $Sync.WgListOnly) { try { Start-SoftExtra } catch { Write-Ignored 'Analyse des logiciels hors winget' $_ } } }
+    Soft    = { $Sync.WgRunning = $false; if ($SoftUI.SearchAfter) { $SoftUI.SearchAfter = $false; $SoftUI.RelistAfter = $false; try { Start-SoftSearch } catch { Write-Ignored 'Recherche des logiciels demandée' $_ } } elseif ($SoftUI.RelistAfter) { $SoftUI.RelistAfter = $false; try { Start-SoftSearch -ListOnly } catch { Write-Ignored 'Actualisation de Mes applications' $_ } } elseif (-not $Sync.WgListOnly) { try { Start-SoftExtra } catch { Write-Ignored 'Analyse des logiciels hors winget' $_ } } }
     Appx    = { $Sync.AppxRunning = $false }
     Info    = { $Sync.InfoBaseDone = $true }
 }

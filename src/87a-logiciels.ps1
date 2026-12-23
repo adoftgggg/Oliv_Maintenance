@@ -357,7 +357,9 @@ try {
             $o = $old[$lid]
             if ($o) {
                 if ($o.Match) { $n.Id = "$($o.Id)"; $n.Src = "$($o.Src)"; $n.SrcLabel = "$($o.SrcLabel)"; $n.Match = $true }
-                if (-not $n.To -and $o.To -and ("$($o.To)" -eq 'non publiée' -or (Compare-Ver "$($o.To)" "$($n.From)") -gt 0)) { $n.To = "$($o.To)"; if ($o.StoreId) { $n.StoreId = "$($o.StoreId)" } }
+                # winget vient de répondre pour ce logiciel (à jour) : sa réponse fait foi, ancienne mise à jour pas remise. Reprise
+                # seulement pour ce que la simple lecture ne cherche pas (Microsoft Store, rattachement par le nom)
+                if (-not $n.To -and $o.To -and ($n.Match -or "$($n.Src)" -ne 'winget') -and ("$($o.To)" -eq 'non publiée' -or (Compare-Ver "$($o.To)" "$($n.From)") -gt 0)) { $n.To = "$($o.To)"; if ($o.StoreId) { $n.StoreId = "$($o.StoreId)" } }
             }
             if ($gone -and ($gone.ContainsKey("$($n.Id)") -or $gone.ContainsKey($lid))) { continue }
             [void]$keep.Add($n)
@@ -365,6 +367,11 @@ try {
         $r.Apps = @($keep); $r.Dropped = @($prev.Dropped); $r.SearchStamp = $(if ($prev.SearchStamp) { "$($prev.SearchStamp)" } elseif ($prev.Stamp) { ([DateTime]$prev.Stamp).ToString('o') } else { $null })
         $r.ListMerge = $true
         foreach ($k in 'StoreUpd', 'StoreNotes') { if ($null -ne $prev.$k) { $r[$k] = $prev.$k } }
+    }
+    # mise à jour installée qui attend la réouverture du logiciel : repère gardé tant que la version n'a pas changé
+    if ($prev -and -not $prev.Error) {
+        $w = @{}; foreach ($o in @($prev.Apps)) { if ($o -and $o.Wait) { $w['{0}|{1}' -f $o.Src, $o.Id] = $o } }
+        if ($w.Count) { foreach ($n in @($r.Apps)) { $o = $w['{0}|{1}' -f $n.Src, $n.Id]; if ($o -and "$($n.From)" -eq "$($o.From)" -and "$($n.To)" -eq "$($o.Wait)") { $n.Wait = "$($o.Wait)"; $n.WaitAt = "$($o.WaitAt)" } } }
     }
 } catch {
     # message montré à l'utilisateur : nos propres messages (français) tels quels ; erreur technique d'un module (anglais,
@@ -380,7 +387,9 @@ $r.Stamp = [DateTime]::Now
 $Sync.WgJson = $null
 if (-not $Sync.WgCancel) {
     try { $o = @{} + $r; $o.Stamp = $r.Stamp.ToString('o'); $Sync.WgJson = @{ Ticks = $r.Stamp.Ticks; Text = (ConvertTo-Json -InputObject $o -Depth 4) } } catch { $Sync.WgJson = $null }
-    $Sync.WgResult = $r
+    # simple lecture ratée : liste précédente gardée (avant : remplacée par l'erreur, mises à jour comprises)
+    if ($Sync.WgListOnly -and $r.Error -and $Sync.WgPrev -and -not $Sync.WgPrev.Error) { Write-Ignored 'Actualisation de la liste des logiciels' $r.ErrorDetail }
+    else { $Sync.WgResult = $r }
 }
 $Sync.WgRunning = $false
 '@
@@ -437,18 +446,37 @@ function Get-SoftHistory {
     }
     $SoftHistCache.Rows
 }
+# mise à jour déjà installée, prise en compte à la réouverture du logiciel (Teams ouvert : « Redémarrez l'application pour
+# terminer ») : la relancer ne change rien, donc ni comptée ni reproposée. Oubliée après 24 h ou un redémarrage du PC, ou si
+# une version plus récente sort. $UpSec : secondes depuis le démarrage du PC
+function Test-SoftWait($A, [double]$UpSec = ([Diagnostics.Stopwatch]::GetTimestamp() / [Diagnostics.Stopwatch]::Frequency)) {
+    if (-not $A.Wait -or "$($A.To)" -ne "$($A.Wait)") { return $false }
+    try { $s = ([DateTime]::Now - [DateTime]$A.WaitAt).TotalSeconds } catch { return $false }
+    $s -ge 0 -and $s -lt [math]::Min([double]86400, $UpSec)
+}
+# repère posé sur une ligne de l'inventaire (table après une recherche, objet quand il est relu du fichier)
+function Set-SoftWait($A) {
+    foreach ($p in @(@('Wait', "$($A.To)"), @('WaitAt', [DateTime]::Now.ToString('o')))) {
+        if ($A -is [Collections.IDictionary]) { $A[$p[0]] = $p[1] } else { $A | Add-Member -NotePropertyName $p[0] -NotePropertyValue $p[1] -Force }
+    }
+}
 function Get-SoftUpdate {
     $r = $Sync.WgResult; if (-not $r -or $r.Error) { return @() }
     $own = @{}; foreach ($x in @($r.Apps)) { if ($x -and -not $x.Match -and $x.Src) { $own["$($x.Id)"] = 1 } }
-    @($r.Apps | Where-Object { $_ -and $_.To -and $_.Src -and -not $_.Unknown -and -not ($_.Match -and $own.ContainsKey("$($_.Id)")) })
+    @($r.Apps | Where-Object { $_ -and $_.To -and $_.Src -and -not $_.Unknown -and -not ($_.Match -and $own.ContainsKey("$($_.Id)")) -and -not (Test-SoftWait $_) })
 }
 # date de la dernière recherche complète des mises à jour (une actualisation de la liste ne la change pas)
 function Get-SoftSearchStamp($R) { $(if ($R.SearchStamp) { $R.SearchStamp } else { $R.Stamp }) }
 # -NoView : vue redessinée par l'appelant (Set-SoftScope), pas ici (avant : vue complète refaite 2 fois de suite)
 function Start-SoftSearch([switch]$ListOnly, [switch]$NoView) {
     Close-BgJob
-    if ($Sync.WgRunning -or $BgJobs.ContainsKey('Soft')) { return }
-    $SoftUI.Done = $null
+    # recherche demandée pendant une simple lecture de la liste ou un arrêt en cours : lancée juste après (avant : clic perdu
+    # sans rien dire, il fallait cliquer 2 ou 3 fois)
+    if ($Sync.WgRunning -or $BgJobs.ContainsKey('Soft')) {
+        if (-not $ListOnly -and ($Sync.WgListOnly -or $Sync.WgCancel)) { $SoftUI.SearchAfter = $true; Update-SoftStatus }
+        return
+    }
+    if (-not $ListOnly) { $SoftUI.Done = $null; $SoftUI.SearchAfter = $false }
     $Sync.WgListOnly = [bool]$ListOnly; if (-not $ListOnly) { $SoftUI.Searched = $true }
     $Sync.WgPrev = $Sync.WgResult; if (-not $Sync.SoftGone) { $Sync.SoftGone = @{} }
     if ($ListOnly) { $SoftUI.ListRead = [DateTime]::Now }
@@ -465,6 +493,7 @@ function Start-SoftSearch([switch]$ListOnly, [switch]$NoView) {
     Update-SoftCard; if (-not $NoView) { Update-SoftView }
 }
 function Stop-SoftSearch {
+    $SoftUI.SearchAfter = $false
     if (-not $Sync.WgRunning -or $Sync.WgCancel) { return }
     $Sync.WgCancel = $true
     $j = $BgJobs['Soft']; if ($j) { try { [void]$j.PS.BeginStop($null, $null) } catch {} }
@@ -488,6 +517,7 @@ function Update-SoftCard {
         $SoftUI.Shown = $r.Stamp
         if ($SoftUI.Fresh) {
             Save-SoftInventory -Arrived
+            if (-not $r.Error) { try { Update-SoftWaitState $r.Apps } catch { Write-Ignored 'Mises à jour à finir' $_ } }
             # actualisation de la liste (Mes applications) : enregistrée, sans nouveau bilan d'inventaire dans le journal
             if (-not $r.ListMerge) {
                 $up = @(Get-SoftUpdate)
