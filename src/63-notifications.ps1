@@ -73,7 +73,7 @@ $Ui.AutoReboot.Add_Click({ param($s, $e)
     Write-UiLog $(if ($Sync.AutoReboot) { 'Redémarrage automatique en fin de tâche activé (si un redémarrage est nécessaire).' } else { 'Redémarrage automatique en fin de tâche désactivé.' }) 'APP'
 })
 # Alertes du poste en notification Windows (application réduite ou dans la zone de notification) : redémarrage en
-# attente, mises à jour Windows, mises à jour de logiciels, disque presque plein, disque usé ou chaud. Une notification par alerte nouvelle
+# attente, mises à jour Windows, mises à jour de logiciels, disque presque plein, défaillant, usé ou chaud. Une notification par alerte nouvelle
 # (rien de répété tant que l'alerte reste la même), contrôle toutes les 60 s. Toujours actives depuis la 2.0.1 (plus d'option).
 $AlertSeen = @{}
 function Watch-PcAlert {
@@ -81,19 +81,22 @@ function Watch-PcAlert {
     try { $rs = Get-RebootState; if ($rs -and @($rs.Why).Count) { $al['reboot|' + (@($rs.Why) -join ';')] = @('Redémarrage en attente', ((@($rs.Why) -join ' ; ') + '. Cliquer pour voir le détail.'), 'Warning', { Show-Page 'Info' }) } } catch { $null = $_ }
     try { $n = @($Sync.WuPending.Items | Where-Object { $_ }).Count; if ($n) { $al["wu|$n"] = @('Mises à jour Windows', ('{0} {1}. Cliquer pour les voir.' -f $n, (Get-Plural $n 'mise à jour disponible' 'mises à jour disponibles')), 'Info', { Show-Page 'Info' }) } } catch { $null = $_ }
     try { $n = @(Get-SoftUpdate | Where-Object { -not $SoftExcl[(Get-SoftKey $_)] }).Count; if ($n) { $al["soft|$n"] = @('Mises à jour de logiciels', ('{0} {1}. Cliquer pour les mettre à jour.' -f $n, (Get-Plural $n 'logiciel à mettre à jour' 'logiciels à mettre à jour')), 'Info', { Show-Page 'Apps'; Set-AppsMode 'Upd' }) } } catch { $null = $_ }
+    # santé et usure des disques, volumes presque pleins : mêmes points que l'Accueil (Get-PcPoint), alertes ignorées exclues ;
+    # même disque et même palier : notifié une seule fois
     try {
-        foreach ($v in @($Sync.Vols)) {
-            if (-not $v -or -not $v.Total) { continue }
-            if ($v.Free / $v.Total -lt 0.1) { $al["disk|$($v.Name)"] = @('Disque presque plein', ('{0} : {1:N1} Go libres sur {2:N0} Go. Cliquer pour nettoyer.' -f $v.Name.TrimEnd('\'), ($v.Free / 1GB), ($v.Total / 1GB)), 'Warning', { Show-Page 'Maint' }) }
+        foreach ($p in @(Get-PcPoint)) {
+            if (-not $p -or $p.OB) { continue }
+            $do = [scriptblock]::Create("Invoke-PointAction '{0}' '{1}'" -f $p.Act, $p.Path)
+            $al['point|' + (Get-DiagIgnoreKey $p)] = @($p.N, ('{0} : {1}. {2}' -f $p.K, $p.V, $(if ($p.Act -eq 'clean') { 'Cliquer pour nettoyer.' } elseif ($p.Act) { 'Cliquer pour voir ce qui occupe la place.' } else { 'Cliquer pour voir le détail.' })), $(if ($p.Strong) { 'Error' } else { 'Warning' }), $do)
         }
-    } catch { $null = $_ }
-    # disque usé (80 % de l'endurance prévue) ou chaud (60 °C), valeurs de la carte Stockage ; même disque et même palier
-    # (usure par dizaine, température par 5 °C) : notifié une seule fois
+    } catch { Write-Ignored 'Alertes des disques' $_ }
+    # santé relue toutes les 6 h (avant : au lancement seulement, une panne survenue ensuite n'était jamais signalée)
+    if ($Sync.InfoSlow.DiskAt -and ([DateTime]::Now - [DateTime]$Sync.InfoSlow.DiskAt).TotalHours -ge 6) { $Sync.DiskRequest = $true }
+    # disque chaud (60 °C), valeurs de la carte Stockage ; même disque et même palier de 5 °C : notifié une seule fois
     try {
         foreach ($d in @($Sync.InfoSlow.Disks)) {
             if (-not $d) { continue }
             $nm = ('Disque {0} ({1})' -f $d.Id, "$($d.Name)".Trim())
-            if ($null -ne $d.Wear -and $d.Wear -ge 80) { $al["wear|$($d.Id)|$([math]::Floor($d.Wear / 10))"] = @('Disque usé', ('{0} : {1} % de son endurance prévue consommée. Prévoir son remplacement et une sauvegarde.' -f $nm, $d.Wear), 'Warning', { Show-Page 'Info' }) }
             if ($null -ne $d.Temp -and $d.Temp -ge 60) { $al["temp|$($d.Id)|$([math]::Floor($d.Temp / 5))"] = @('Disque chaud', ('{0} : {1} °C. Vérifier la ventilation du PC.' -f $nm, $d.Temp), 'Warning', { Show-Page 'Info' }) }
         }
     } catch { $null = $_ }

@@ -810,7 +810,8 @@ function Add-SoftRow($Todo, [bool]$Avail, [int]$Max, [int]$Ms = 0) {
     $n = 0; $sw = [Diagnostics.Stopwatch]::StartNew()
     $tiles = $SoftUI.Filter -eq 'All' -and $SoftUI.View -in 'Tiles', 'Table' -and $SoftUI.TileHost; $big = $SoftUI.View -eq 'Tiles'
     while ($Todo.Count -and $n -lt $Max -and ($Ms -le 0 -or $n -eq 0 -or $sw.ElapsedMilliseconds -lt $Ms)) {
-        $a = $Todo.Dequeue(); $e = $(if ($tiles) { New-SoftTile $a $big } else { Get-SoftRowEntry $a $Avail })
+        $a = $Todo.Dequeue(); if ($SoftUI.Rows.ContainsKey((Get-SoftKey $a))) { continue }
+        $e = $(if ($tiles) { New-SoftTile $a $big } else { Get-SoftRowEntry $a $Avail })
         if ($tiles) { [void]$SoftUI.TileHost.Children.Add($e.Row) } else { [void]$SoftUI.List.Children.Add($e.Row) } $SoftUI.Rows[$e.Key] = $e.Row; $SoftUI.SrcCells["$($a.Id)"] = $e.C4; $n++
         Update-WinTextZoom $SoftUI.Win $e.Row
     }
@@ -934,6 +935,8 @@ function Update-SoftView {
     if ($sf) { $show = @($show | Where-Object { $kind[(Get-SoftKey $_)] -eq $sf }) }
     # Mes applications : bascule « Bloatwares » (applications préinstallées par Windows seulement)
     $nBl = @($apps | Where-Object { Get-SoftAppx $_ }).Count
+    # plus aucune application préinstallée : filtre retiré (son bouton est masqué, la liste restait vide)
+    if (-not $nBl) { $SoftUI.BloatOnly = $false }
     $SoftUI.FBloat.Visibility = $(if ($SoftUI.Filter -eq 'All' -and $nBl) { 'Visible' } else { 'Collapsed' })
     $SoftUI.FBloat.Content = 'Préinstallées ({0})' -f $nBl; $SoftUI.FBloat.Tag = $(if ($SoftUI.BloatOnly) { 'on' } else { '' })
     if ($SoftUI.Filter -eq 'All' -and $SoftUI.BloatOnly) { $show = @($show | Where-Object { Get-SoftAppx $_ }) }

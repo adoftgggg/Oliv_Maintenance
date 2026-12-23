@@ -100,8 +100,18 @@ public static class SafeFs {
         using (SafeFileHandle h = Open(path, READ_ATTR | SYNC)) { return h.IsInvalid ? null : Final(h); }
     }
     // racine vérifiée par handle : vrai dossier, chemin réel identique au chemin demandé ; null si absente
-    static string CheckRoot(string root) {
+    static string CheckRoot(string root) { return CheckRoot(root, false); }
+    // Drive : racine de lecteur permise (« E: », clé USB), pour écrire ou retirer un seul fichier, jamais pour vider
+    static string CheckRoot(string root, bool drive) {
         string r = Norm(root);
+        if (r.Length == 2 && r[1] == ':' && drive) {
+            using (SafeFileHandle h = Open(r + "\\", READ_ATTR | SYNC)) {
+                if (h.IsInvalid) { int e = Marshal.GetLastWin32Error(); if (e == 2 || e == 3) return null; throw new Win32Exception(e); }
+                string f = Final(h);
+                if (f == null || !f.TrimEnd('\\').Equals(r, StringComparison.OrdinalIgnoreCase)) throw new IOException(r + " est un lecteur de substitution : opération refusée");
+            }
+            return r;
+        }
         if (r.Length < 4) throw new ArgumentException("racine refusée : " + root);
         using (SafeFileHandle h = Open(r, READ_ATTR | SYNC)) {
             if (h.IsInvalid) { int e = Marshal.GetLastWin32Error(); if (e == 2 || e == 3) return null; throw new Win32Exception(e); }
@@ -205,12 +215,20 @@ public static class SafeFs {
     // Renvoie { supprimés, restants (ouverts par un programme, accès refusé), refusés (chemin réel hors de Root) }.
     // Racine absente : rien. Racine atteinte par un lien : IOException, rien n'est supprimé. Emplacement protégé
     // (Protected) : ArgumentException, rien n'est supprimé.
-    public static int[] Remove(string path, string root, bool keepTop) {
+    public static int[] Remove(string path, string root, bool keepTop) { return Remove(path, root, keepTop, false); }
+    // un seul fichier, y compris à la racine d'un lecteur (ancien exe sur une clé USB) ; un dossier est refusé
+    public static int[] RemoveFile(string path, string root) {
+        if (Directory.Exists(path)) throw new IOException(path + " est un dossier : opération refusée");
+        return Remove(path, root, false, true);
+    }
+    // Drive : fichier rangé à la racine d'un lecteur (clé USB), pour CopyFile et WriteFile seulement ; jamais un dossier
+    static int[] Remove(string path, string root, bool keepTop, bool drive) {
         int[] c = new int[3];
         string why = Protected(path); if (why != null) throw new ArgumentException("suppression refusée, " + why);
-        string r = CheckRoot(root); if (r == null) return c;
+        string r = CheckRoot(root, drive); if (r == null) return c;
         string p = Norm(path);
         if (!Under(p, r)) throw new ArgumentException(p + " hors de " + r);
+        if (r.Length == 2 && Directory.Exists(p)) throw new IOException(p + " est un dossier : opération refusée");
         Del(p, r, keepTop, c, 0);
         return c;
     }
@@ -285,14 +303,14 @@ public static class SafeFs {
     }
     // handle du dossier Dst (sous Root), dossiers manquants créés un à un depuis la racine vérifiée
     static SafeFileHandle WalkDir(string dst, string root) {
-        string r = CheckRoot(root); if (r == null) throw new IOException(root + " introuvable");
+        string r = CheckRoot(root, true); if (r == null) throw new IOException(root + " introuvable");
         string d = Norm(dst);
         if (!Under(d, r)) throw new ArgumentException(d + " hors de " + r);
-        SafeFileHandle cur = Open(r, DIR_ACCESS);
+        SafeFileHandle cur = Open(r.Length == 2 ? r + "\\" : r, DIR_ACCESS);
         if (cur.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
         try {
             BHFI i; string f = Final(cur);
-            if (!GetFileInformationByHandle(cur, out i) || IsLink(cur, i.Attr) || f == null || !f.Equals(r, StringComparison.OrdinalIgnoreCase)) throw new IOException(r + " passe par une jonction ou un lien : copie refusée");
+            if (!GetFileInformationByHandle(cur, out i) || IsLink(cur, i.Attr) || f == null || !f.TrimEnd('\\').Equals(r, StringComparison.OrdinalIgnoreCase)) throw new IOException(r + " passe par une jonction ou un lien : copie refusée");
             if (d.Length > r.Length) {
                 foreach (string part in d.Substring(r.Length + 1).Split('\\')) { SafeFileHandle nx = SubDir(cur, part); cur.Dispose(); cur = nx; }
             }
@@ -338,7 +356,7 @@ public static class SafeFs {
     // dossier ouvert par handle. Fichier existant impossible à supprimer (ouvert, refusé) : IOException.
     public static void CopyFile(string src, string dst, string root) {
         string d = Norm(dst), dir = Path.GetDirectoryName(d), name = Path.GetFileName(d);
-        int[] c = Remove(d, root, false);
+        int[] c = Remove(d, root, false, true);
         if (c[1] > 0 || c[2] > 0) throw new IOException(d + " existe déjà et ne peut pas être remplacé (fichier ouvert ou lien)");
         using (SafeFileHandle h = WalkDir(dir, root)) CopyOne(Norm(src), h, name);
     }
@@ -347,7 +365,7 @@ public static class SafeFs {
     // Temp de l'utilisateur, avant : par nom, à travers une jonction posée entre la création du dossier et l'écriture).
     public static void WriteFile(string dst, string root, byte[] data) {
         string d = Norm(dst), dir = Path.GetDirectoryName(d), name = Path.GetFileName(d);
-        int[] c = Remove(d, root, false);
+        int[] c = Remove(d, root, false, true);
         if (c[1] > 0 || c[2] > 0) throw new IOException(d + " existe déjà et ne peut pas être remplacé (fichier ouvert ou lien)");
         using (SafeFileHandle h = WalkDir(dir, root)) NewFile(h, name, delegate(FileStream fo) { fo.Write(data, 0, data.Length); });
     }

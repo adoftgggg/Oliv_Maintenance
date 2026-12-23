@@ -2,7 +2,13 @@ $OemFile = Join-Path (Get-LogPath 'Etat') 'constructeur.json'
 
 # journal des 3 runspaces constructeur (recherche, installation de l'outil, installation des mises à jour) : interface et
 # fichier $Sync.OemLog ; ajouté en tête de chaque script par Start-OemJob
-$OemLogLib = @'
+# BIOS, UEFI ou micrologiciel (Management Engine, Thunderbolt et TPM compris) : à ne pas interrompre, BitLocker suspendu avant.
+# Même règle pour « Tout corriger » et pour l'installation (avant : 2 listes différentes, un Management Engine coché d'avance)
+$OemFwLib = @'
+function Test-OemFirmware($It) { "$($It.Title) $($It.Category)" -match '(?i)bios|uefi|firmware|micrologiciel|(?-i:\bME\b)|management engine|thunderbolt|\btpm\b' }
+'@
+. ([scriptblock]::Create($OemFwLib))
+$OemLogLib = $OemFwLib + "`n" + @'
 function Write-TaskLog([string]$Message, [string]$Level = 'INFO') {
     $line = '{0} [{1,-5}] {2}' -f (Get-Date -Format 'HH:mm:ss'), $Level, $Message
     $Sync.Queue.Enqueue($line)
@@ -27,12 +33,8 @@ function Get-OemToolArg([string]$Id) {
     $a
 }
 '@
-function Start-OemJob([string]$Key, [string]$Script) { Start-BgJob $Key ($OemLogLib + "`n" + $Script) }
-
-# Recherche des mises à jour constructeur : runspace d'arrière-plan indépendant des autres tâches (journal Systeme dédié)
-$OemScript = @'
-# progression publiée par les commandes (Install-Module, modules constructeur) conservée dans le flux Progress, lu par l'interface
-$ProgressPreference = 'Continue'
+# outils de Dell et de HP : recherche de l'outil, contrôles et bilan, communs à la recherche et à l'installation
+$OemLogLib += "`n" + @'
 function Invoke-Native([string]$FilePath, [string[]]$ArgumentList) {
     Write-TaskLog ('> {0} {1}' -f $FilePath, ($ArgumentList -join ' ')) 'CMD'
     $p = Start-Process -FilePath $FilePath -ArgumentList $ArgumentList -WindowStyle Hidden -PassThru
@@ -41,6 +43,104 @@ function Invoke-Native([string]$FilePath, [string[]]$ArgumentList) {
     Write-TaskLog "Code retour : $($p.ExitCode)"
     $p.ExitCode
 }
+    # HP Image Assistant hors de Program Files (C:\HPIA, C:\SWSetup : modifiables par tout utilisateur avec les droits par
+    # défaut de C:\ ; WinGet du profil) : dossier de l'outil copié dans C:\ProgramData\Oliv_Maintenance\Outils\HPIA
+    # (écriture réservée aux administrateurs ; refus si ce dossier n'est pas protégé), exécuté depuis cette copie seulement
+    # si l'outil porte la signature de HP et si CHAQUE fichier copié est soit signé par HP ou Microsoft, soit une simple
+    # donnée (Test-HpiaDataFile). Avant : seuls .exe et .dll contrôlés, un HPImageAssistant.exe.config déposé par un
+    # utilisateur standard (codeBase, appDomainManager) faisait charger son code dans HPIA exécuté en administrateur.
+    function Test-HpiaDataFile([string]$Name) {
+        [IO.Path]::GetExtension($Name).ToLowerInvariant() -in '.json', '.xml', '.txt', '.log', '.pdf', '.png', '.jpg', '.jpeg', '.gif', '.bmp', '.ico', '.rtf', '.md'
+    }
+    function Get-SafeHpia([string]$Exe) {
+        foreach ($r in @($env:ProgramFiles, ${env:ProgramFiles(x86)})) { if ($r -and $Exe.StartsWith($r.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { return $Exe } }
+        if (-not $Sync.AppDirSafe) { throw "HP Image Assistant ($Exe) hors de Program Files et dossier de l'application ($env:ProgramData\Oliv_Maintenance) non sécurisé : outil non exécuté." }
+        $dst = Join-Path $env:ProgramData 'Oliv_Maintenance\Outils\HPIA'
+        if (Test-Path -LiteralPath $dst) { [_OlivM.SafeFs]::RemoveTree($dst) }
+        [void][IO.Directory]::CreateDirectory($dst)
+        Copy-Item -Path (Join-Path (Split-Path $Exe) '*') -Destination $dst -Recurse -Force -ErrorAction Stop
+        $copy = Join-Path $dst (Split-Path $Exe -Leaf)
+        $sig = Get-AuthenticodeSignature -LiteralPath $copy
+        if ("$($sig.Status)" -ne 'Valid' -or "$($sig.SignerCertificate.Subject)" -notmatch 'O="?HP Inc') { try { [_OlivM.SafeFs]::RemoveTree($dst) } catch { $null = $_ }; throw "HP Image Assistant ($Exe) : signature HP absente ou invalide, outil non exécuté." }
+        # chaque fichier copié : simple donnée, ou signature valide ET éditeur HP Inc. ou Microsoft (programmes, bibliothèques,
+        # scripts, paquets) ; tout autre fichier (.config, .manifest, script non signé...) fait refuser l'outil
+        $bad = @(Get-ChildItem -LiteralPath $dst -Recurse -File -Force | Where-Object { -not (Test-HpiaDataFile $_.Name) } | Where-Object {
+            # format non signable : erreur possible selon l'extension, fichier refusé
+            $sg = $null; try { $sg = Get-AuthenticodeSignature -LiteralPath $_.FullName -ErrorAction Stop } catch { $sg = $null }
+            -not $sg -or "$($sg.Status)" -ne 'Valid' -or "$($sg.SignerCertificate.Subject)" -notmatch 'O="?(HP Inc|Microsoft Corporation)\b' })
+        if ($bad.Count) {
+            try { [_OlivM.SafeFs]::RemoveTree($dst) } catch { $null = $_ }
+            throw ('HP Image Assistant ({0}) : {1} fichier(s) sans signature valide de HP ou Microsoft ({2}...), outil non exécuté. Installer HP Image Assistant dans Program Files (bouton « Installer HP Image Assistant »).' -f $Exe, $bad.Count, (@($bad | Select-Object -First 3 | ForEach-Object { $_.Name }) -join ', '))
+        }
+        $copy
+    }
+                # dossier par défaut, sinon dossier d'installation inscrit par l'installeur (installation dans un autre dossier,
+                # option COMMANDUPDATE1 du paquet) : retenu seulement sous Program Files (dcu-cli exécuté en administrateur,
+                # jamais depuis un dossier modifiable par un utilisateur standard)
+                $findDcu = {
+                    $pf = @($env:ProgramFiles, ${env:ProgramFiles(x86)} | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\') + '\' })
+                    $loc = @(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue |
+                        Where-Object { "$($_.DisplayName)" -match '^Dell Command \| Update' -and "$($_.InstallLocation)" } | ForEach-Object { "$($_.InstallLocation)" })
+                    @(@($pf | ForEach-Object { $_ + 'Dell\CommandUpdate' }) + $loc) | ForEach-Object { try { [IO.Path]::GetFullPath((Join-Path $_ 'dcu-cli.exe')) } catch { $null = $_ } } |
+                        Where-Object { $p = $_; ($pf | Where-Object { $p.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) }) -and (Test-Path -LiteralPath $p -PathType Leaf) } | Select-Object -First 1
+                }
+                # copies sous Program Files (dont l'installation winget faite en administrateur, protégées) avant celles des
+                # dossiers modifiables (C:\HPIA, WinGet du profil, C:\SWSetup), exécutées seulement après contrôle (Get-SafeHpia)
+                $findHp = {
+                $hpia = @("$env:ProgramFiles\HP\HPIA\HPImageAssistant.exe", "${env:ProgramFiles(x86)}\HP\HPIA\HPImageAssistant.exe") | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+                $inWg = { param($wd) if (Test-Path -LiteralPath $wd) { Get-ChildItem -LiteralPath $wd -Directory -Filter 'HP.ImageAssistant*' -ErrorAction SilentlyContinue | ForEach-Object { Get-ChildItem -LiteralPath $_.FullName -Filter 'HPImageAssistant.exe' -File -Recurse -Depth 3 -ErrorAction SilentlyContinue } | Select-Object -First 1 -ExpandProperty FullName } }
+                if (-not $hpia) { $hpia = & $inWg "$env:ProgramFiles\WinGet\Packages" }
+                if (-not $hpia -and (Test-Path -LiteralPath "$env:SystemDrive\HPIA\HPImageAssistant.exe")) { $hpia = "$env:SystemDrive\HPIA\HPImageAssistant.exe" }
+                if (-not $hpia) { $hpia = & $inWg "$env:LOCALAPPDATA\Microsoft\WinGet\Packages" }
+                if (-not $hpia -and (Test-Path -LiteralPath "$env:SystemDrive\SWSetup")) { $hpia = Get-ChildItem -LiteralPath "$env:SystemDrive\SWSetup" -Filter 'HPImageAssistant.exe' -File -Recurse -Depth 2 -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName }
+                $hpia
+                }
+# mises à jour Dell : identifiants « dell:n », installées ensemble (dcu-cli ne choisit pas une mise à jour précise)
+# codes de « dcu-cli /applyUpdates » : State = ok, skip (plus rien à installer) ou fail
+function Get-DcuInstallResult([int]$Code) {
+    switch ($Code) {
+        0 { return @{ State = 'ok'; Reboot = $false; Text = '' } }
+        1 { return @{ State = 'ok'; Reboot = $true; Text = 'redémarrage requis' } }
+        500 { return @{ State = 'skip'; Reboot = $false; Text = 'plus proposé' } }
+    }
+    $t = @{ 2 = 'erreur de l''outil Dell'; 3 = 'ce PC n''est pas un Dell'; 4 = 'droits administrateur manquants'; 5 = 'un redémarrage est en attente : redémarrer le PC, puis réessayer'; 6 = 'l''outil Dell est déjà ouvert : le fermer, puis réessayer'; 7 = 'modèle non pris en charge'; 1001 = 'installation annulée'; 1002 = 'téléchargement en échec : vérifier la connexion Internet'
+        3000 = 'service Dell Client Management arrêté : redémarrer le PC, puis réessayer'; 3001 = 'service Dell Client Management absent : réinstaller Dell Command | Update'; 3002 = 'service Dell Client Management désactivé : le réactiver dans Services et tâches'; 3003 = 'service Dell Client Management occupé : réessayer dans quelques minutes' }[$Code]
+    @{ State = 'fail'; Reboot = $false; Text = '{0} (code {1})' -f $(if ($t) { $t } else { 'installation en échec' }), $Code }
+}
+# codes de HP Image Assistant après /Action:Install (guide HP, tableau 7-1)
+function Get-HpiaInstallResult([int]$Code) {
+    switch ($Code) {
+        0 { return @{ State = 'ok'; Reboot = $false; Text = '' } }
+        3010 { return @{ State = 'ok'; Reboot = $true; Text = 'redémarrage requis' } }
+        { $_ -in 256, 257 } { return @{ State = 'skip'; Reboot = $false; Text = 'plus proposé' } }
+    }
+    $t = @{ 3011 = 'installation manuelle nécessaire, sur le site de HP'; 3020 = 'installation en échec'; 4098 = 'pas de connexion Internet'; 8199 = 'téléchargement en échec'; 8200 = 'extraction en échec' }[$Code]
+    @{ State = 'fail'; Reboot = $false; Text = '{0} (code {1})' -f $(if ($t) { $t } else { 'installation en échec' }), $Code }
+}
+# numéro de paquet HP (« sp12345 ») d'une recommandation : lu dans ses champs d'identifiant ou d'adresse, en fin de valeur
+# (les adresses contiennent aussi un dossier « sp140501-141000 ») ; '' si absent
+function Get-HpSoftPaq($Rec) {
+    foreach ($q in @($Rec.PSObject.Properties | Where-Object { $_.Name -match '(?i)softpaq|url|^id$' })) { if ("$($q.Value)" -match '(?i)(?:^|/|\\)sp(\d{4,7})(?:\.\w+)?$') { return $Matches[1] } }
+    ''
+}
+# BIOS / UEFI / firmware : BitLocker suspendu jusqu'au prochain redémarrage (reprise automatique ensuite), sinon la mise à jour
+# du micrologiciel change les mesures du TPM et le poste demande la clé de récupération au démarrage. Faux : suspension
+# impossible, mise à jour à ne pas lancer
+function Suspend-FirmwareGuard([string]$Title, [string]$Category) {
+    if (-not (Test-OemFirmware @{ Title = $Title; Category = $Category }) -or -not (Get-Command Get-BitLockerVolume -ErrorAction SilentlyContinue)) { return $true }
+    try {
+        $bl = Get-BitLockerVolume -MountPoint $env:SystemDrive -ErrorAction Stop
+        if ("$($bl.ProtectionStatus)" -eq 'On') { Suspend-BitLocker -MountPoint $env:SystemDrive -RebootCount 1 -ErrorAction Stop | Out-Null; Write-TaskLog ('BitLocker suspendu jusqu''au prochain redémarrage ({0}) : mise à jour du micrologiciel.' -f $env:SystemDrive) 'WARN' }
+        $true
+    } catch { Write-TaskLog ('BitLocker : suspension impossible avant {0} ({1}) - mise à jour non lancée, la clé de récupération serait demandée au démarrage.' -f $Title, $_.Exception.Message) 'ERROR'; $false }
+}
+'@
+function Start-OemJob([string]$Key, [string]$Script) { Start-BgJob $Key ($OemLogLib + "`n" + $Script) }
+
+# Recherche des mises à jour constructeur : runspace d'arrière-plan indépendant des autres tâches (journal Systeme dédié)
+$OemScript = @'
+# progression publiée par les commandes (Install-Module, modules constructeur) conservée dans le flux Progress, lu par l'interface
+$ProgressPreference = 'Continue'
 # Assistant du constructeur des modèles grand public, que les outils professionnels (HP Image Assistant, Dell Command |
 # Update, Lenovo.Client.Update) ne suivent pas ou mal : HP Support Assistant (winget HP.SupportAssistant), Dell SupportAssist
 # (Microsoft Store XPDCCXDN26VNBT, programme Dell), Lenovo Vantage (Microsoft Store 9WZDNCRFJ4MV) ; paquets vérifiés le
@@ -176,37 +276,6 @@ function Register-OemAppForUser([string]$Pfn) {
         }
         Write-TaskLog "Lenovo.Client.Update $ver installé dans $dst (installation directe)." 'OK'
     }
-    # HP Image Assistant hors de Program Files (C:\HPIA, C:\SWSetup : modifiables par tout utilisateur avec les droits par
-    # défaut de C:\ ; WinGet du profil) : dossier de l'outil copié dans C:\ProgramData\Oliv_Maintenance\Outils\HPIA
-    # (écriture réservée aux administrateurs ; refus si ce dossier n'est pas protégé), exécuté depuis cette copie seulement
-    # si l'outil porte la signature de HP et si CHAQUE fichier copié est soit signé par HP ou Microsoft, soit une simple
-    # donnée (Test-HpiaDataFile). Avant : seuls .exe et .dll contrôlés, un HPImageAssistant.exe.config déposé par un
-    # utilisateur standard (codeBase, appDomainManager) faisait charger son code dans HPIA exécuté en administrateur.
-    function Test-HpiaDataFile([string]$Name) {
-        [IO.Path]::GetExtension($Name).ToLowerInvariant() -in '.json', '.xml', '.txt', '.log', '.pdf', '.png', '.jpg', '.jpeg', '.gif', '.bmp', '.ico', '.rtf', '.md'
-    }
-    function Get-SafeHpia([string]$Exe) {
-        foreach ($r in @($env:ProgramFiles, ${env:ProgramFiles(x86)})) { if ($r -and $Exe.StartsWith($r.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { return $Exe } }
-        if (-not $Sync.AppDirSafe) { throw "HP Image Assistant ($Exe) hors de Program Files et dossier de l'application ($env:ProgramData\Oliv_Maintenance) non sécurisé : outil non exécuté." }
-        $dst = Join-Path $env:ProgramData 'Oliv_Maintenance\Outils\HPIA'
-        if (Test-Path -LiteralPath $dst) { [_OlivM.SafeFs]::RemoveTree($dst) }
-        [void][IO.Directory]::CreateDirectory($dst)
-        Copy-Item -Path (Join-Path (Split-Path $Exe) '*') -Destination $dst -Recurse -Force -ErrorAction Stop
-        $copy = Join-Path $dst (Split-Path $Exe -Leaf)
-        $sig = Get-AuthenticodeSignature -LiteralPath $copy
-        if ("$($sig.Status)" -ne 'Valid' -or "$($sig.SignerCertificate.Subject)" -notmatch 'O="?HP Inc') { try { [_OlivM.SafeFs]::RemoveTree($dst) } catch { $null = $_ }; throw "HP Image Assistant ($Exe) : signature HP absente ou invalide, outil non exécuté." }
-        # chaque fichier copié : simple donnée, ou signature valide ET éditeur HP Inc. ou Microsoft (programmes, bibliothèques,
-        # scripts, paquets) ; tout autre fichier (.config, .manifest, script non signé...) fait refuser l'outil
-        $bad = @(Get-ChildItem -LiteralPath $dst -Recurse -File -Force | Where-Object { -not (Test-HpiaDataFile $_.Name) } | Where-Object {
-            # format non signable : erreur possible selon l'extension, fichier refusé
-            $sg = $null; try { $sg = Get-AuthenticodeSignature -LiteralPath $_.FullName -ErrorAction Stop } catch { $sg = $null }
-            -not $sg -or "$($sg.Status)" -ne 'Valid' -or "$($sg.SignerCertificate.Subject)" -notmatch 'O="?(HP Inc|Microsoft Corporation)\b' })
-        if ($bad.Count) {
-            try { [_OlivM.SafeFs]::RemoveTree($dst) } catch { $null = $_ }
-            throw ('HP Image Assistant ({0}) : {1} fichier(s) sans signature valide de HP ou Microsoft ({2}...), outil non exécuté. Installer HP Image Assistant dans Program Files (bouton « Installer HP Image Assistant »).' -f $Exe, $bad.Count, (@($bad | Select-Object -First 3 | ForEach-Object { $_.Name }) -join ', '))
-        }
-        $copy
-    }
     function Get-WuDriverItem([int]$Step, [int]$Steps) {
         Write-TaskLog 'Pilotes proposés par Windows Update (mises à jour facultatives, serveurs Microsoft)...'
         Set-JobStep 'Oem' $Step $Steps 'recherche des pilotes Windows Update'
@@ -279,16 +348,6 @@ function Register-OemAppForUser([string]$Pfn) {
             }
             '^Dell' {
                 Set-JobStep 'Oem' 1 4 'outil Dell Command | Update'
-                # dossier par défaut, sinon dossier d'installation inscrit par l'installeur (installation dans un autre dossier,
-                # option COMMANDUPDATE1 du paquet) : retenu seulement sous Program Files (dcu-cli exécuté en administrateur,
-                # jamais depuis un dossier modifiable par un utilisateur standard)
-                $findDcu = {
-                    $pf = @($env:ProgramFiles, ${env:ProgramFiles(x86)} | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\') + '\' })
-                    $loc = @(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue |
-                        Where-Object { "$($_.DisplayName)" -match '^Dell Command \| Update' -and "$($_.InstallLocation)" } | ForEach-Object { "$($_.InstallLocation)" })
-                    @(@($pf | ForEach-Object { $_ + 'Dell\CommandUpdate' }) + $loc) | ForEach-Object { try { [IO.Path]::GetFullPath((Join-Path $_ 'dcu-cli.exe')) } catch { $null = $_ } } |
-                        Where-Object { $p = $_; ($pf | Where-Object { $p.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) }) -and (Test-Path -LiteralPath $p -PathType Leaf) } | Select-Object -First 1
-                }
                 $dcu = & $findDcu
                 # outil absent : installé tout seul (winget), puis recherche poursuivie
                 if (-not $dcu -and (Install-OemTool 'Dell.CommandUpdate.Universal' 'Dell Command | Update')) { $dcu = & $findDcu }
@@ -309,8 +368,9 @@ function Register-OemAppForUser([string]$Pfn) {
                     if ($xf) {
                         # chargé par XmlDocument (encodage lu dans l'en-tête XML ; Get-Content lisait un UTF-8 sans BOM en ANSI)
                         $xd = [xml]::new(); $xd.Load($xf.FullName)
+                        $nd = 0
                         $res.Items = @($xd.SelectNodes('//update') | ForEach-Object {
-                            @{ Title = "$($_.name)"; Version = "$($_.version)"; Category = "$($_.category) $($_.type)".Trim(); Severity = "$($_.urgency)"; Size = "$($_.bytes)"; Date = "$($_.date)" } })
+                            $nd++; @{ Id = "dell:$nd"; Unattended = $true; Title = "$($_.name)"; Version = "$($_.version)"; Category = "$($_.category) $($_.type)".Trim(); Severity = "$($_.urgency)"; Size = "$($_.bytes)"; Date = "$($_.date)" } })
                     }
                 }
             }
@@ -326,17 +386,6 @@ function Register-OemAppForUser([string]$Pfn) {
                     break
                 }
                 Set-JobStep 'Oem' 1 4 'outil HP Image Assistant'
-                # copies sous Program Files (dont l'installation winget faite en administrateur, protégées) avant celles des
-                # dossiers modifiables (C:\HPIA, WinGet du profil, C:\SWSetup), exécutées seulement après contrôle (Get-SafeHpia)
-                $findHp = {
-                $hpia = @("$env:ProgramFiles\HP\HPIA\HPImageAssistant.exe", "${env:ProgramFiles(x86)}\HP\HPIA\HPImageAssistant.exe") | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-                $inWg = { param($wd) if (Test-Path -LiteralPath $wd) { Get-ChildItem -LiteralPath $wd -Directory -Filter 'HP.ImageAssistant*' -ErrorAction SilentlyContinue | ForEach-Object { Get-ChildItem -LiteralPath $_.FullName -Filter 'HPImageAssistant.exe' -File -Recurse -Depth 3 -ErrorAction SilentlyContinue } | Select-Object -First 1 -ExpandProperty FullName } }
-                if (-not $hpia) { $hpia = & $inWg "$env:ProgramFiles\WinGet\Packages" }
-                if (-not $hpia -and (Test-Path -LiteralPath "$env:SystemDrive\HPIA\HPImageAssistant.exe")) { $hpia = "$env:SystemDrive\HPIA\HPImageAssistant.exe" }
-                if (-not $hpia) { $hpia = & $inWg "$env:LOCALAPPDATA\Microsoft\WinGet\Packages" }
-                if (-not $hpia -and (Test-Path -LiteralPath "$env:SystemDrive\SWSetup")) { $hpia = Get-ChildItem -LiteralPath "$env:SystemDrive\SWSetup" -Filter 'HPImageAssistant.exe' -File -Recurse -Depth 2 -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName }
-                $hpia
-                }
                 $hpia = & $findHp
                 # absent, ou seulement hors de Program Files (C:\SWSetup des anciennes installations winget, C:\HPIA...) :
                 # installé dans Program Files\HP\HPIA (Get-OemToolArg), copie hors de Program Files gardée en dernier recours
@@ -376,8 +425,11 @@ function Register-OemAppForUser([string]$Pfn) {
                     $jf = Get-ChildItem -LiteralPath $dir -Filter '*.json' -File -Recurse -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
                     if ($jf) {
                         $j = [IO.File]::ReadAllText($jf.FullName, [Text.Encoding]::UTF8) | ConvertFrom-Json
+                        $seenSp = @{}
                         $res.Items = @(@($j.HPIA.Recommendations) | Where-Object { $_ } | ForEach-Object {
-                            @{ Title = "$($_.Name)"; Version = "$($_.ReferenceVersion)"; Category = "$($_.Category)"; Severity = "$($_.RecommendationValue)"; Size = ''; Date = '' } })
+                            # même paquet recommandé pour plusieurs composants : une seule ligne ; sans numéro : ligne d'information
+                            $sp = Get-HpSoftPaq $_; if ($sp) { if ($seenSp[$sp]) { return }; $seenSp[$sp] = 1 }
+                            @{ Id = $(if ($sp) { "hp:$sp" } else { '' }); Unattended = $true; Title = "$($_.Name)"; Version = "$($_.ReferenceVersion)"; Category = "$($_.Category)"; Severity = "$($_.RecommendationValue)"; Size = ''; Date = '' } })
                     } else { Write-TaskLog "Rapport HP Image Assistant : $dir" 'WARN' }
                 }
             }
@@ -442,10 +494,11 @@ $ProgressPreference = 'SilentlyContinue'
 function Set-OemItem([string]$Id, [hashtable]$V) { $it = $Sync.OemRun.Items[$Id]; if ($it) { foreach ($k in $V.Keys) { $it[$k] = $V[$k] } } }
 # avancement global : chaque mise à jour pèse le même poids ; fraction de la mise à jour en cours (0-1)
 function Set-OemPct([double]$Frac) { $n = [math]::Max(1, [int]$Sync.OemRun.Count); $Sync.OemRun.Pct = [int][math]::Min([double]99, 100 * (([int]$Sync.OemRun.Done) + [math]::Max([double]0, [math]::Min([double]1, $Frac))) / $n) }
-# sélection mixte possible : pilotes Windows Update (« wu:<UpdateID> ») puis paquets de l'outil constructeur (Lenovo)
+# sélection mixte possible : pilotes Windows Update (« wu:<UpdateID> »), Dell (« dell:n »), HP (« hp:<SoftPaq> »), paquets Lenovo
 $ids   = @($Sync.OemInstallIds)
 $wuIds = @($ids | Where-Object { "$_" -like 'wu:*' })
-$oemIds = @($ids | Where-Object { "$_" -notlike 'wu:*' })
+$dellIds = @($ids | Where-Object { "$_" -like 'dell:*' }); $hpIds = @($ids | Where-Object { "$_" -like 'hp:*' })
+$oemIds = @($ids | Where-Object { "$_" -notmatch '^(wu|dell|hp):' })
 $Sync.OemRun = [hashtable]::Synchronized(@{ Count = $ids.Count; Done = 0; Pct = 0; Step = 'préparation'; Items = [hashtable]::Synchronized(@{}) })
 foreach ($x in @($Sync.OemResult.Items | Where-Object { $ids -contains "$($_.Id)" })) { $Sync.OemRun.Items["$($x.Id)"] = [hashtable]::Synchronized(@{ Name = "$($x.Title)"; State = 'wait'; Phase = ''; Pct = -1; Code = 0 }) }
 if ($wuIds.Count) {
@@ -539,6 +592,44 @@ if ($wuIds.Count) {
         }
     }
 }
+# fin d'une mise à jour Dell ou HP : état, compte et redémarrage
+function Complete-OemItem([string]$Id, $R) {
+    Set-OemItem $Id @{ State = $R.State; Phase = $R.Text; Pct = $(if ($R.State -eq 'ok') { 100 } else { -1 }) }
+    if ($R.State -eq 'ok') { $Sync.OemOkCount = 1 + [int]$Sync.OemOkCount; if ($R.Reboot) { $Sync.OemReboot = $true } }
+    Write-TaskLog ('{0} : {1}' -f $Sync.OemRun.Items[$Id].Name, $(if ($R.State -eq 'ok') { 'installé' + $(if ($R.Text) { ", $($R.Text)" } else { '' }) } else { $R.Text })) $(switch ($R.State) { 'ok' { 'OK' } 'skip' { 'WARN' } default { 'ERROR' } })
+    $Sync.OemRun.Done++; Set-OemPct 0
+}
+if ($dellIds.Count) {
+    # toutes ensemble : options documentées de dcu-cli (pas de redémarrage automatique, BitLocker suspendu pour le BIOS)
+    try {
+        $Sync.OemRun.Step = 'installation par Dell Command | Update'; $Sync.OemInstStatus = $Sync.OemRun.Step
+        $dcu = & $findDcu; if (-not $dcu) { throw 'Dell Command | Update introuvable : relancer la recherche.' }
+        foreach ($k in $dellIds) { Set-OemItem $k @{ State = 'run'; Phase = 'téléchargement et installation'; Pct = -1 } }
+        $dl = Join-Path $Sync.LogRoot '_etat\constructeur'; [void][IO.Directory]::CreateDirectory($dl)
+        $res = Get-DcuInstallResult (Invoke-Native $dcu @('/applyUpdates', '-silent', '-reboot=disable', '-autoSuspendBitLocker=enable', "-outputLog=`"$dl\dcu-installation.log`""))
+        foreach ($k in $dellIds) { Complete-OemItem $k $res }
+    } catch { foreach ($k in $dellIds) { if ($Sync.OemRun.Items[$k].State -in 'wait', 'run') { Complete-OemItem $k @{ State = 'fail'; Reboot = $false; Text = $_.Exception.Message } } } }
+}
+if ($hpIds.Count) {
+    # un paquet à la fois (/SPList) : résultat exact de chacun ; paquets téléchargés dans le dossier protégé de l'application
+    $work = Join-Path $env:ProgramData 'Oliv_Maintenance\Outils\HPSoftPaq'
+    try {
+        if (-not $Sync.AppDirSafe) { throw 'dossier de l''application non sécurisé : mises à jour HP non installées.' }
+        $hpia = & $findHp; if (-not $hpia) { throw 'HP Image Assistant introuvable : relancer la recherche.' }
+        $hpia = Get-SafeHpia $hpia; $i = 0
+        foreach ($k in $hpIds) {
+            $i++; $x = @($Sync.OemResult.Items | Where-Object { "$($_.Id)" -eq $k })[0]
+            $Sync.OemRun.Step = 'mise à jour HP {0}/{1}' -f $i, $hpIds.Count; $Sync.OemInstStatus = '{0} : {1}' -f $Sync.OemRun.Step, $x.Title
+            Set-OemItem $k @{ State = 'run'; Phase = 'téléchargement et installation'; Pct = -1 }; Set-OemPct 0
+            if (-not (Suspend-FirmwareGuard "$($x.Title)" "$($x.Category)")) { Set-OemItem $k @{ State = 'fail'; Phase = 'BitLocker non suspendu' }; $Sync.OemRun.Done++; continue }
+            if (Test-Path -LiteralPath $work) { [_OlivM.SafeFs]::RemoveTree($work) }
+            [void][IO.Directory]::CreateDirectory($work)
+            $sl = Join-Path $work 'liste.txt'; [IO.File]::WriteAllText($sl, $k.Substring(3), [Text.Encoding]::ASCII)
+            Complete-OemItem $k (Get-HpiaInstallResult (Invoke-Native $hpia @('/Operation:Analyze', '/Action:Install', "/SPList:`"$sl`"", '/Silent', '/IgnoreGenericOsError', "/SoftPaqDownloadFolder:`"$work`"", "/ReportFolder:`"$work`"")))
+        }
+    } catch { foreach ($k in $hpIds) { if ($Sync.OemRun.Items[$k].State -in 'wait', 'run') { Complete-OemItem $k @{ State = 'fail'; Reboot = $false; Text = $_.Exception.Message } } } }
+    finally { if (Test-Path -LiteralPath $work) { try { [_OlivM.SafeFs]::RemoveTree($work) } catch { $null = $_ } } }
+}
 if ($oemIds.Count) {
     try {
         [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
@@ -565,14 +656,7 @@ if ($oemIds.Count) {
             Set-OemItem $k @{ State = 'run'; Phase = 'téléchargement et installation'; Pct = -1 }; Set-OemPct 0
             Write-TaskLog ('Installation {0} (version {1}, {2})' -f $Sync.OemInstStatus, $x.Version, $x.PackageID)
             try {
-                # BIOS / UEFI / firmware : BitLocker suspendu jusqu'au prochain redémarrage (reprise automatique ensuite), sinon
-                # la mise à jour du micrologiciel change les mesures du TPM et le poste demande la clé de récupération au démarrage
-                if ("$($x.Title) $($x.Category)" -match '(?i)bios|uefi|firmware|micrologiciel|\bME\b|management engine|thunderbolt|tpm' -and (Get-Command Get-BitLockerVolume -ErrorAction SilentlyContinue)) {
-                    try {
-                        $bl = Get-BitLockerVolume -MountPoint $env:SystemDrive -ErrorAction Stop
-                        if ("$($bl.ProtectionStatus)" -eq 'On') { Suspend-BitLocker -MountPoint $env:SystemDrive -RebootCount 1 -ErrorAction Stop | Out-Null; Write-TaskLog ('BitLocker suspendu jusqu''au prochain redémarrage ({0}) : mise à jour du micrologiciel.' -f $env:SystemDrive) 'WARN' }
-                    } catch { Write-TaskLog ('BitLocker : suspension impossible avant {0} ({1}) - mise à jour non lancée, la clé de récupération serait demandée au démarrage.' -f $x.Title, $_.Exception.Message) 'ERROR'; Set-OemItem $k @{ State = 'fail'; Phase = 'BitLocker non suspendu' }; $Sync.OemRun.Done++; continue }
-                }
+                if (-not (Suspend-FirmwareGuard "$($x.Title)" "$($x.Category)")) { Set-OemItem $k @{ State = 'fail'; Phase = 'BitLocker non suspendu' }; $Sync.OemRun.Done++; continue }
                 $r = Install-LnvUpdate -Package $x -SaveBIOSUpdateInfoToRegistry -ErrorAction Stop
                 Write-TaskLog ('{0} : {1} (code {2}, action {3}){4}' -f $x.Title, $(if ($r.Success) { 'installé' } else { 'échec' }), $r.ExitCode, $r.PendingAction, $(if ($r.FailureReason) { " - $($r.FailureReason)" } else { '' })) $(if ($r.Success) { 'OK' } else { 'ERROR' })
                 if ($r.Success) {
@@ -702,7 +786,7 @@ function Start-OemScan([bool]$Auto = $false) {
     Start-OemJob 'Oem' $OemScript
     Show-OemResult
 }
-# identifiants installables (paquet Lenovo ou pilote Windows Update) : cochés, sinon tous
+# identifiants installables (paquet Lenovo, Dell, HP ou pilote Windows Update) : cochés, sinon tous
 function Get-OemInstallId {
     $all = @($Sync.OemResult.Items | Where-Object { $_ -and $_.Id } | ForEach-Object { "$($_.Id)" })
     $chk = @($all | Where-Object { $InfoUI.OemSel -and $InfoUI.OemSel[$_] })
@@ -848,7 +932,7 @@ function Show-OemResult {
     $items = @($r.Items | Where-Object { $_ })
     if (-not $items.Count) { Add-StateLine $p 'Aucune mise à jour disponible' 'OkFgBrush'; return }
     $sel = @($items | Where-Object { $_.Id })
-    Add-StateLine $p ('{0} {1}{2}' -f $items.Count, (Get-Plural $items.Count 'mise à jour disponible' 'mises à jour disponibles'), $(if ($sel.Count) { '' } else { '  ·  installation sélective non proposée par l''outil du constructeur' })) 'WarnFgBrush'
+    Add-StateLine $p ('{0} {1}{2}' -f $items.Count, (Get-Plural $items.Count 'mise à jour disponible' 'mises à jour disponibles'), $(if ($sel.Count) { '' } else { '  ·  relancer la recherche pour les installer' })) 'WarnFgBrush'
     foreach ($k in @($InfoUI.OemSel.Keys)) { if (-not ($sel | Where-Object { $_.Id -eq $k })) { $InfoUI.OemSel.Remove($k) } }
     $list = [Windows.Controls.StackPanel]::new(); $list.Margin = New-Thickness 38 0 10 0; [void]$p.Children.Add($list)
     $more = [Windows.Controls.StackPanel]::new(); $more.Margin = New-Thickness 38 0 10 0; $idx = 0
@@ -871,17 +955,22 @@ function Show-OemResult {
         if ($x.Severity) { $d += $x.Severity }
         if ("$($x.Size)" -match '^\d+$' -and [double]$x.Size -gt 0) { $d += Format-SizeUi ([double]$x.Size) }
         if ($x.Id -and -not $x.Unattended) { $d += 'installation interactive (fenêtre à valider)' }
+        if ("$($x.Id)" -like 'dell:*') { $d += 'installée avec les autres mises à jour Dell' }
         # importance (même règle que le rapport d'intervention, 89-rapport.ps1) en tête de l'info-bulle
         $imp = Get-OemImportance $x
         $tip = "{0}`nImportance : {1} ({2})`n{3}" -f $x.Title, $imp.Label.ToLower(), $imp.Basis, ($d -join '  ·  ')
         if ($x.Id) {
             $cb = New-HoverCheck $dst ('{0}{1}' -f $x.Title, $(if ($x.Unattended) { '' } else { '  (interactive)' })) $tip {
+                # Dell : installées toutes ensemble par son outil, cases liées
+                $dl = @($InfoUI.OemChecks | Where-Object { "$($_.Tag)" -like 'dell:*' })
+                $ch = @($dl | Where-Object { [bool]$_.IsChecked -ne [bool]$InfoUI.OemSel[$_.Tag] })
+                if ($ch.Count) { $on = [bool]$ch[0].IsChecked; foreach ($c in $dl) { $c.IsChecked = $on } }
                 foreach ($c in $InfoUI.OemChecks) { $InfoUI.OemSel[$c.Tag] = [bool]$c.IsChecked }
                 Update-OemInstallButton
             }
             $cb.Tag = $x.Id; $cb.IsChecked = [bool]$InfoUI.OemSel[$x.Id]; [void]$InfoUI.OemChecks.Add($cb)
         } else {
-            # non installable à l'unité (Dell, HP) : ligne d'information dans la même liste, pour garder l'ordre des groupes
+            # sans identifiant (résultat d'une ancienne version, paquet HP sans numéro) : ligne d'information dans la même liste
             $v = Add-KV $dst $(if ($x.Category) { $x.Category } else { 'Mise à jour' }) $x.Title
             $v.ToolTip = $tip
             $v.Parent.Parent.Margin = New-Thickness 0 0 0 0

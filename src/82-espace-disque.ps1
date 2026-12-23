@@ -449,6 +449,8 @@ function Start-TreeDelete($Item, [bool]$Recycle) {
     $TreeUI.Timer.Start()
 }
 # suppression terminée après la fermeture de l'analyseur : Journal, notification et rapport de session (plus d'arbre à mettre à jour)
+# taille supprimée : libérée tout de suite, ou seulement au vidage de la corbeille (avant : « libérés » dans les deux cas)
+function Format-FreedText([double]$Size, [bool]$Recycle) { $(if ($Recycle) { '{0} à la corbeille, espace rendu une fois la corbeille vidée' } else { '{0} libérés' }) -f (Format-SizeUi $Size) }
 # fichiers mis à la corbeille (espace disque, doublons, restes) : tailles du nettoyage remesurées, ligne « Corbeilles » comprise
 # (avant : ancienne taille affichée), si une mesure a déjà été faite et qu'aucune n'est en cours
 function Request-CleanRemeasure {
@@ -460,7 +462,7 @@ $BgJobDone['TreeDel'] = {
     Request-CleanRemeasure
     if ($r -and -not $r.Exists) {
         Write-UiLog ('Supprimé : {0} ({1}).' -f $d.Path, (Format-SizeUi $d.Size)) 'OK'
-        Show-Toast ('{0} : {1} libérés' -f $(if ($d.Recycle) { 'Mis à la corbeille' } else { 'Supprimé' }), (Format-SizeUi $d.Size))
+        Show-Toast (Format-FreedText $d.Size $d.Recycle)
         Add-SessionEvent 'Espace disque' $d.Path ('{0} {1}' -f $(if ($d.Recycle) { 'mis à la corbeille' } else { 'supprimé définitivement' }), (Format-SizeUi $d.Size)) 'ok'
     } else {
         Write-UiLog ('Suppression incomplète : {0} (code {1}).' -f $d.Path, $(if ($r) { $r.Code } else { '?' })) 'WARN'
@@ -478,9 +480,9 @@ function Complete-TreeDelete {
         # retrait de l'élément et mise à jour des tailles jusqu'à la racine
         $p = $it.Parent; [void]$p.Children.Remove($it)
         for ($n = $p; $n; $n = $n.Parent) { $n.Size -= $it.Size; $n.Files -= $it.Files }
-        $TreeUI.Status.Text = 'Supprimé : {0} ({1}{2})' -f $it.Path, $(if ($it.Size -gt 0) { '{0} libérés' -f (Format-SizeUi $it.Size) } else { 'élément vide' }), $(if ($Sync.TreeDel.Recycle) { ', dans la corbeille' } else { '' })
+        $TreeUI.Status.Text = 'Supprimé : {0} ({1})' -f $it.Path, $(if ($it.Size -gt 0) { Format-FreedText $it.Size $Sync.TreeDel.Recycle } else { 'élément vide' })
         Write-UiLog ('Supprimé : {0} ({1}).' -f $it.Path, (Format-SizeUi $it.Size)) 'OK'
-        Show-Toast ('{0} : {1} libérés' -f $(if ($Sync.TreeDel.Recycle) { 'Mis à la corbeille' } else { 'Supprimé' }), (Format-SizeUi $it.Size))
+        Show-Toast (Format-FreedText $it.Size $Sync.TreeDel.Recycle)
         Add-SessionEvent 'Espace disque' $it.Path ('{0} {1}' -f $(if ($Sync.TreeDel.Recycle) { 'mis à la corbeille' } else { 'supprimé définitivement' }), (Format-SizeUi $it.Size)) 'ok'
         Show-TreeNode
     } else {

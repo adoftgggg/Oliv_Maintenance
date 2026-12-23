@@ -550,7 +550,7 @@ function Restore-TweakDefault {
     }
     Save-TweakSnapshot 'Avant restauration d''usine' $lines
     Write-UiLog "Restauration d'usine des réglages ($($diff.Count) $(Get-Plural $diff.Count 'réglage' 'réglages'))."
-    foreach ($d in $diff) { Invoke-TweakChange $d.R $d.V }
+    Invoke-TweakBatch $diff
     [void](Write-TweakBatchResult $diff 'Restauration d''usine des réglages')
     Update-ApplyButton
 }
@@ -566,7 +566,7 @@ function Restore-TweakSnapshot($Snap) {
     }
     Save-TweakSnapshot "Avant restauration de l'état du $when" $lines
     Write-UiLog "Restauration des réglages à l'état du $when ($($diff.Count) $(Get-Plural $diff.Count 'réglage' 'réglages'))."
-    foreach ($d in $diff) { Invoke-TweakChange $d.R $d.V }
+    Invoke-TweakBatch $diff
     [void](Write-TweakBatchResult $diff "Restauration des réglages à l'état du $when")
     Update-ApplyButton
 }
@@ -685,7 +685,7 @@ function Import-PcConfig {
     if (-not (Confirm-List $head $lines 'Un instantané des réglages actuels est enregistré avant (Paramètres > Restauration des réglages). Les applications s''installent ensuite, une après l''autre.' 'Importer')) { return }
     if ($diff.Count) {
         Save-TweakSnapshot "Avant la configuration de $($o.Poste)" @($diff | ForEach-Object { $_.Line })
-        foreach ($d in $diff) { Invoke-TweakChange $d.R $d.V }
+        Invoke-TweakBatch $diff
         [void](Write-TweakBatchResult $diff "Configuration de $($o.Poste)")
         Update-ApplyButton
     }

@@ -22,8 +22,6 @@ function Format-OvAge($T) {
 function Get-OvCleanId([string[]]$Ids, $Sizes, [string[]]$Skip) {
     @($Ids | Where-Object { $_ -and $Skip -notcontains $_ -and $Sizes.ContainsKey($_) -and [double]$Sizes[$_] -gt 0 })
 }
-# réglages de l'optimisation en un clic : recommandations vertes, et orange du groupe Performances et alimentation
-function Test-OvPerfTweak([string]$Rec, [string]$Group) { $Rec -eq 'V' -or ($Rec -eq 'O' -and $Group -eq 'Performances et alimentation') }
 # calculs coûteux de la vue d'ensemble (réglages à revoir, logiciels à mettre à jour) : refaits au plus toutes les 5 s
 # (avant : à chaque seconde sur l'Accueil, plusieurs passes sur toutes les lignes de réglage)
 function Get-OvCached([string]$Name, [scriptblock]$Calc) {
@@ -33,8 +31,9 @@ function Get-OvCached([string]$Name, [scriptblock]$Calc) {
     $v = @(& $Calc); $c[$Name] = @{ T = $now; V = $v }
     , $v
 }
+# réglages de l'optimisation en un clic : conseillés (pastilles vertes), comme dans les onglets ; les orange dépendent de l'usage
 function Get-OvPerfTarget {
-    @(Get-RecTarget @('V', 'O') | Where-Object { Test-OvPerfTweak $TweakRec["$($_.Row.Tweak.Id)"] "$($_.Row.Tweak.Group)" } | Where-Object { -not $TweakDataLoss.ContainsKey("$($_.Row.Tweak.Id)") })
+    @(Get-RecTarget @('V') | Where-Object { -not $TweakDataLoss.ContainsKey("$($_.Row.Tweak.Id)") })
 }
 
 # ---------- cartes
@@ -47,6 +46,7 @@ function New-OvCard([string]$Key, [string]$Title, [int]$Glyph, [string]$Page) {
     $bd.Add_MouseEnter({ param($s, $e) $s.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'HoverBrush') })
     $bd.Add_MouseLeave({ param($s, $e) $s.ClearValue([Windows.Controls.Border]::BackgroundProperty) })
     $bd.Add_MouseLeftButtonUp({ param($s, $e) if (-not ($e.OriginalSource -is [Windows.DependencyObject] -and (Test-OvInButton $e.OriginalSource))) { Show-OvDetail "$($s.Tag)" } })
+    Enable-KeyClick $bd { param($s) Show-OvDetail "$($s.Tag)" }
     $g = [Windows.Controls.Grid]::new(); $bd.Child = $g
     foreach ($w in 'Auto', '*', 'Auto') { $cd = [Windows.Controls.ColumnDefinition]::new(); $cd.Width = $(if ($w -eq '*') { [Windows.GridLength]::new(1, 'Star') } else { [Windows.GridLength]::Auto }); [void]$g.ColumnDefinitions.Add($cd) }
     $ib = [Windows.Controls.Border]::new(); $ib.Width = 42; $ib.Height = 42; $ib.CornerRadius = [Windows.CornerRadius]::new(21); $ib.Margin = New-Thickness 0 0 14 0; $ib.VerticalAlignment = 'Center'
@@ -57,7 +57,7 @@ function New-OvCard([string]$Key, [string]$Title, [int]$Glyph, [string]$Page) {
     $ti = New-Text $Title 'Muted'; $ti.TextTrimming = 'CharacterEllipsis'; $ti.TextWrapping = 'NoWrap'; [void]$st.Children.Add($ti)
     $main = New-Text ''; $main.FontSize = 15; $main.FontWeight = [Windows.FontWeights]::SemiBold; $main.TextTrimming = 'CharacterEllipsis'; $main.TextWrapping = 'NoWrap'; $main.Margin = New-Thickness 0 2 0 0
     [void]$st.Children.Add($main)
-    $btn = New-Button '' 'ActionBtn'; $btn.MinWidth = 0; $btn.Padding = New-Thickness 12 0 12 0; $btn.Margin = New-Thickness 10 0 0 0; $btn.VerticalAlignment = 'Center'; $btn.Tag = $Key
+    $btn = New-Button '' 'ActionBtn'; $btn.MinWidth = 0; $btn.Padding = New-Thickness 12 0 12 0; $btn.Margin = New-Thickness 10 0 0 0; $btn.VerticalAlignment = 'Center'; $btn.Tag = $Key; [Windows.Automation.AutomationProperties]::SetHelpText($btn, $Title)
     $btn.Add_Click({ param($s, $e) Invoke-OvAction "$($s.Tag)" }); [Windows.Controls.Grid]::SetColumn($btn, 2); [void]$g.Children.Add($btn)
     $OvUI.Cards[$Key] = @{ Card = $bd; Circle = $ib; Dot = $ic; Main = $main; Title = $ti; Btn = $btn; Sig = '' }
     $bd
@@ -99,7 +99,7 @@ function Initialize-Overview {
     $all.ToolTip = 'Recherche les mises à jour (Windows, constructeur, logiciels), mesure l''espace à nettoyer et vérifie l''état du poste'
     $all.Add_Click({ Invoke-OvCheckAll }); [void]$bw.Children.Add($all); $OvUI.All = $all
     $fix = New-Button 'Tout corriger' 'ActionBtn'; $fix.Margin = New-Thickness 0 0 8 4; $fix.IsEnabled = $false
-    $fix.ToolTip = 'Propose l''une après l''autre les actions en attente (nettoyage, optimisation, mises à jour) ; chacune demande confirmation'
+    $fix.ToolTip = 'Une seule fenêtre : cocher les actions à lancer (nettoyage, optimisation, mises à jour)'
     $fix.Add_Click({ Invoke-OvFixAll }); [void]$bw.Children.Add($fix); $OvUI.Fix = $fix
     $OvUI.Hero = @{ Arc = $ra; Text = $rt; Title = $ht }
     [void]$Ui.HeroGrid.Children.Add($vc); $OvUI.Verdict = $vc
@@ -109,7 +109,7 @@ function Initialize-Overview {
     $st = New-Text 'Entretien du poste'; $st.FontSize = 15; $st.FontWeight = [Windows.FontWeights]::SemiBold; $st.Margin = New-Thickness 2 4 0 10; [void]$root.Children.Add($st)
     $g = [Windows.Controls.Primitives.UniformGrid]::new(); $g.Columns = 3; $g.Margin = New-Thickness -6 0 -6 6; $OvUI.Grid = $g; [void]$root.Children.Add($g)
     foreach ($c in @(@('Wu', 'Mises à jour Windows', 0xE895, 'Info'), @('Oem', 'Pilotes et BIOS', 0xE896, 'Info'), @('Soft', 'Logiciels', 0xE71D, 'Apps'),
-                     @('Clean', 'Fichiers inutiles', 0xE74D, 'Maint'), @('Perf', 'Performances', 0xE945, 'Perf'), @('State', 'État du poste', 0xE9D9, 'Info'))) {
+                     @('Clean', 'Fichiers inutiles', 0xE74D, 'Maint'), @('Perf', 'Performances', 0xE945, 'Perf'), @('State', 'État du poste', 0xE9D9, 'State'))) {
         [void]$g.Children.Add((New-OvCard $c[0] $c[1] $c[2] $c[3]))
     }
     # 3 colonnes, 2 sur une page étroite, 1 très étroite
@@ -125,6 +125,18 @@ function Get-OvWuIssue($Diag, $Pause) {
     if ($o) { return @{ Lvl = 'warn'; Main = 'Aucune mise à jour récente'; Sub = 'Dernière installée : ' + "$($o.V)" } }
     $null
 }
+# points à vérifier d'une liste d'éléments : niveau le plus grave, libellés, et alertes graves ignorées (Kept), encore dites
+function Get-OvPoint($Items) {
+    $r = @{ Lvl = 'ok'; Bad = @(); Kept = @() }
+    foreach ($it in @($Items)) {
+        if (-not $it) { continue }
+        if ($it.OB) { if ($it.Strong) { $r.Kept += "$($it.K)" }; continue }
+        if ("$($it.B)" -eq 'ErrFgBrush') { $r.Lvl = 'err' } elseif ("$($it.B)" -eq 'WarnFgBrush') { if ($r.Lvl -ne 'err') { $r.Lvl = 'warn' } } else { continue }
+        $r.Bad += "$($it.K)"
+    }
+    $r.Bad = @($r.Bad | Select-Object -Unique); $r.Kept = @($r.Kept | Select-Object -Unique)
+    $r
+}
 # état d'une carte : Lvl (ok, warn, err, busy, idle), texte principal, détail, bouton (texte, actif)
 function Get-OvState([string]$Key) {
     switch ($Key) {
@@ -139,7 +151,8 @@ function Get-OvState([string]$Key) {
             if ($n) { return @{ Lvl = 'warn'; Main = '{0} {1}' -f $n, (Get-Plural $n 'mise à jour disponible' 'mises à jour disponibles'); Sub = (@($w.Items | Select-Object -First 2 | ForEach-Object { Get-WuShortTitle $_ }) -join ' ; ') + $(if ($n -gt 2) { ' ...' } else { '' }); Btn = 'Installer'; On = [bool]$InfoUI.WuBtn.IsEnabled } }
             # 2.0 b36 : échec récent (ligne rouge de la section Windows Update), dernière installation ancienne, mises à jour
             # suspendues : tuile en orange ou rouge (avant : « À jour » en vert et verdict « Tout est en ordre »)
-            $wp = Get-OvCached 'WuPause' { Get-WuPauseEnd }
+            # suspension ignorée (menu de la carte Mises à jour) : non signalée
+            $wp = Get-OvCached 'WuPause' { $wz = Get-WuPauseItem; if ($wz -and -not $wz.OB) { $wz.End } }
             $wf = Get-OvWuIssue @($Sync.Diag.Items) $(if (@($wp).Count) { @($wp)[0] } else { $null })
             if ($wf) { return @{ Lvl = $wf.Lvl; Main = $wf.Main; Sub = $wf.Sub; Btn = 'Rechercher'; On = $true } }
             # 2.0 b13 : redémarrage déjà signalé une seule fois, par la puce de la fiche en haut de l'Accueil (avant : aussi ici et dans « État »)
@@ -195,22 +208,17 @@ function Get-OvState([string]$Key) {
             return @{ Lvl = 'ok'; Main = 'Réglages optimisés'; Sub = $sub; Btn = 'Optimiser le disque'; On = $true }
         }
         'State' {
-            # points du diagnostic rapide en rouge ou orange (antivirus, pare-feu, BitLocker, disques...) et espace disque
-            $bad = @(); $lvl = 'ok'
-            foreach ($it in @($Sync.Diag.Items)) {
-                if (-not $it -or "$($it.K)" -like 'Dernière mise à jour*') { continue }
-                if ("$($it.B)" -eq 'ErrFgBrush') { $lvl = 'err'; $bad += "$($it.K)" } elseif ("$($it.B)" -eq 'WarnFgBrush') { if ($lvl -ne 'err') { $lvl = 'warn' }; $bad += "$($it.K)" }
-            }
-            try {
-                # espace du lecteur système relu toutes les 5 s (avant : à chaque seconde)
-                $sp = Get-OvCached 'Free' { $d = [IO.DriveInfo]::new($env:SystemDrive.TrimEnd(':')); [double]$d.AvailableFreeSpace; [double]$d.TotalSize }
-                $fr = [double]$sp[0]; $pct = 100 * $fr / [math]::Max([double]1, [double]$sp[1])
-                if ($pct -lt 10 -or $fr -lt 10GB) { if ($lvl -ne 'err') { $lvl = 'warn' }; $bad += ('{0} presque plein ({1} libres)' -f $env:SystemDrive, (Format-SizeUi $fr)) }
-            } catch { Write-Ignored 'Vue d''ensemble (espace disque)' $_ }
-
-            if (-not $Sync.Diag) { return @{ Lvl = 'busy'; Main = 'Analyse en cours'; Sub = (@($bad) -join ', '); Btn = 'Actualiser'; On = $false } }
-            if ($bad.Count) { return @{ Lvl = $lvl; Main = '{0} {1}' -f $bad.Count, (Get-Plural $bad.Count 'point à vérifier' 'points à vérifier'); Sub = (@($bad | Select-Object -Unique) -join ', '); Btn = 'Actualiser'; On = $true } }
-            return @{ Lvl = 'ok'; Main = 'Rien à signaler'; Sub = 'Protection, disques et stabilité vérifiés ' + (Format-OvAge $Sync.Diag.Stamp); Btn = 'Actualiser'; On = $true }
+            # points du diagnostic rapide en rouge ou orange (antivirus, BitLocker, écrans bleus...), santé des disques et volumes
+            # presque pleins (Get-PcPoint, relu toutes les 5 s)
+            $pts = Get-OvCached 'Points' { Get-PcPoint }
+            $p = Get-OvPoint (@($Sync.Diag.Items | Where-Object { $_ -and "$($_.K)" -notlike 'Dernière mise à jour*' }) + $pts)
+            if (-not $Sync.Diag) { return @{ Lvl = 'busy'; Main = 'Analyse en cours'; Sub = ($p.Bad -join ', '); Btn = 'Actualiser'; On = $false } }
+            $kept = @($p.Kept | ForEach-Object { "$_ (alerte ignorée)" })
+            if ($p.Bad.Count) { return @{ Lvl = $p.Lvl; Main = '{0} {1}' -f $p.Bad.Count, (Get-Plural $p.Bad.Count 'point à vérifier' 'points à vérifier'); Sub = ((@($p.Bad) + $kept) -join ', '); Btn = 'Voir'; On = $true; Kept = $kept.Count } }
+            # disque défaillant ou protection coupée : jamais effacé de la tuile, même ignoré (hors du verdict)
+            if ($kept.Count) { return @{ Lvl = 'idle'; Main = '{0} {1}' -f $kept.Count, (Get-Plural $kept.Count 'alerte grave ignorée' 'alertes graves ignorées'); Sub = ($p.Kept -join ', '); Btn = 'Voir'; On = $true; Kept = $kept.Count } }
+            $dk = Test-DiskHealthKnown $Sync.InfoSlow.Disks
+            return @{ Lvl = 'ok'; Main = 'Rien à signaler'; Sub = $(if ($dk) { 'Protection, disques et stabilité vérifiés ' } else { 'Santé des disques non connue ; protection et stabilité vérifiées ' }) + (Format-OvAge $Sync.Diag.Stamp); Btn = 'Actualiser'; On = $true }
         }
     }
 }
@@ -220,13 +228,15 @@ function Update-Overview {
 
     # mesure du nettoyage lancée à la 1re ouverture de l'Accueil (comme l'onglet Maintenance)
     if (-not $Sync.CleanScanAt -and $Sync.Started) { try { Start-CleanScan } catch { Write-Ignored 'Vue d''ensemble (calcul du nettoyage)' $_ } }
-    $nWarn = 0; $nBusy = 0; $nErr = 0; $nOk = 0; $nFix = 0; $nPend = 0
+    # santé d'un disque ou espace libre changé depuis l'affichage de la carte Sécurité et stabilité : carte redessinée
+    if ($Sync.Diag -and $InfoUI.DiagPanel) { try { $pp = Get-OvCached 'Points' { Get-PcPoint }; if ((Get-PointSig $pp) -ne "$($InfoUI.PtSig)") { Show-DiagResult $Sync.Diag } } catch { Write-Ignored 'Points de l''état du poste' $_ } }
+    $nWarn = 0; $nBusy = 0; $nErr = 0; $nOk = 0; $nFix = 0; $nPend = 0; $nKept = 0
     foreach ($k in @($OvUI.Cards.Keys)) {
         $c = $OvUI.Cards[$k]; $s = $null
         try { $s = Get-OvState $k } catch { Write-Ignored "Vue d'ensemble ($k)" $_; continue }
         if (-not $s) { continue }
         if ($s.Lvl -in 'warn', 'err') { $nWarn++; if ($s.Lvl -eq 'err') { $nErr++ } } elseif ($s.Lvl -eq 'busy') { $nBusy++ } elseif ($s.Lvl -eq 'ok') { $nOk++ }
-        if (Test-OvPending $k $s) { $nPend++ }
+        if (Test-OvPending $k $s) { $nPend++ }; $nKept += [int]$s.Kept
         if (Test-OvFixable $k $s) { $nFix++ }
         $sig = '{0}|{1}|{2}|{3}|{4}' -f $s.Lvl, $s.Main, $s.Sub, $s.Btn, $s.On
         if ($sig -eq $c.Sig) { continue }
@@ -245,11 +255,11 @@ function Update-Overview {
     # points à traiter » et un compte partiel dès le 1er résultat, chiffres qui changeaient ensuite)
     $hl = Get-OvVerdict $nErr $nWarn $nBusy $nPend
     # en-tête réécrit seulement si le bilan a changé (avant : anneau reconstruit chaque seconde)
-    $hsig = '{0}|{1}|{2}|{3}|{4}|{5}|{6}' -f $hl, $nErr, $nWarn, $nBusy, $nPend, $nOk, $nFix
+    $hsig = '{0}|{1}|{2}|{3}|{4}|{5}|{6}|{7}' -f $hl, $nErr, $nWarn, $nBusy, $nPend, $nOk, $nFix, $nKept
     if ($hsig -eq $OvUI.HeadSig) { return }
     $OvUI.HeadSig = $hsig
     $OvUI.Hero.Title.Text = $(switch ($hl) { 'err' { 'Ce poste a besoin d''attention' } 'warn' { 'Quelques points à traiter' } 'busy' { 'Vérification en cours...' } default { 'Tout est en ordre' } })
-    $OvUI.Head.Text = $(if ($nPend) { '{0} sur {1} vérifications terminées' -f ($OvUI.Cards.Count - $nPend), $OvUI.Cards.Count } elseif ($nWarn) { '{0} {1} une action (Entretien du poste, plus bas)' -f $nWarn, (Get-Plural $nWarn 'point demande' 'points demandent') } elseif ($nBusy) { 'Les cartes se complètent au fil des résultats' } else { 'Mises à jour, espace disque, performances et protection vérifiés' })
+    $OvUI.Head.Text = $(if ($nPend) { '{0} sur {1} vérifications terminées' -f ($OvUI.Cards.Count - $nPend), $OvUI.Cards.Count } elseif ($nWarn) { '{0} {1} une action (Entretien du poste, plus bas)' -f $nWarn, (Get-Plural $nWarn 'point demande' 'points demandent') } elseif ($nBusy) { 'Les cartes se complètent au fil des résultats' } elseif ($nKept) { 'Une alerte grave reste ignorée (État du poste, plus bas)' } else { 'Mises à jour, espace disque, performances et protection vérifiés' })
     # anneau : part des besoins en ordre, à la couleur du verdict
     $n = $OvUI.Cards.Count; $lv = $OvLevel[$hl]
     # pendant la vérification : anneau = avancement des vérifications, pas de chiffre (« ... »)
@@ -276,15 +286,60 @@ function Get-OvVerdict([int]$Err, [int]$Warn, [int]$Busy, [int]$Pend) {
 function Test-OvFixable([string]$Key, $S) {
     [bool]($S -and $Key -ne 'State' -and $S.Lvl -eq 'warn' -and $S.On -and $S.Btn -notin 'Rechercher', 'Mesurer', 'Actualiser')
 }
-# « Tout corriger » : action de chaque besoin à traiter, l'une après l'autre (chacune garde sa confirmation) : nettoyage,
-# optimisation, logiciels, puis mises à jour Windows et constructeur (installations mises dans la file d'attente)
+# « Tout corriger » : une seule fenêtre, une case par action avec ce qu'elle fait, ses précautions et son détail, puis tout
+# s'enchaîne sans autre question (avant : une confirmation par action). Dans l'ordre : nettoyage, optimisation, logiciels,
+# mises à jour Windows et constructeur (file d'attente). Décochée d'avance : action qui ferme un programme ouvert ou qui
+# écrit un BIOS / firmware.
+# T : titre, D : ce que fait l'action, W : précaution (orange), L : détail, On : cochée d'avance, Do / A : lancement
+function Get-OvFixPlan([string]$Key) {
+    switch ($Key) {
+        'Clean' { $p = Get-OvCleanPlan; if ($p) { @{ T = 'Nettoyer les fichiers inutiles ({0})' -f (Format-SizeUi $p.Size); D = $p.Foot; W = ''; L = $p.Lines; On = $true; Do = { param($a) Start-OvClean $a }; A = $p.Ids } } }
+        'Perf' {
+            $p = Get-OvOptimizePlan
+            if ($p) {
+                $nr = @($p.Target | Where-Object { "$($_.Row.Tweak.Effect)" -eq 'R' }).Count
+                @{ T = $(if ($p.Target.Count) { 'Appliquer {0} {1} et optimiser le disque' -f $p.Target.Count, (Get-Plural $p.Target.Count 'réglage conseillé' 'réglages conseillés') } else { 'Optimiser le disque système' })
+                   D = $p.Foot + $(if ($nr) { ' {0} {1} après un redémarrage.' -f $nr, (Get-Plural $nr 'réglage prend effet' 'réglages prennent effet') } else { '' }); W = ''; L = $p.Lines; On = $true; Do = { param($a) Start-OvOptimize $a }; A = $p.Target }
+            }
+        }
+        'Soft' { $p = Get-SoftUpgradePlan @(Get-OvSoftTarget); if ($p) { @{ T = 'Mettre à jour les logiciels ({0})' -f $p.Sel.Count; D = $p.Foot; W = $p.Warn; L = $p.Lines; On = -not $p.Warn; Do = { param($a) Start-SoftUpgrade $a }; A = $p.Sel } } }
+        'Wu' { $p = Get-WuInstallPlan; if ($p) { @{ T = 'Installer les mises à jour Windows ({0})' -f $p.Lines.Count; D = $p.Foot; W = ''; L = $p.Lines; On = $true; Do = { param($a) [void](Request-Run $a) }; A = $p.Item } } }
+        'Oem' {
+            $p = Get-OemInstallPlan
+            if ($p) { @{ T = 'Installer les mises à jour du constructeur ({0})' -f $p.Lines.Count; D = 'Un redémarrage du poste peut être nécessaire à la fin.'; W = $(if ($p.Bios) { 'Contient un BIOS ou un firmware : ne pas éteindre le poste pendant l''installation ; sur un portable, brancher le secteur avant.' } else { '' }); L = $p.Lines; On = -not $p.Bios; Do = { param($a) [void](Request-Run $a) }; A = $p.Item } }
+        }
+    }
+}
+# une action de la fenêtre : case (titre), explication, précaution, détail à déplier
+function New-OvFixRow($Plan) {
+    $sp = [Windows.Controls.StackPanel]::new(); $sp.Margin = New-Thickness 0 0 8 14
+    $t = New-Text $Plan.T; $t.FontWeight = [Windows.FontWeights]::SemiBold; $t.TextWrapping = 'Wrap'
+    $Plan.Check = New-CheckBox $t ([bool]$Plan.On); [Windows.Automation.AutomationProperties]::SetName($Plan.Check, $Plan.T); [void]$sp.Children.Add($Plan.Check)
+    [void](New-NoteText $Plan.D 'Muted' (New-Thickness 28 2 0 0) $sp)
+    if ($Plan.W) { [void](New-NoteText $Plan.W 'Warn' (New-Thickness 28 4 0 0) $sp) }
+    $h = New-Text ('Détail ({0})' -f @($Plan.L).Count) 'Muted'
+    $f = New-FoldHeader $h (New-NoteText (@($Plan.L) -join "`n") 'Muted' (New-Thickness 24 2 0 0)) $false; $f.Margin = New-Thickness 24 2 0 0; [void]$sp.Children.Add($f)
+    $sp
+}
 function Invoke-OvFixAll {
+    # réglages pas encore lus : la ligne Performances manquait dans la fenêtre
+    if (-not (Test-OvTweakReady)) { return }
     $OvUI.Cache = $null
     $keys = @(foreach ($k in 'Clean', 'Perf', 'Soft', 'Wu', 'Oem') { $s = $null; try { $s = Get-OvState $k } catch { Write-Ignored "Tout corriger ($k)" $_ }; if (Test-OvFixable $k $s) { $k } })
     if (-not $keys.Count) { Show-Toast 'Rien à corriger pour l''instant'; return }
-    Write-UiLog ('Tout corriger : {0} {1} proposée{2}.' -f $keys.Count, (Get-Plural $keys.Count 'action' 'actions'), $(if ($keys.Count -gt 1) { 's' } else { '' })) 'APP'
-    foreach ($k in $keys) { try { Invoke-OvAction $k } catch { Write-UiLog "Tout corriger : $($_.Exception.Message)" 'ERROR' } }
+    $plans = @(foreach ($k in $keys) { try { Get-OvFixPlan $k } catch { Write-UiLog "Tout corriger : $($_.Exception.Message)" 'ERROR' } })
+    if (-not $plans.Count) { return }
+    $box = [Windows.Controls.StackPanel]::new(); foreach ($p in $plans) { [void]$box.Children.Add((New-OvFixRow $p)) }
+    $sv = [Windows.Controls.ScrollViewer]::new(); $sv.VerticalScrollBarVisibility = 'Auto'; $sv.MaxHeight = 460; $sv.Focusable = $false; $sv.Content = $box
+    $r = Show-Dialog "Que faut-il corriger ?`n`nLes actions cochées s'enchaînent ensuite sans autre question." 'Question' @(@{ T = 'Annuler'; V = $false; C = $true }, @{ T = 'Lancer'; V = $true; S = 'ActionBtn' }) $null $null 700 $sv
+    if ($r -ne $true) { return }
+    $go = @($plans | Where-Object { $_.Check.IsChecked })
+    if (-not $go.Count) { Show-Toast 'Aucune action cochée : rien n''est lancé' $false; return }
+    Write-UiLog ('Tout corriger : {0} {1}.' -f $go.Count, (Get-Plural $go.Count 'action lancée' 'actions lancées')) 'APP'
+    foreach ($p in $go) { try { & $p.Do $p.A } catch { Write-UiLog "Tout corriger : $($_.Exception.Message)" 'ERROR' } }
+    Request-OvUpdate
 }
+function Get-OvSoftTarget { @(Get-SoftUpdate | Where-Object { -not $SoftExcl[(Get-SoftKey $_)] }) }
 function Request-OvUpdate { foreach ($c in $OvUI.Cards.Values) { $c.Sig = '' }; $OvUI.Cache = $null; $OvUI.HeadSig = ''; try { Update-Overview } catch { Write-Ignored 'Vue d''ensemble' $_ } }
 # bouton d'une carte : la même action que dans l'onglet de la fonction (mêmes confirmations, même file d'attente)
 function Invoke-OvAction([string]$Key) {
@@ -293,10 +348,10 @@ function Invoke-OvAction([string]$Key) {
     switch ($Key) {
         'Wu' { if ($s.Btn -eq 'Installer') { $InfoUI.WuBtn.RaiseEvent($click) } else { [void](Start-WuOnlineSearch) } }
         'Oem' { if ($s.Btn -eq 'Installer') { $InfoUI.OemInstBtn.RaiseEvent($click) } else { Start-OemScan } }
-        'Soft' { if ($s.Btn -eq 'Mettre à jour') { Invoke-SoftUpgrade @(Get-SoftUpdate | Where-Object { -not $SoftExcl[(Get-SoftKey $_)] }) } else { Start-SoftSearch } }
+        'Soft' { if ($s.Btn -eq 'Mettre à jour') { Invoke-SoftUpgrade @(Get-OvSoftTarget) } else { Start-SoftSearch } }
         'Clean' { if ($s.Btn -eq 'Nettoyer') { Invoke-OvClean } else { Start-CleanScan } }
         'Perf' { Invoke-OvOptimize }
-        'State' { Start-DiagCollector; Show-Toast 'État du poste : nouvelle analyse lancée' }
+        'State' { if ($s.Btn -eq 'Voir') { Show-OvDetail 'State' } else { Start-DiagCollector; $Sync.DiskRequest = $true; Show-Toast 'État du poste : nouvelle analyse lancée' } }
     }
     Request-OvUpdate
 }
@@ -305,47 +360,66 @@ function Invoke-OvCheckAll {
     try { Start-AllUpdateSearch } catch { Write-Ignored 'Tout vérifier (mises à jour)' $_ }
     try { if (-not $Sync.WgRunning) { Start-SoftSearch } } catch { Write-Ignored 'Tout vérifier (logiciels)' $_ }
     try { if ($Sync.CleanScanDone -or -not $Sync.CleanScanAt) { Start-CleanScan } } catch { Write-Ignored 'Tout vérifier (nettoyage)' $_ }
-    try { Start-DiagCollector } catch { Write-Ignored 'Tout vérifier (état du poste)' $_ }
+    try { Start-DiagCollector; $Sync.DiskRequest = $true } catch { Write-Ignored 'Tout vérifier (état du poste)' $_ }
     Write-UiLog 'Vue d''ensemble : vérification complète lancée (mises à jour Windows, constructeur, logiciels, nettoyage, état du poste).' 'APP'
     Show-Toast 'Vérification lancée : les cartes se mettent à jour au fil des résultats'
     Request-OvUpdate
 }
-function Invoke-OvClean {
+function Get-OvCleanPlan {
     $ids = @(Get-OvCleanId @($CleanUI.Keys) $Sync.CleanSizes $OvCleanSkip)
     if (-not $ids.Count) { Show-Toast 'Rien à nettoyer'; return }
     $sum = [double]0; foreach ($id in $ids) { $sum += [double]$Sync.CleanSizes[$id] }
     $lines = @($ids | Sort-Object { -[double]$Sync.CleanSizes[$_] } | ForEach-Object { '{0} / {1}  ·  {2}' -f $CleanUI[$_].Group, $CleanUI[$_].Item.Label, (Format-SizeUi $Sync.CleanSizes[$_]) })
     $foot = 'Corbeilles, Windows.old, points de restauration, captures de Recall et préchargement ne sont pas touchés (à choisir dans l''onglet Maintenance). Les navigateurs ouverts gardent leur cache en cours d''utilisation.'
-    if (-not (Confirm-List ('Libérer environ {0} ?' -f (Format-SizeUi $sum)) $lines $foot 'Nettoyer' 'ActionBtn')) { return }
-    [void](Request-Run @{ Kind = 'Worker'; Ids = @('Clean'); Params = @{ Clean = $ids }; Label = 'Nettoyage' })
+    @{ Ids = $ids; Size = $sum; Lines = $lines; Foot = $foot }
 }
+function Invoke-OvClean {
+    $p = Get-OvCleanPlan
+    if ($p -and (Confirm-List ('Libérer environ {0} ?' -f (Format-SizeUi $p.Size)) $p.Lines $p.Foot 'Nettoyer' 'ActionBtn')) { Start-OvClean $p.Ids }
+}
+function Start-OvClean([string[]]$Ids) { [void](Request-Run @{ Kind = 'Worker'; Ids = @('Clean'); Params = @{ Clean = @($Ids) }; Label = 'Nettoyage' }) }
 # optimisation en un clic : réglages conseillés (appliqués tout de suite, instantané des réglages d'avant enregistré, comme
 # « Appliquer la sélection ») puis optimisation du disque système (TRIM ou défragmentation) dans la file d'attente
-function Invoke-OvOptimize {
-    if (-not $Lazy.Done) {
-        if ($Lazy.Steps -and (Test-LazyWait)) { Show-Toast 'Lecture des réglages de Windows en cours : réessayer dans quelques secondes' $false; return }
-        $Window.Cursor = [Windows.Input.Cursors]::Wait
-        try { New-DeferredPage } finally { $Window.Cursor = $null }
-    }
+# réglages lus et pages construites (faux, avec un message, si la lecture est encore en cours)
+function Test-OvTweakReady {
+    if ($Lazy.Done) { return $true }
+    if ($Lazy.Steps -and (Test-LazyWait)) { Show-Toast 'Lecture des réglages de Windows en cours : réessayer dans quelques secondes' $false; return $false }
+    $Window.Cursor = [Windows.Input.Cursors]::Wait
+    try { $null = New-DeferredPage } finally { $Window.Cursor = $null }
+    $true
+}
+function Get-OvOptimizePlan {
+    if (-not (Test-OvTweakReady)) { return }
     $tg = @(Get-OvPerfTarget)
     $lines = @($tg | ForEach-Object { '{0} : {1}' -f $_.Row.Tweak.Label, (Format-TweakValue $_.Row.Tweak $_.V) }) + @('Optimisation du disque système (TRIM sur SSD, défragmentation sur disque dur)')
     $head = $(if ($tg.Count) { 'Appliquer {0} {1} et optimiser le disque ?' -f $tg.Count, (Get-Plural $tg.Count 'réglage conseillé' 'réglages conseillés') } else { 'Réglages déjà optimisés. Optimiser le disque système ?' })
-    $foot = 'Réglages conseillés : pastilles vertes de tous les onglets et orange de « Performances et alimentation ». Les réglages d''avant sont enregistrés (Paramètres > Restauration des réglages) pour revenir en arrière.'
-    if (-not (Confirm-List $head $lines $foot 'Optimiser' 'ActionBtn')) { return }
+    $foot = 'Réglages conseillés : pastilles vertes de tous les onglets. Les réglages d''avant sont enregistrés (Paramètres > Restauration des réglages) pour revenir en arrière.'
+    @{ Target = $tg; Head = $head; Lines = $lines; Foot = $foot }
+}
+function Invoke-OvOptimize {
+    $p = Get-OvOptimizePlan
+    if ($p -and (Confirm-List $p.Head $p.Lines $p.Foot 'Optimiser' 'ActionBtn')) { Start-OvOptimize $p.Target }
+}
+function Start-OvOptimize($Target) {
+    $tg = @($Target | Where-Object { $_ })
     if ($tg.Count) {
         Save-TweakSnapshot 'Avant optimisation' @($tg | ForEach-Object { '{0} : {1} > {2}' -f $_.Row.Tweak.Label, (Format-TweakValue $_.Row.Tweak $_.Row.Current), (Format-TweakValue $_.Row.Tweak $_.V) })
-        foreach ($x in $tg) { Invoke-TweakChange $x.Row $x.V }
+        Invoke-TweakBatch @($tg | ForEach-Object { @{ R = $_.Row; V = $_.V } })
         Update-ApplyButton
         Write-UiLog ('Optimisation : {0} {1}.' -f $tg.Count, (Get-Plural $tg.Count 'réglage conseillé appliqué' 'réglages conseillés appliqués')) 'OK'
     }
     Request-Task 'Optimize'
 }
-# lien « Détail » : onglet de la fonction (mode Expert si besoin)
+# détail d'une carte : onglet de la fonction ; 'State' = points à vérifier (carte Sécurité et stabilité). Le mode Simple est
+# gardé, une carte masquée par l'utilisateur aussi : cartes détaillées de l'Accueil montrées pour cette fois, remasquées au prochain changement d'onglet (Show-PageCore)
 function Show-OvDetail([string]$Page) {
-    # cartes détaillées de l'Accueil masquées en mode Simple : détail = mode Expert
-    if ($OvUI.Mode -eq 'Simple') { Set-AppMode 'Expert' }
-    if ($Page -eq 'Info') {
-        Show-Page 'Info'; try { $Ui.InfoGrid.BringIntoView() } catch { Write-Ignored 'Vue d''ensemble (détail)' $_ }
+    if ($Page -in 'Info', 'State') {
+        if ($Sync.CurPage -ne 'Info') { Show-Page 'Info' }
+        $Ui.InfoGrid.Visibility = 'Visible'
+        $el = $(if ($Page -eq 'State' -and $InfoUI.DiagCard) { Set-CardShown @{ El = $InfoUI.DiagCard } $true; $InfoUI.DiagCard.Visibility = 'Visible'; $InfoUI.DiagCard } else { $Ui.InfoGrid })
+        $OvUI.Goto = $el
+        # après la mise en page : les cartes viennent d'être rendues visibles
+        [void]$Window.Dispatcher.BeginInvoke([Action]{ try { $x = $OvUI.Goto; $x.BringIntoView(); Set-SearchFlash $x } catch { Write-Ignored 'Vue d''ensemble (détail)' $_ } }, [Windows.Threading.DispatcherPriority]::Loaded)
         return
     }
     Show-Page $Page
@@ -363,8 +437,8 @@ function Set-AppMode([string]$Mode, [switch]$Quiet) {
     # 2.0 : vue d'ensemble en tête de l'Accueil dans les deux modes (avant : mode Simple seulement)
     if ($OvUI.Root) { $OvUI.Root.Visibility = 'Visible' }
     foreach ($k in 'Simple', 'Expert') {
-        $on = $OvUI.Mode -eq $k
-        $Ui["Mode$k"].SetResourceReference([Windows.Controls.Border]::BackgroundProperty, $(if ($on) { 'AccentBrush' } else { 'BgBrush' }))
+        $on = $OvUI.Mode -eq $k; $Ui["Mode$k"].IsChecked = $on
+        $Ui["Mode$k"].SetResourceReference([Windows.Controls.Control]::BackgroundProperty, $(if ($on) { 'AccentBrush' } else { 'BgBrush' }))
         $Ui["Mode$($k)Text"].SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $(if ($on) { 'OnAccentBrush' } else { 'MutedBrush' }))
         $Ui["Mode$($k)Text"].FontWeight = $(if ($on) { [Windows.FontWeights]::SemiBold } else { [Windows.FontWeights]::Normal })
     }
@@ -382,7 +456,7 @@ function Set-AppMode([string]$Mode, [switch]$Quiet) {
     if ($UpdBanner) { try { Update-SoftUpdBanner } catch { Write-Ignored 'Bandeau des mises à jour des logiciels' $_ } }
     Request-OvUpdate
 }
-# onglet demandé hors du mode Simple (raccourci Ctrl+chiffre, recherche, notification) : passage au mode Expert
+# onglet du mode Simple ; un autre onglet demandé par un lien, la recherche ou une notification s'ouvre sans changer de mode
 function Test-PageAllowed([string]$Name, [string]$Mode) { $Mode -ne 'Simple' -or $Name -in $OvSimplePages }
 # onglet affiché : page avec onglet, permise par le mode, non masquée dans les Paramètres (avant : le mode Expert
 # réaffichait les onglets masqués, et les Paramètres réaffichaient en mode Simple les onglets du mode Expert)
@@ -390,8 +464,8 @@ function Test-NavShown([string]$Page, [string]$Mode) {
     [bool]($Page -notin $NoTabPages -and -not ($HiddenTabs -and $HiddenTabs.Contains($Page)) -and (Test-PageAllowed $Page $Mode))
 }
 function Initialize-AppMode {
-    $Ui.ModeSimple.Add_MouseLeftButtonUp({ if ($OvUI.Mode -ne 'Simple') { Set-AppMode 'Simple' } })
-    $Ui.ModeExpert.Add_MouseLeftButtonUp({ if ($OvUI.Mode -ne 'Expert') { Set-AppMode 'Expert' } })
+    $Ui.ModeSimple.Add_Click({ if ($OvUI.Mode -ne 'Simple') { Set-AppMode 'Simple' } })
+    $Ui.ModeExpert.Add_Click({ if ($OvUI.Mode -ne 'Expert') { Set-AppMode 'Expert' } })
     Set-AppMode (Get-AppMode) -Quiet
     # aucun mode encore choisi (1er démarrage, ou 1er démarrage d'une version qui le propose) : question posée une fois la
     # fenêtre affichée (minuteur, Watch-AppModeChoice)

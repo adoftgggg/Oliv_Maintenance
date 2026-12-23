@@ -165,7 +165,15 @@ function Update-TabBadge {
         }
     }
     # bouton du bas : détail de ce qui sera appliqué, page par page
-    $Ui.RunBtn.ToolTip = $(if ($tip.Count) { "En attente d'application :`n" + ($tip -join "`n") } else { $null })
+    $Ui.RunBtn.ToolTip = Format-RunTip $tip ([int]$Sync.SelCount) ([bool]$Sync.Running)
+}
+# info-bulle du bouton « Appliquer la sélection » : raccourci toujours rappelé, puis ce qui sera fait
+function Format-RunTip([string[]]$Lines, [int]$Count, [bool]$Running) {
+    $l = @('Appliquer la sélection (Ctrl+Entrée)')
+    if (-not $Count) { $l += 'Aucun élément sélectionné' }
+    elseif ($Running) { $l += 'Une tâche est en cours : nettoyage et désinstallation seront mis en file d''attente' }
+    if (@($Lines).Count) { $l += 'En attente d''application :'; $l += $Lines }
+    $l -join "`n"
 }
 # Barre latérale (2.0) : 'full' = icône et libellé (212 px), 'icon' = icônes seules (60 px), libellé en info-bulle
 $SideWidth = @{ full = 212; icon = 60 }
@@ -262,6 +270,33 @@ $Window.Add_SizeChanged({ Update-Responsive })
 # Dépannage (Maintenance) : cartes de 300 px au moins, 4 colonnes au plus (marge négative de 12 de la grille comprise)
 function Get-FixColumn([double]$Width) { [int][math]::Max([double]1, [math]::Min([double]4, [math]::Floor($Width / 312))) }
 $Ui.FixGrid.Add_SizeChanged({ param($s, $e) $n = Get-FixColumn $e.NewSize.Width; if ($s.Columns -ne $n) { $s.Columns = $n } })
+# Barres d'en-tête (titre et boutons, filtres et recherche) : page étroite = partie ancrée à droite ou à gauche passée sur sa
+# propre ligne (avant : texte ou filtres coupés à la taille minimale). Min : largeur sous laquelle on passe à 2 lignes
+$HeadBar = @{ MaintHead = @{ Min = 760; Dock = 'Bottom'; M = @(0, 10, 0, 0) }; PerfHead = @{ Min = 760; Dock = 'Bottom'; M = @(0, 10, 0, 0) }
+              AppsFindBar = @{ Min = 560; Dock = 'Top'; M = @(0, 0, 0, 10) }
+              SvcBar = @{ Min = 690; Dock = 'Top'; M = @(0, 0, 0, 10) }; TskBar = @{ Min = 860; Dock = 'Top'; M = @(0, 0, 0, 10) } }
+function Set-HeadBar($Bar, [double]$Width) {
+    $o = $HeadBar[$Bar.Name]; $x = $Bar.Children[0]; $nar = $Width -lt $o.Min
+    if ($null -eq $o.Was) { $o.Was = @{ Dock = [Windows.Controls.DockPanel]::GetDock($x); M = $x.Margin; H = $x.HorizontalAlignment } }
+    if ($nar -eq [bool]$o.On) { return }
+    $o.On = $nar
+    [Windows.Controls.DockPanel]::SetDock($x, $(if ($nar) { $o.Dock } else { $o.Was.Dock }))
+    $x.Margin = $(if ($nar) { New-Thickness $o.M[0] $o.M[1] $o.M[2] $o.M[3] } else { $o.Was.M })
+    $x.HorizontalAlignment = $(if ($nar) { 'Left' } else { $o.Was.H })
+}
+foreach ($k in @($HeadBar.Keys)) { $Ui[$k].Add_SizeChanged({ param($s, $e) if ($e.WidthChanged) { Set-HeadBar $s $e.NewSize.Width } }) }
+# Réseau : page étroite = terminal sous les cartes, dans la même colonne qui défile (avant : terminal coupé à droite)
+function Set-NetLayout([double]$Width) {
+    $nar = $Width -lt 760; if ($nar -eq [bool]$Resp.NetNarrow) { return }
+    $Resp.NetNarrow = $nar; $t = $Ui.NetTerm; $cd = $Ui.PageNet.ColumnDefinitions
+    [void]$t.Parent.Children.Remove($t)
+    $cd[0].MaxWidth = $(if ($nar) { [double]::PositiveInfinity } else { 600 }); $cd[0].MinWidth = $(if ($nar) { 0 } else { 380 })
+    $cd[1].Width = [Windows.GridLength]::new($(if ($nar) { 0 } else { 12 })); $cd[2].MinWidth = $(if ($nar) { 0 } else { 360 })
+    $cd[2].Width = $(if ($nar) { [Windows.GridLength]::new(0) } else { [Windows.GridLength]::new(1, 'Star') })
+    $t.Height = $(if ($nar) { 380 } else { [double]::NaN })
+    if ($nar) { [void]$Ui.NetLeft.Children.Add($t) } else { [void]$Ui.PageNet.Children.Add($t) }
+}
+$Ui.PageNet.Add_SizeChanged({ param($s, $e) if ($e.WidthChanged) { Set-NetLayout $e.NewSize.Width } })
 # format de la barre latérale choisi par l'utilisateur (bouton menu), sinon automatique
 $Resp.Fold = "$(Get-RegValue $OvRegKey 'Menu')"
 $Ui.NavToggle.Add_Click({ Switch-SideBar })

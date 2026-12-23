@@ -24,6 +24,10 @@
 .PARAMETER SkipLint
     N'exécute pas l'analyse statique PSScriptAnalyzer (tools\PSScriptAnalyzerSettings.psd1).
 
+.PARAMETER FullLint
+    Refait toute l'analyse statique. Sans cette option, un script inchangé depuis une analyse sans constat (même contenu,
+    mêmes règles, mêmes versions d'outils) n'est pas analysé de nouveau (dist\obj\analyse.txt). À utiliser avant de publier.
+
 .PARAMETER Version
     Nouvelle version (x.y.z). Mise à jour du fichier VERSION avant l'assemblage.
 
@@ -40,7 +44,7 @@
     powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Version 1.19.0
 #>
 [CmdletBinding()]
-param([string]$Version, [switch]$SkipTests, [switch]$SkipLint, [switch]$SignOnly, [string]$CertThumbprint)
+param([string]$Version, [switch]$SkipTests, [switch]$SkipLint, [switch]$FullLint, [switch]$SignOnly, [string]$CertThumbprint)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
 $root = $PSScriptRoot
@@ -253,55 +257,89 @@ foreach ($l in ($code -split "`n")) {
 # module est présent ; sinon signalée (Install-Module PSScriptAnalyzer -Scope CurrentUser pour l'activer).
 if (-not $SkipLint) {
     if (Get-Module -ListAvailable -Name PSScriptAnalyzer) {
-        Import-Module PSScriptAnalyzer
         # contenu passé lu en UTF-8 (-ScriptDefinition) : avec -Path, Windows PowerShell 5.1 lit les sources sans BOM en
         # ANSI (« à » final devenait « Ã » + espace insécable : fausse alerte d'espace en fin de ligne)
         $set = Join-Path (Join-Path $root 'tools') 'PSScriptAnalyzerSettings.psd1'
-        # PSScriptAnalyzer lève au hasard une NullReferenceException interne (cache des commandes, 1.25.0 : 7 fichiers sur 80
-        # au premier essai, deux échecs de suite constatés) : jusqu'à 5 essais, puis échec signalé comme plantage de l'outil
-        $lintOnce = {
-            param($Code)
-            for ($k = 1; ; $k++) {
-                try { return @(Invoke-ScriptAnalyzer -ScriptDefinition $Code -Settings $set -ErrorAction Stop) }
-                catch { if ($k -ge 5) { throw "PSScriptAnalyzer : plantage de l'outil après $k essais ($($_.Exception.Message)) - relancer le build" } }
-            }
-        }
-        # même cache défaillant : PSUseCmdletCorrectly signale parfois à tort une commande standard (Split-Path « paramètres
-        # obligatoires manquants » dans 10 fichiers non modifiés, constaté le 15/12/2026) : ces constats sont recontrôlés par
-        # 3 analyses de plus et seuls ceux présents à chaque fois sont gardés (un vrai défaut l'est toujours)
-        $lintRun = {
-            param($Code)
-            $r = @(& $lintOnce $Code)
-            if (-not @($r | Where-Object { $_.RuleName -eq 'PSUseCmdletCorrectly' }).Count) { return $r }
-            $key = { param($x) '{0}|{1}|{2}' -f $x.Line, $x.RuleName, $x.Message }
-            $keep = @{}; foreach ($x in $r) { $keep[(& $key $x)] = 1 }
-            for ($k = 0; $k -lt 3; $k++) {
-                $seen = @{}; foreach ($x in @(& $lintOnce $Code)) { $seen[(& $key $x)] = 1 }
-                foreach ($kk in @($keep.Keys)) { if (-not $seen.ContainsKey($kk)) { $keep.Remove($kk) } }
-            }
-            @($r | Where-Object { $_.RuleName -ne 'PSUseCmdletCorrectly' -or $keep.ContainsKey((& $key $_)) })
-        }
+        # scripts à analyser. Ok : règles admises dans ce script ; Base : ligne du fichier où commence un script embarqué
+        $units = [Collections.Generic.List[object]]::new()
         foreach ($f in $files) {
-            foreach ($l in @(& $lintRun ([IO.File]::ReadAllText($f.FullName, $utf8)))) {
-                if ($f.Name -eq '00-entree.ps1' -and $l.RuleName -in 'PSAvoidUsingWriteHost', 'PSAvoidGlobalVars', 'PSAvoidUsingInvokeExpression') { continue }
-                $errors.Add(('Analyse statique {0}:{1} [{2}] {3}' -f $f.Name, $l.Line, $l.RuleName, $l.Message))
-            }
+            $tx = [IO.File]::ReadAllText($f.FullName, $utf8)
+            $units.Add(@{ Name = $f.Name; Base = 0; Note = ''; Code = $tx; Ok = @($(if ($f.Name -eq '00-entree.ps1') { 'PSAvoidUsingWriteHost', 'PSAvoidGlobalVars', 'PSAvoidUsingInvokeExpression' })) })
             # scripts embarqués (here-strings de code exécutés dans les runspaces) : mêmes règles
-            $fa = [Management.Automation.Language.Parser]::ParseInput([IO.File]::ReadAllText($f.FullName, $utf8), [ref]$null, [ref]$null)
+            $fa = [Management.Automation.Language.Parser]::ParseInput($tx, [ref]$null, [ref]$null)
             foreach ($h in $fa.FindAll({ param($n) $n -is [Management.Automation.Language.StringConstantExpressionAst] -and "$($n.StringConstantType)" -eq 'SingleQuotedHereString' }, $true)) {
                 if ($h.Value.TrimStart().StartsWith('<')) { continue }
-                foreach ($l in @(& $lintRun $h.Value)) {
-                    $errors.Add(('Analyse statique {0}:{1} (script embarqué) [{2}] {3}' -f $f.Name, ($h.Extent.StartLineNumber + $l.Line), $l.RuleName, $l.Message))
-                }
+                $units.Add(@{ Name = $f.Name; Base = $h.Extent.StartLineNumber; Note = ' (script embarqué)'; Code = $h.Value; Ok = @() })
             }
         }
         # scripts annexes : mêmes règles ; Write-Host est leur seule sortie (console), comme le bloc de démarrage
-        foreach ($f in $extra) {
-            foreach ($l in @(& $lintRun ([IO.File]::ReadAllText($f.FullName, $utf8).TrimStart([char]0xFEFF)))) {
-                if ($l.RuleName -eq 'PSAvoidUsingWriteHost') { continue }
-                $errors.Add(('Analyse statique {0}:{1} [{2}] {3}' -f $f.Name, $l.Line, $l.RuleName, $l.Message))
+        foreach ($f in $extra) { $units.Add(@{ Name = $f.Name; Base = 0; Note = ''; Code = [IO.File]::ReadAllText($f.FullName, $utf8).TrimStart([char]0xFEFF); Ok = @('PSAvoidUsingWriteHost') }) }
+
+        # analyse d'un lot de scripts, dans un processus séparé
+        $lintJob = {
+            param($Set, $Batch)
+            $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
+            Import-Module PSScriptAnalyzer
+            # PSScriptAnalyzer lève au hasard une NullReferenceException interne (cache des commandes, 1.25.0 : 7 fichiers sur 80
+            # au premier essai, deux échecs de suite constatés) : jusqu'à 5 essais, puis échec signalé comme plantage de l'outil
+            $lintOnce = {
+                param($Code)
+                for ($k = 1; ; $k++) {
+                    try { return @(Invoke-ScriptAnalyzer -ScriptDefinition $Code -Settings $Set -ErrorAction Stop) }
+                    catch { if ($k -ge 5) { throw "PSScriptAnalyzer : plantage de l'outil après $k essais ($($_.Exception.Message)) - relancer le build" } }
+                }
+            }
+            # même cache défaillant : PSUseCmdletCorrectly signale parfois à tort une commande standard (Split-Path « paramètres
+            # obligatoires manquants » dans 10 fichiers non modifiés, constaté le 15/12/2026) : ces constats sont recontrôlés par
+            # 3 analyses de plus et seuls ceux présents à chaque fois sont gardés (un vrai défaut l'est toujours)
+            $lintRun = {
+                param($Code)
+                $r = @(& $lintOnce $Code)
+                if (-not @($r | Where-Object { $_.RuleName -eq 'PSUseCmdletCorrectly' }).Count) { return $r }
+                $key = { param($x) '{0}|{1}|{2}' -f $x.Line, $x.RuleName, $x.Message }
+                $keep = @{}; foreach ($x in $r) { $keep[(& $key $x)] = 1 }
+                for ($k = 0; $k -lt 3; $k++) {
+                    $seen = @{}; foreach ($x in @(& $lintOnce $Code)) { $seen[(& $key $x)] = 1 }
+                    foreach ($kk in @($keep.Keys)) { if (-not $seen.ContainsKey($kk)) { $keep.Remove($kk) } }
+                }
+                @($r | Where-Object { $_.RuleName -ne 'PSUseCmdletCorrectly' -or $keep.ContainsKey((& $key $_)) })
+            }
+            foreach ($u in $Batch) {
+                $bad = @(& $lintRun $u.Code | ForEach-Object { @{ Line = [int]$_.Line; Rule = "$($_.RuleName)"; Msg = "$($_.Message)" } })
+                @{ N = $u.N; Bad = $bad }
             }
         }
+        # empreinte d'un script : son contenu et tout ce qui peut changer le résultat (règles, versions, méthode d'analyse,
+        # règles admises). Seules les analyses sans constat sont retenues : un défaut est signalé à chaque build
+        $sha = [Security.Cryptography.SHA256]::Create()
+        $ctx = (@([IO.File]::ReadAllText($set, $utf8), "$lintJob", "$($PSVersionTable.PSVersion)") + @(Get-Module -ListAvailable -Name PSScriptAnalyzer | ForEach-Object { "$($_.Version)" })) -join "`n"
+        for ($n = 0; $n -lt $units.Count; $n++) {
+            $u = $units[$n]; $u.N = $n
+            $u.Key = [BitConverter]::ToString($sha.ComputeHash($utf8.GetBytes(($ctx, ($u.Ok -join ','), $u.Code) -join "`0"))).Replace('-', '')
+        }
+        $lintFile = Join-Path $obj 'analyse.txt'; $clean = @{}
+        if (-not $FullLint -and [IO.File]::Exists($lintFile)) { foreach ($l in [IO.File]::ReadAllLines($lintFile)) { if ($l -match '^[0-9A-F]{64}$') { $clean[$l] = 1 } } }
+        $todo = @($units | Where-Object { -not $clean.ContainsKey($_.Key) } | Sort-Object { $_.Code.Length } -Descending)
+        if ($todo.Count) {
+            # processus en parallèle selon la mémoire libre (0,7 Go chacun) et les cœurs, 4 au plus
+            $free = 1; try { $free = [double](Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB } catch { Write-Host '  Mémoire libre inconnue : analyse statique dans un seul processus.' }
+            $np = [int][math]::Max([double]1, [math]::Min([double][math]::Min([double]4, [double]$todo.Count), [math]::Min([math]::Floor($free / 0.7), [math]::Floor([Environment]::ProcessorCount / 2))))
+            $lots = @(for ($p = 0; $p -lt $np; $p++) { , [Collections.Generic.List[object]]::new() })
+            for ($n = 0; $n -lt $todo.Count; $n++) { $lots[$n % $np].Add(@{ N = $todo[$n].N; Code = $todo[$n].Code }) }
+            $jobs = @(foreach ($lot in $lots) { Start-Job -ScriptBlock $lintJob -ArgumentList $set, $lot.ToArray() })
+            try { $res = @($jobs | Wait-Job | Receive-Job -ErrorAction Stop) } finally { $jobs | Remove-Job -Force }
+            $seen = @{}
+            foreach ($x in $res) {
+                $u = $units[[int]$x.N]; $seen[[int]$x.N] = 1
+                $bad = @($x.Bad | Where-Object { $_ -and $_.Rule -notin $u.Ok })
+                foreach ($l in $bad) { $errors.Add(('Analyse statique {0}:{1}{2} [{3}] {4}' -f $u.Name, ($u.Base + $l.Line), $u.Note, $l.Rule, $l.Msg)) }
+                if (-not $bad.Count) { $clean[$u.Key] = 1 }
+            }
+            # script sans réponse : jamais tenu pour bon
+            foreach ($u in $todo) { if (-not $seen.ContainsKey([int]$u.N)) { $errors.Add("Analyse statique $($u.Name) : aucun résultat, relancer le build.") } }
+        }
+        [IO.File]::WriteAllLines($lintFile, [string[]]@($units | ForEach-Object { $_.Key } | Where-Object { $clean.ContainsKey($_) } | Select-Object -Unique))
+        Write-Host ('  Analyse statique : {0} scripts, {1} analysés, {2} inchangés depuis une analyse sans constat.' -f $units.Count, $todo.Count, ($units.Count - $todo.Count))
     } else { Write-Host '  Analyse statique ignorée : module PSScriptAnalyzer absent.' -ForegroundColor Yellow }
     # verbes approuvés seulement depuis PowerShell 6 (Build, Deploy) : refusés par l'analyse sous Windows PowerShell 5.1
     foreach ($m in [regex]::Matches($code, '(?im)^\s*function\s+((Build|Deploy)-[\w-]+)')) { $errors.Add("Verbe non approuvé sous Windows PowerShell 5.1 : $($m.Groups[1].Value)") }

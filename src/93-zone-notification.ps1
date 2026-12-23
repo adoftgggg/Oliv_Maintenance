@@ -143,6 +143,23 @@ function Get-AdminGroupMember {
         @(foreach ($m in @($g.Invoke('Members'))) { $o = [ADSI]$m; @{ Sid = [Security.Principal.SecurityIdentifier]::new([byte[]]$o.objectSid.Value, 0).Value; Group = "$($o.SchemaClassName)" -eq 'Group' } })
     } catch { Write-Ignored 'Membres du groupe Administrateurs' $_; $null }
 }
+# action de la tâche : l'exe est un programme .NET ouvert en administrateur sans question ; des variables d'environnement du
+# compte (COR_PROFILER..., modifiables sans droits) lui feraient charger une bibliothèque quelconque avant sa première ligne.
+# cmd.exe, qui n'est pas .NET, les retire puis ouvre l'exe (console masquée par conhost --headless ; /d : pas d'AutoRun).
+# Commandes dans un fichier du dossier protégé, à côté de l'exe : conhost déforme les guillemets d'une commande plus longue
+$DotNetEnv = @('COR_ENABLE_PROFILING', 'COR_PROFILER', 'COR_PROFILER_PATH', 'COR_PROFILER_PATH_32', 'COR_PROFILER_PATH_64', 'COMPLUS_Version', 'COMPLUS_InstallRoot', 'COMPLUS_ApplicationMigrationRuntimeActivationConfigPath', 'APPDOMAIN_MANAGER_ASM', 'APPDOMAIN_MANAGER_TYPE', 'DEVPATH')
+function Get-AutoStartAction([string]$Exe) {
+    $sys = [Environment]::SystemDirectory
+    $cmd = Join-Path (Split-Path $Exe) 'ouverture.cmd'
+    @{ Path = "$sys\conhost.exe"; Args = '--headless "{0}\cmd.exe" /d /c "{1}"' -f $sys, $cmd; Cmd = $cmd
+       Text = (@('@echo off') + @($DotNetEnv | ForEach-Object { "set $_=" }) + @('start "" "%~dp0{0}"' -f (Split-Path $Exe -Leaf)) -join "`r`n") + "`r`n" }
+}
+# fichier de commandes écrit s'il manque ou diffère
+function Save-AutoStartCommand($A) {
+    if ([IO.File]::Exists($A.Cmd) -and [IO.File]::ReadAllText($A.Cmd) -ceq $A.Text) { return }
+    Write-FileAtomic $A.Cmd $A.Text ([Text.Encoding]::ASCII) -NoBackup
+}
+function Test-AutoStartAction([string]$Path, [string]$Arg, [string]$Exe) { $a = Get-AutoStartAction $Exe; $Path -eq $a.Path -and $Arg -eq $a.Args }
 function Set-AutoStart([bool]$On) {
     $svc = New-Object -ComObject Schedule.Service; $svc.Connect()
     $f = $null; try { $f = $svc.GetFolder('\Oliv_Maintenance') } catch { if ($On) { $f = $svc.GetFolder('\').CreateFolder('Oliv_Maintenance') } }
@@ -163,15 +180,16 @@ function Set-AutoStart([bool]$On) {
     $td.Settings.Priority = 4
     $tr = $td.Triggers.Create(9); $tr.UserId = $acct; $tr.Delay = 'PT10S'
     $td.Principal.UserId = $acct; $td.Principal.LogonType = 3; $td.Principal.RunLevel = 1
-    $ac = $td.Actions.Create(0); $ac.Path = $StableExe
+    $ac = $td.Actions.Create(0); $as = Get-AutoStartAction $StableExe; Save-AutoStartCommand $as; $ac.Path = $as.Path; $ac.Arguments = $as.Args
     [void]$f.RegisterTaskDefinition($AutoTaskName, $td, 6, $acct, $null, 3)
 }
-# au démarrage : exe stable à jour ; tâche existante ramenée sur l'exe stable (anciennes versions : nom versionné) et
+# au démarrage : exe stable à jour ; tâche existante ramenée sur l'action actuelle (anciennes versions : exe ouvert sans
+# passer par Get-AutoStartAction, nom versionné) et
 # réenregistrée si elle est restée à la priorité basse par défaut (7, versions 1.21.35 et avant)
 function Update-AutoStart {
     $ok = Sync-StableExe
     $t = Get-AutoStartTask; if (-not $t) { return }
-    try { $p = "$(@($t.Definition.Actions)[0].Path)"; if ($ok -and ($p -ne $StableExe -or [int]$t.Definition.Settings.Priority -gt 6)) { Set-AutoStart $true; Write-FileLog 'Lancement à l''ouverture de session : tâche mise à jour.' 'APP' } } catch { Write-Ignored 'Lancement à l''ouverture de session' $_ }
+    try { if ($ok) { Save-AutoStartCommand (Get-AutoStartAction $StableExe) }; $a = @($t.Definition.Actions)[0]; if ($ok -and (-not (Test-AutoStartAction "$($a.Path)" "$($a.Arguments)" $StableExe) -or [int]$t.Definition.Settings.Priority -gt 6)) { Set-AutoStart $true; Write-FileLog 'Lancement à l''ouverture de session : tâche mise à jour.' 'APP' } } catch { Write-Ignored 'Lancement à l''ouverture de session' $_ }
 }
 # Bureau de l'utilisateur ciblé (dossier redirigé vers OneDrive pris en compte)
 function Get-UserDesktop {

@@ -149,7 +149,9 @@ $TskOptional = [ordered]@{
     '\Microsoft\Windows\Customer Experience Improvement Program\*' = 'télémétrie (programme d''amélioration) : désactivable'
     '\Microsoft\Windows\Application Experience\*' = 'télémétrie de compatibilité : désactivable'
     '\Microsoft\Windows\Feedback\Siuf\*' = 'demandes d''avis de Windows : désactivable'
-    '\Microsoft\Windows\DiskDiagnostic\*' = 'diagnostic disque envoyé à Microsoft : désactivable'
+    # à lire avant le motif du dossier : cette tâche-là prévient l'utilisateur, seule la collecte part chez Microsoft
+    '\Microsoft\Windows\DiskDiagnostic\*DiskDiagnosticResolver*' = 'à garder : prévient quand un disque annonce une panne'
+    '\Microsoft\Windows\DiskDiagnostic\*DataCollector*' = 'diagnostic disque envoyé à Microsoft : désactivable'
     '\Microsoft\Windows\Autochk\Proxy' = 'télémétrie : désactivable'
     '\Microsoft\Windows\PI\Sqm-Tasks' = 'télémétrie : désactivable'
     '\Microsoft\Windows\Windows Error Reporting\*' = 'rapports d''erreurs envoyés à Microsoft : désactivable'

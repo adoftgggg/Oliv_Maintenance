@@ -9,8 +9,9 @@ function Update-RepairButton {
             $j = Get-Content -LiteralPath $RepairFile -Raw -Encoding UTF8 | ConvertFrom-Json
             $t = [DateTime]::Parse("$($j.Time)", [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind)
             $st = "$($j.Status)".ToLower()
-            if ($st -and $st -notin 'terminé', 'interrompu', 'erreur') { $st = 'interrompu' }
-            $sfx = '{0} : {1}{2}' -f "$($j.Mode)".ToLower(), $j.Tools, $(if ($st -and $st -ne 'terminé') { " - $st" } else { '' })
+            if ($st -and $st -notin 'terminé', 'interrompu', 'erreur', 'échec') { $st = 'interrompu' }
+            # verdict des outils (« image saine », « fichiers réparés ») quand ils en ont donné un
+            $sfx = '{0} : {1}{2}' -f "$($j.Mode)".ToLower(), $j.Tools, $(if ("$($j.Note)") { " - $($j.Note)" }) + $(if ($st -and $st -ne 'terminé') { " - $st" })
             $Ui.RepairLast.ToolTip = 'Dernière exécution : {0:dd/MM/yyyy HH:mm:ss} - {1} : {2} - {3}' -f $t, $j.Mode, $j.Tools, $j.Status
         } catch { Write-Ignored 'Lecture de la dernière réparation' $_ }
     }
@@ -50,9 +51,9 @@ function New-RepairTile($Parent, [string]$Label, [string]$Desc, [string]$Time, [
     [void]$Parent.Children.Add($b)
     $cb
 }
-$RepDism = New-RepairTile $Ui.RepairList 'Image (DISM)' 'Répare la source des fichiers système' '10 à 20 min' 'Maintenance de l''image Windows. Analyser : /ScanHealth. Réparer : /RestoreHealth (source Windows Update / WSUS). Exécuté en premier.' $RepairAfter
-$RepSfc  = New-RepairTile $Ui.RepairList 'Fichiers (SFC)' 'Remplace les fichiers système abîmés' '5 à 15 min' 'Vérificateur des fichiers système. Analyser : /verifyonly. Réparer : /scannow, après DISM (réparation à partir de l''image Windows remise en état).' $RepairAfter
-$RepChk  = New-RepairTile $Ui.RepairList 'Disque (CHKDSK)' 'Corrige le système de fichiers' 'au prochain démarrage' 'Vérification du disque système. Analyser : état du volume sans analyse disque (bit dirty, événements NTFS 55 / 98, dernier résultat CHKDSK). Réparer : CHKDSK /F programmé au prochain démarrage.' $RepairAfter
+$RepDism = New-RepairTile $Ui.RepairList 'Image de Windows' 'Répare la réserve de fichiers sains de Windows' '10 à 20 min' 'Outil DISM de Windows. Réparer : les fichiers abîmés sont remplacés par ceux de Microsoft (connexion Internet nécessaire). Fait en premier : les fichiers de Windows sont ensuite réparés à partir de cette réserve.' $RepairAfter
+$RepSfc  = New-RepairTile $Ui.RepairList 'Fichiers de Windows' 'Remplace les fichiers abîmés' '5 à 15 min' 'Outil SFC de Windows. Réparer : chaque fichier abîmé est remplacé par un fichier sain de l''image de Windows.' $RepairAfter
+$RepChk  = New-RepairTile $Ui.RepairList 'Disque' 'Corrige les erreurs du disque' 'au prochain démarrage' 'Outil CHKDSK de Windows, sur le disque système. Analyser : état du disque, tout de suite. Réparer : vérification complète au prochain démarrage du PC.' $RepairAfter
 Update-RepairButton
 
 $LastRunFile = Join-Path (Get-LogPath 'Etat') 'dernieres-actions.json'
@@ -75,17 +76,25 @@ function Save-LastRun([string]$Id, [string]$Status) {
         Write-Ignored 'Enregistrement des derniers passages' $_
     }
 }
+# état réel de tâches d'une exécution d'après leur bilan ($Sync.TaskResults) ; tâche jamais lancée : état de l'exécution.
+# Avant : « Terminé » pour toutes, même en échec
+function Get-TaskState($Results, [string[]]$Ids, [string]$Run) {
+    $l = @($Results | Where-Object { $_ -and $Ids -contains "$($_.Id)" })
+    if (@($l | Where-Object { $_.Cancel }).Count) { return 'Interrompu' }
+    if (@($l | Where-Object { $_.Err }).Count) { return 'Échec' }
+    if ($l.Count -lt $Ids.Count -and $Run -notlike 'Terminé*') { return $Run }
+    'Terminé'
+}
 $LastRunTips = @{
-    Optimize   = 'Optimize-Volume -DriveLetter <système> (ReTrim sur SSD, Analyze + Defrag sur HDD).'
-    WuReset    = "Stop bits, wuauserv, cryptsvc`nDel %ProgramData%\Microsoft\Network\Downloader\qmgr*.dat`nRen SoftwareDistribution\DataStore, SoftwareDistribution\Download, System32\catroot2 -> *.bak_<date>`nStart cryptsvc, bits, wuauserv"
-    NetReset   = "ipconfig /flushdns`nnetsh winsock reset (redémarrage requis)"
-    SpoolReset = "Stop Spooler`nDel <DefaultSpoolDirectory>\* (défaut System32\spool\PRINTERS)`nStart Spooler"
-    TimeSync   = "Start W32Time`nDomaine : w32tm /resync /rediscover (contrôleur de domaine)`nHors domaine, sans source réseau : w32tm /config /manualpeerlist:time.windows.com,0x9 /syncfromflags:manual /update`nw32tm /resync /rediscover`nw32tm /stripchart /samples:1 (écart restant)"
-    NetCheck   = "Get-NetIPConfiguration (carte, IP, passerelle, DNS)`nTest-Connection passerelle`nResolve-DnsName www.microsoft.com par serveur DNS`n_ldap._tcp.dc._msdcs.<domaine> (SRV) + LDAP 389`nTCP www.microsoft.com:443`nhttp://www.msftconnecttest.com/connecttest.txt`nnetsh winhttp show proxy"
-    GpForce    = 'gpupdate /force /wait:600 (réponse « N » aux demandes de déconnexion / redémarrage), puis gpresult /r étendues ordinateur et utilisateur'
-    AadReset   = "Fermeture d'Outlook, Teams, Office et du gestionnaire de comptes (AAD Broker)`nSuppression dans le profil de l'utilisateur : AppData\Local\Packages\Microsoft.AAD.BrokerPlugin_cw5n1h2txyewy, AppData\Local\Microsoft\Identity, IdentityCache, OneAuth"
-    StoreReset = "Stop WinStore.App (session ciblée)`nDel <profil ciblé>\AppData\Local\Packages\Microsoft.WindowsStore_8wekyb3d8bbwe\LocalCache\*"
-    GpuReset   = "Get-PnpDevice -Class Display -PresentOnly (PCI\*)`npnputil /restart-device <InstanceId> (Windows 10 2004+)"
+    Optimize   = 'SSD : blocs libérés signalés au disque. Disque dur : fichiers regroupés (défragmentation).'
+    WuReset    = "Répare Windows Update ou l'image de Windows selon l'erreur, puis réessaie la mise à jour en échec."
+    NetCheck   = "Tester ne change rien au PC.`nRéparer vide la mémoire des adresses (DNS) et remet à neuf la connexion de Windows : redémarrage nécessaire."
+    SpoolReset = "Documents en attente supprimés, puis service d'impression redémarré."
+    TimeSync   = "Heure prise sur le serveur de l'entreprise, sinon sur Internet (time.windows.com si aucune source n'est réglée)."
+    GpForce    = 'Peut prendre plusieurs minutes. Déconnexion ou redémarrage demandé par un réglage : à faire ensuite.'
+    AadReset   = 'Outlook, Teams et Office fermés, connexion au compte professionnel oubliée par le PC. Courriels et fichiers gardés.'
+    StoreReset = 'Store fermé, fichiers temporaires supprimés. Applications et compte gardés.'
+    GpuReset   = "Pilote de la carte graphique redémarré : l'écran s'éteint quelques secondes."
 }
 # date de dernière exécution en pastille courte (2.0 b10) : « il y a 2 jours », « jamais lancé », suivie de l'état s'il
 # n'est pas « terminé » (« il y a 3 min · interrompu »)
@@ -99,7 +108,8 @@ function Update-LastRun {
         $tb = $Ui[$LastRunIds[$id]]
         $tb.Text = "$($tb.Tag)"
         $row = $tb.Parent.Parent.Parent
-        $row.ToolTip = $LastRunTips[$id]
+        # connexion : test et réparation dans la même carte, une seule infobulle
+        if ($LastRunTips[$id]) { $row.ToolTip = $LastRunTips[$id] }
         [Windows.Controls.ToolTipService]::SetShowDuration($row, 30000)
         $t = $null; $st = ''
         if ($h.ContainsKey($id)) {
@@ -108,7 +118,7 @@ function Update-LastRun {
                 $st = "$($h[$id].Status)".ToLower()
             } catch {}
         }
-        $Ui["${id}Last"].Text = Format-LastChip $t $(if ($st -ne 'terminé') { $st } else { '' })
+        $Ui["${id}Last"].Text = Format-LastChip $t $(if ($st -ne 'terminé') { $st } else { '' }) $(if ($id -eq 'NetReset') { 'jamais lancée' } else { 'jamais lancé' })
         $Ui["${id}Last"].ToolTip = $(if ($t) { 'Dernière exécution : {0:dd/MM/yyyy HH:mm}' -f $t } else { $null })
     }
 }

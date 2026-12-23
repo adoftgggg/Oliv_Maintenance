@@ -137,7 +137,9 @@ $CleanItems = @(
                 if ($rc -eq 0) { $n++ } else { Write-TaskLog ('Point de restauration n° {0} non supprimé : {1}' -f $q, ([ComponentModel.Win32Exception]::new($rc)).Message) 'WARN' }
             }
             $after = Get-RestoreUsed
-            Write-TaskLog ('{0} {1}, le plus récent conservé. Libéré : {2}.' -f $n, (Get-Plural $n 'point supprimé' 'points supprimés'), (Format-Size ([math]::Max([double]0, $before - $after)) 'rien')) 'OK'
+            if (-not $n) { throw 'aucun point de restauration supprimé (refus de Windows)' }
+            $script:ClearLeft = $old.Count - $n
+            Write-TaskLog ('{0} {1}, le plus récent conservé. Libéré : {2}.' -f $n, (Get-Plural $n 'point supprimé' 'points supprimés'), (Format-Size ([math]::Max([double]0, $before - $after)) 'rien')) $(if ($n -eq $old.Count) { 'OK' } else { 'WARN' })
         } }
 
     [pscustomobject]@{ Id='OldDrivers'; Group='Composants Windows'; Label='Anciennes versions de pilotes'
@@ -155,7 +157,8 @@ $CleanItems = @(
                 if ($rc -eq 0) { $n++; $freed += $sz; Write-TaskLog ('{0} ({1} {2}, {3}) supprimé.' -f $d.Driver, $d.ProviderName, $d.Version, $d.ClassName) 'OK' }
                 else { Write-TaskLog ('{0} ({1} {2}) conservé : encore utilisé ou refusé par Windows (code {3}).' -f $d.Driver, $d.ProviderName, $d.Version, $rc) 'WARN' }
             }
-            Write-TaskLog ('{0} / {1} anciennes versions de pilotes supprimées. Libéré : {2}.' -f $n, $old.Count, (Format-Size $freed 'rien')) 'OK'
+            Write-TaskLog ('{0} / {1} anciennes versions de pilotes supprimées. Libéré : {2}.' -f $n, $old.Count, (Format-Size $freed 'rien')) $(if ($n -eq $old.Count) { 'OK' } else { 'WARN' })
+            $script:ClearLeft = $old.Count - $n
         } }
     [pscustomobject]@{ Id='WindowsOld'; Present={ Test-Path -LiteralPath "$env:SystemDrive\Windows.old" }; Group='Composants Windows'; Label='Ancienne version de Windows (Windows.old)'
         Tip='cleanmgr /sagerun (Previous Installations). Rollback impossible ensuite.'

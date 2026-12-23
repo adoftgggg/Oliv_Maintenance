@@ -34,6 +34,7 @@ function Start-Worker([string[]]$Ids, [switch]$Queued) {
     $Sync.TaskPct  = -1; $Sync.TaskIdx = 0; $Sync.TaskCount = $Ids.Count; $Sync.TaskStart = [DateTime]::Now
     $Sync.RunStart = [DateTime]::Now
     $Sync.TaskResults = [Collections.ArrayList]::Synchronized([Collections.ArrayList]::new())
+    $Sync.WuErrOwn.Clear()
     $Sync.WuInstalled = [Collections.ArrayList]::Synchronized([Collections.ArrayList]::new())
     $Sync.SpaceGain = $null
     # nouveau nettoyage : bilan du précédent retiré (recréé par le worker au début du nettoyage)
@@ -130,6 +131,8 @@ function Complete-Run {
         if (@($Sync.Params.Soft | Where-Object { $_ -and -not $_.Mode }).Count) { $SoftUI.Done = @{ Ok = @($its | Where-Object { $_.State -in 'ok', 'pend' }).Count; Fail = @($its | Where-Object { $_.State -eq 'fail' }).Count; Skip = @($its | Where-Object { $_.State -in 'skip', 'wait' }).Count } }
         # logiciels désinstallés (absents de l'inventaire après coup) : retirés tout de suite de la liste et de l'inventaire enregistré
         $gone = @($its | Where-Object { $_.Removed } | ForEach-Object { "$($_.Id)" })
+        # retour à une version précédente réussi : logiciel exclu des mises à jour (la version refusée n'est pas reproposée)
+        foreach ($a in @(Get-SoftRollbackDone $Sync.Params.Soft $Sync.SoftRun.Items)) { try { if (-not $SoftExcl[(Get-SoftKey $a)]) { Set-SoftExcluded @($a) $true } } catch { Write-Ignored 'Exclusion après un retour de version' $_ } }
         if ($gone.Count -and $Sync.WgResult -and $Sync.WgResult.Apps) {
             $Sync.WgResult.Apps = @($Sync.WgResult.Apps | Where-Object { "$($_.Id)" -notin $gone })
             foreach ($g in $gone) { [void]$Sync.SoftRun.Items.Remove($g); if (-not $Sync.SoftGone) { $Sync.SoftGone = @{} }; $Sync.SoftGone[$g] = [DateTime]::Now }
@@ -188,10 +191,13 @@ function Complete-Run {
         Update-CleanSummary
         Start-CleanScan
     }
-    foreach ($id in @($Sync.Selected)) { if ($LastRunIds.Contains($id)) { Save-LastRun $id $Sync.Status } }
+    foreach ($id in @($Sync.Selected)) { if ($LastRunIds.Contains($id)) { Save-LastRun $id (Get-TaskState $Sync.TaskResults @($id) $Sync.Status) } }
+    # réparation de Windows Update par l'image seulement : date de la carte « Mises à jour en échec » mise à jour aussi
+    if ($Sync.Params.WuRepair) { Save-LastRun 'WuReset' (Get-TaskState $Sync.TaskResults @($Sync.Selected) $Sync.Status) }
     Update-LastRun
     if ($Sync.Selected -contains 'NetCheck') { try { Show-NetChain $Sync.NetSteps } catch { Write-Ignored 'Chaîne du test de connexion' $_ } }
     if ($Sync.Selected -contains 'WuReset' -and -not $Sync.Aborted) { Start-DiagCollector }
+    if ($Sync.Selected -contains 'WuInstall' -or $Sync.Params.WuRepair) { try { Complete-WuRun } catch { Write-Ignored 'Suite d''une mise à jour Windows' $_ } }
     if ($Sync.Selected -contains 'WuInstall') {
         $Sync.WuSel = $null
         # installation constructeur en file : nouvelle lecture Windows Update à la fin de la chaîne (Complete-RunChain), pas
@@ -207,14 +213,14 @@ function Complete-Run {
             Request-Reboot $(if ([int]$Sync.WuOkCount -lt 2) { 'Mise à jour installée : un redémarrage du poste est nécessaire pour la finaliser.' } else { 'Mises à jour installées : un redémarrage du poste est nécessaire pour les finaliser.' })
         }
     }
-    if ($Sync.Selected -contains 'NetReset' -and -not $Sync.Cancel) {
+    if ($Sync.Selected -contains 'NetReset' -and (Get-TaskState $Sync.TaskResults @('NetReset') $Sync.Status) -eq 'Terminé') {
         Update-PendingBar
         Request-Reboot 'Réinitialisation réseau effectuée : un redémarrage du poste est nécessaire pour la finaliser.' 'pour finaliser la réinitialisation réseau'
     }
     if ($Sync.RepairRun) {
         $run = $Sync.RepairRun; $Sync.RepairRun = $null
         try {
-            ConvertTo-Json -InputObject ([pscustomobject]@{ Time = [DateTime]::Now.ToString('o'); Mode = $run.Mode; Tools = $run.Tools; Status = $Sync.Status }) | Set-Content -LiteralPath $RepairFile -Encoding UTF8
+            ConvertTo-Json -InputObject ([pscustomobject]@{ Time = [DateTime]::Now.ToString('o'); Mode = $run.Mode; Tools = $run.Tools; Status = (Get-TaskState $Sync.TaskResults @($Sync.Selected) $Sync.Status); Note = (@($Sync.TaskResults | Where-Object { $_.Verdict } | ForEach-Object { $_.Verdict }) -join ', ') }) | Set-Content -LiteralPath $RepairFile -Encoding UTF8
         } catch {
             Write-Ignored 'Enregistrement de la dernière réparation' $_
         }

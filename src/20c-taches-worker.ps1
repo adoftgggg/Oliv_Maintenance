@@ -170,9 +170,43 @@ function Add-StoreHistory($X, [string]$Now) {
     try { $rec = @{ Date = (Get-Date).ToString('o'); Name = "$($X.Name)"; Id = "$($X.Pfn)"; From = "$($X.From)"; To = $Now; Ok = $true; Code = 0; User = "$env:USERNAME"; Computer = "$env:COMPUTERNAME" }
           [_OlivM.SharedFile]::AppendText((Join-Path $Sync.LogRoot '_etat\logiciels-historique.jsonl'), (ConvertTo-Json -Compress -InputObject $rec) + [Environment]::NewLine) } catch { Write-Ignored 'Historique des mises à jour de logiciels' $_ }
 }
+# code de « winget download » : ok, show (commande absente d'un ancien winget, ou téléchargement interdit par l'éditeur :
+# contrôle de la source à la place), stop (hors ligne, paquet disparu, fichier différent de celui publié...)
+function Get-ReinstallCheck([int64]$Code) {
+    if ($Code -gt 2147483647) { $Code -= 4294967296 }
+    if ($Code -eq 0) { 'ok' } elseif ($Code -in -1978335230, -1978335124, -1978335143) { 'show' } else { 'stop' }
+}
+# Réinstallation : paquet trouvé et téléchargé AVANT de désinstaller. Avant : source jamais vérifiée, logiciel perdu hors ligne.
+# Ok faux = rien n'est désinstallé ; Dir = installeur gardé si la réinstallation échoue ensuite
+function Get-ReinstallPackage($X, [string]$Wg, [scriptblock]$OnLine) {
+    $r = @{ Ok = $false; Pkg = "$($X.Id)"; Src = @(); Dir = ''; Rc = -1; Why = 'il n''a pas pu être téléchargé (connexion Internet, ou logiciel plus disponible)' }
+    $com = @('--accept-source-agreements', '--disable-interactivity')
+    if ($X.Pfn) {
+        $r.Pkg = ''; $r.Src = @('-s', 'msstore')
+        try {
+            $u = 'https://displaycatalog.mp.microsoft.com/v7.0/products/lookup?alternateId=PackageFamilyName&value={0}&market=FR&languages=fr-FR&fieldsTemplate=Details' -f [uri]::EscapeDataString("$($X.Pfn)")
+            $r.Pkg = "$(@((Invoke-RestMethod -Uri $u -TimeoutSec 10 -UseBasicParsing -ErrorAction Stop).Products)[0].ProductId)"
+        } catch { Write-Ignored 'Microsoft Store (identifiant du produit)' $_ }
+        $r.Why = 'elle est introuvable dans le Microsoft Store (connexion Internet, ou application retirée)'
+        # applications du Store : téléchargement réservé aux comptes d'entreprise, présence dans le Store vérifiée
+        if ($r.Pkg) { $r.Rc = Invoke-SoftTool $Wg (@('show', '-e', '--id', $r.Pkg) + $r.Src + $com) 'winget' $OnLine; $r.Ok = $r.Rc -eq 0 }
+        return $r
+    }
+    $do = 'show'
+    if ($Sync.AppDirSafe) {
+        $r.Dir = Join-Path $env:ProgramData ('Oliv_Maintenance\Reinstallation\' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+        [void][IO.Directory]::CreateDirectory($r.Dir)
+        $r.Rc = Invoke-SoftTool $Wg (@('download', '-e', '--id', $r.Pkg, '-d', $r.Dir, '--accept-package-agreements') + $com) 'winget' $OnLine
+        $do = Get-ReinstallCheck $r.Rc
+    }
+    if ($do -eq 'ok') { $r.Ok = $true; return $r }
+    # installeur publié et joignable (en-tête du fichier lu)
+    if ($do -eq 'show') { $r.Ok = (Get-WingetInstallerSize $r.Pkg $Wg) -gt 0 }
+    $r
+}
 # Désinstallation (winget uninstall de l'identifiant installé : « ARP\... » = désinstalleur déclaré par l'éditeur,
 # « MSIX\... » = paquet) ou réinstallation : désinstallation puis installation de la dernière version (paquet winget, ou
-# application du Store retrouvée par le catalogue du Store), arrêtée si la désinstallation échoue.
+# application du Store retrouvée par le catalogue du Store) ; rien n'est désinstallé si le paquet n'est pas disponible.
 function Invoke-SoftRemoveItem($X, $Wg) {
     $id = "$($X.Id)"; $re = $X.Mode -eq 'reinstall'; $lost = $false; $now = ''
     $common = @('--silent', '--accept-source-agreements', '--disable-interactivity')
@@ -185,57 +219,69 @@ function Invoke-SoftRemoveItem($X, $Wg) {
             if ($t -notmatch '^[-\\|/]$') { [void]$it.Out.Add($t); if ($it.Out.Count -gt 40) { $it.Out.RemoveAt(0) } }
         }
     }
-    $rc = & $run (@('uninstall', '-e', '--id', "$($X.LocalId)") + $common) 'désinstallation'
+    $src = $null; $stop = $false; $rc = 0
+    if ($re) {
+        Set-SoftItem $id @{ Phase = 'téléchargement avant réinstallation'; Pct = -1 }
+        $src = Get-ReinstallPackage $X $Wg { param($t) if ($t -notmatch '^[-\\|/]$') { [void]$Sync.SoftRun.Items[$id].Out.Add($t) } }
+        $stop = -not $src.Ok -or $Sync.Cancel; if ($stop) { $rc = $(if ($src.Rc) { $src.Rc } else { -1 }) }
+        # programmes fermés seulement une fois la réinstallation assurée (avant : fermés même si rien n'était fait ensuite)
+        elseif ($X.Lock) { $cl = @(Find-SoftLocker $X.Lock); if ($cl.Count) { Close-SoftProc $cl } }
+    }
+    if (-not $stop) {
+    $rc = ConvertTo-SoftRc (& $run (@('uninstall', '-e', '--id', "$($X.LocalId)") + $common) 'désinstallation')
     # désinstalleur de l'éditeur qui refuse le mode silencieux (Battle.net : code de sortie 4...) : relancé en mode
     # interactif, sa fenêtre s'affiche pour que l'utilisateur confirme
     if ($rc -ne 0 -and -not $Sync.Cancel) {
         Write-TaskLog ('Désinstallation silencieuse refusée (code {0}, 0x{0:X8}) : désinstalleur de l''éditeur relancé en mode interactif, confirmer dans sa fenêtre.' -f $rc) 'WARN'
-        $rc = & $run @('uninstall', '-e', '--id', "$($X.LocalId)", '--interactive', '--accept-source-agreements') 'désinstallation (fenêtre de l''éditeur)'
+        $rc = ConvertTo-SoftRc (& $run @('uninstall', '-e', '--id', "$($X.LocalId)", '--interactive', '--accept-source-agreements') 'désinstallation (fenêtre de l''éditeur)')
     }
     # réinstallation impossible par désinstallation : dernière version installée par-dessus l'existante (install --force)
     $over = $false
     if ($rc -ne 0 -and $re -and "$($X.Src)" -eq 'winget' -and -not $Sync.Cancel) {
         Write-TaskLog 'Désinstallation en échec : dernière version installée par-dessus l''existante (winget install --force).' 'WARN'
-        $rc = & $run @('install', '-e', '--id', $id, '--force', '--silent', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity') 'installation par-dessus'
+        $rc = ConvertTo-SoftRc (& $run @('install', '-e', '--id', $id, '--force', '--silent', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity') 'installation par-dessus')
         $over = $rc -eq 0
     }
+    }
     $note = ''; $state = 'ok'
+    # installeur téléchargé avant la désinstallation, dit à l'utilisateur quand le logiciel n'est plus là
+    $left = {
+        $f = @($(if ($src.Dir) { Get-ChildItem -LiteralPath $src.Dir -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.exe', '.msi', '.msix', '.msixbundle', '.appx', '.appxbundle', '.zip' } | Select-Object -First 1 }))[0]
+        $(if ($f) { "Installeur gardé, à lancer : $($f.FullName)" } else { 'Logiciel absent du PC : le réinstaller depuis le site de l''éditeur.' })
+    }
     # réussite par-dessus : suite commune (état de la ligne et historique des logiciels, que le « return » d'avant sautait)
     if ($over) { $note = 'réinstallé (par-dessus)'; Write-TaskLog 'Réinstallé par-dessus l''installation existante.' 'OK' }
+    elseif ($stop) {
+        $state = 'fail'
+        Write-TaskLog $(if ($Sync.Cancel) { 'Interrompu avant la désinstallation : logiciel laissé en place.' } else { "Non réinstallé, laissé en place : $($src.Why)." }) $(if ($Sync.Cancel) { 'WARN' } else { 'ERROR' })
+    }
     elseif ($rc -ne 0) {
         $state = 'fail'
-        Write-TaskLog ('Désinstallation en échec : code {0} (0x{0:X8}){1}.' -f $rc, $(if ($re) { ', logiciel non réinstallé' } else { '' })) 'WARN'
+        # réinstallation arrêtée ou en échec pendant la désinstallation : logiciel peut-être déjà retiré
+        if ($re -and (Test-SoftPresent "$($X.LocalId)") -eq $false) { $lost = $true; Write-TaskLog ('Désinstallé, mais pas réinstallé. {0}' -f (& $left)) 'ERROR' }
+        elseif ($Sync.Cancel) { Write-TaskLog 'Interrompu pendant la désinstallation.' 'WARN' }
+        else { Write-TaskLog ('Désinstallation en échec : code {0} (0x{0:X8}){1}.' -f $rc, $(if ($re) { ', logiciel non réinstallé' } else { '' })) 'ERROR' }
     } elseif (-not $re) {
         # contrôle : logiciel encore inventorié par winget (désinstalleur de l'éditeur ouvert à part, installation pour un
         # autre compte...) = signalé, ligne gardée ; absent = ligne retirée de la liste dès la fin de la tâche
-        $still = $false
-        try { Import-Module Microsoft.WinGet.Client -ErrorAction Stop; $still = @(Get-WinGetPackage -Id "$($X.LocalId)" -MatchOption Equals -ErrorAction Stop).Count -gt 0 } catch { Write-Ignored 'Contrôle après désinstallation' $_ }
+        $still = [bool](Test-SoftPresent "$($X.LocalId)")
         if ($still) { $note = 'encore présent'; Write-TaskLog 'Désinstallation lancée (code 0), mais le logiciel est toujours inventorié : terminer son désinstalleur s''il est ouvert, ou le désinstaller depuis Paramètres > Applications.' 'WARN' }
         else { $note = 'désinstallé'; Set-SoftItem $id @{ Removed = $true }; Write-TaskLog 'Désinstallé (absent de l''inventaire).' 'OK' }
     } else {
         Write-TaskLog 'Désinstallé, réinstallation...'
-        $pkg = "$id"; $src = @()
-        if ($X.Pfn) {
-            $pkg = ''
-            try {
-                $u = 'https://displaycatalog.mp.microsoft.com/v7.0/products/lookup?alternateId=PackageFamilyName&value={0}&market=FR&languages=fr-FR&fieldsTemplate=Details' -f [uri]::EscapeDataString("$($X.Pfn)")
-                $pkg = "$(@((Invoke-RestMethod -Uri $u -TimeoutSec 10 -UseBasicParsing -ErrorAction Stop).Products)[0].ProductId)"
-            } catch { Write-Ignored 'Microsoft Store (identifiant du produit)' $_ }
-            $src = @('-s', 'msstore')
-        }
-        if (-not $pkg) { $rc = -1; $state = 'fail'; $lost = $true; Write-TaskLog 'Désinstallé, mais réinstallation impossible : application introuvable dans le catalogue du Microsoft Store.' 'ERROR' }
-        else {
-            $rc = & $run (@('install', '-e', '--id', $pkg) + $src + @('--accept-package-agreements') + $common) 'réinstallation'
-            if ($rc -eq 0) {
-                $now = ''
-                if (-not $X.Pfn) { try { Import-Module Microsoft.WinGet.Client -ErrorAction Stop; $now = "$(@(Get-WinGetPackage -Id $pkg -MatchOption Equals -ErrorAction Stop)[0].InstalledVersion)" } catch { Write-Ignored 'Version réinstallée' $_ } }
-                $note = $(if ($now) { "réinstallé ($now)" } else { 'réinstallé' }); Write-TaskLog ('Réinstallé{0}.' -f $(if ($now) { " (version $now)" } else { '' })) 'OK'
-            } else {
-                $state = 'fail'; $lost = $true
-                Write-TaskLog ('Désinstallé, mais réinstallation en échec : code {0} (0x{0:X8}). Logiciel absent du poste : le réinstaller manuellement.' -f $rc) 'ERROR'
-            }
+        $pkg = $src.Pkg
+        $rc = ConvertTo-SoftRc (& $run (@('install', '-e', '--id', $pkg) + $src.Src + @('--accept-package-agreements') + $common) 'réinstallation')
+        if ($rc -eq 0) {
+            $now = ''
+            if (-not $X.Pfn) { try { Import-Module Microsoft.WinGet.Client -ErrorAction Stop; $now = "$(@(Get-WinGetPackage -Id $pkg -MatchOption Equals -ErrorAction Stop)[0].InstalledVersion)" } catch { Write-Ignored 'Version réinstallée' $_ } }
+            $note = $(if ($now) { "réinstallé ($now)" } else { 'réinstallé' }); Write-TaskLog ('Réinstallé{0}.' -f $(if ($now) { " (version $now)" } else { '' })) 'OK'
+        } else {
+            $state = 'fail'; $lost = $true
+            Write-TaskLog ('Désinstallé, mais réinstallation {0}. {1}' -f $(if ($Sync.Cancel) { 'interrompue' } else { 'en échec (code 0x{0:X8})' -f $rc }), (& $left)) 'ERROR'
         }
     }
+    # installeur téléchargé avant : gardé seulement si le logiciel n'a pas pu être réinstallé
+    if ($src -and $src.Dir -and -not $lost) { try { [_OlivM.SafeFs]::RemoveTree($src.Dir) } catch { Write-Ignored 'Installeur de réinstallation' $_ } }
     # version réinstallée (Now) reportée dans la liste ; désinstallé sans réinstallation : retiré de la liste (Removed)
     if ($state -eq 'ok') { $Sync.SoftRun.Ok++; Set-SoftItem $id @{ State = 'ok'; Note = $note; NoteBrush = $(if ($note -eq 'encore présent') { 'WarnFgBrush' } else { 'OkFgBrush' }); Phase = ''; Pct = 100; End = [DateTime]::Now; Now = "$now" } }
     else { $Sync.SoftRun.Fail++; Set-SoftItem $id @{ State = 'fail'; Code = $rc; End = [DateTime]::Now; Removed = [bool]$lost } }
@@ -248,6 +294,7 @@ function Invoke-SoftRemoveItem($X, $Wg) {
 # programmes qui bloquent le logiciel, juste avant son installeur : processus du même nom que le logiciel, puis tout
 # processus qui a un fichier du dossier d'installation ouvert ou chargé (exe, DLL) d'après le gestionnaire de redémarrage
 # de Windows (400 fichiers au plus)
+function Get-SoftBinary([string]$Dir) { Get-ChildItem -LiteralPath $Dir -Depth 1 -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.exe', '.dll' } | Select-Object -First 400 | ForEach-Object { $_.FullName } }
 function Find-SoftLocker($Lock) {
     $it = $Sync.SoftRun.Items["$($Sync.SoftRun.Cur)"]; $it.Phase = 'recherche des programmes ouverts'
     $found = @{}; $base = "$($Lock.Base)"
@@ -269,7 +316,9 @@ function Find-SoftLocker($Lock) {
     #    tourner plusieurs minutes sans rien fermer)
     if ($dirs.Count) {
         try {
-            $files = @(foreach ($d in $dirs) { Get-ChildItem -LiteralPath $d -Depth 1 -File -Force -Include '*.exe', '*.dll' -ErrorAction SilentlyContinue | Select-Object -First 400 | ForEach-Object { $_.FullName } })
+            # -Include est sans effet avec -LiteralPath sous Windows PowerShell 5.1 : filtre sur l'extension (avant : les 400
+            # fichiers étaient pris au hasard, documents et images compris, sans les DLL cherchées)
+            $files = @(foreach ($d in $dirs) { Get-SoftBinary $d })
             if ($files.Count) {
                 $dll = @{}
                 foreach ($lp in @([_OlivM.FileLock]::Lockers([string[]]$files))) {
@@ -442,10 +491,32 @@ function Stop-PackageProcess([string]$Pfn) {
     if ($n) { Start-Sleep -Seconds 2 }
     $n
 }
+# codes winget de réussite à redémarrage (0x8A150109 : redémarrer pour terminer, 0x8A15010B : redémarrage lancé par
+# l'installeur) ramenés à 0, pour une installation, une désinstallation ou une réinstallation (avant : désinstallation réussie
+# relancée en interactif puis dite en échec)
+function ConvertTo-SoftRc($Rc) {
+    if ($Rc -notin -1978334967, -1978334965) { return $Rc }
+    Write-TaskLog ('Terminé : redémarrage du poste nécessaire (code winget 0x{0:X8}).' -f $Rc) 'WARN'
+    $Sync.SoftRun.Reboot = $true
+    0
+}
+# logiciel encore inventorié par winget ; $null si l'inventaire est illisible
+function Test-SoftPresent([string]$LocalId) {
+    try { Import-Module Microsoft.WinGet.Client -ErrorAction Stop; @(Get-WinGetPackage -Id $LocalId -MatchOption Equals -ErrorAction Stop).Count -gt 0 } catch { Write-Ignored 'Contrôle après désinstallation' $_; $null }
+}
 # Installation d'applications du catalogue (onglet Applications) : même moteur que les mises à jour (winget install)
 function Invoke-Task_AppInstall { Invoke-Task_SoftUpgrade }
+# bilan de fin par sorte d'action : installations et mises à jour, réinstallations, désinstallations. Avant : « 0/1 logiciel
+# mis à jour » après une désinstallation réussie, comptée comme une mise à jour manquée
+function Get-SoftRunBalance($List, $Items) {
+    foreach ($k in @(@('install', 'installé', 'installés'), @('up', 'mis à jour', 'mis à jour'), @('reinstall', 'réinstallé', 'réinstallés'), @('uninstall', 'désinstallé', 'désinstallés'))) {
+        $l = @($List | Where-Object { $_ -and $(if ($_.Mode -eq 'reinstall') { 'reinstall' } elseif ($_.Mode) { 'uninstall' } elseif ($_.Install) { 'install' } else { 'up' }) -eq $k[0] }); if (-not $l.Count) { continue }
+        $ok = @($l | Where-Object { $it = $Items["$($_.Id)"]; $it -and "$($it.State)" -in 'ok', 'pend' -and "$($it.Note)" -ne 'encore présent' }).Count
+        @{ Text = '{0}/{1} {2} {3}.' -f $ok, $l.Count, (Get-Plural $l.Count 'logiciel' 'logiciels'), (Get-Plural $l.Count $k[1] $k[2]); Level = $(if ($ok -eq $l.Count) { 'OK' } else { 'WARN' }) }
+    }
+}
 function Invoke-Task_SoftUpgrade {
-    $list = @($Sync.Params.Soft); $ok = 0; $i = 0; $reboot = $false
+    $list = @($Sync.Params.Soft); $ok = 0; $i = 0
     $Sync.SoftSkip = [hashtable]::Synchronized(@{})
     $Sync.SoftRun = [hashtable]::Synchronized(@{ Count = $list.Count; Index = 0; Cur = ''; Ok = 0; Fail = 0; Items = [hashtable]::Synchronized(@{}) })
     foreach ($x in $list) { $Sync.SoftRun.Items["$($x.Id)"] = [hashtable]::Synchronized(@{ State = 'wait'; Phase = ''; Pct = -1; Code = 0; Name = "$($x.Name)"; From = "$($x.From)"; To = "$($x.To)"; End = $null; Out = [Collections.ArrayList]::Synchronized([Collections.ArrayList]::new()) }) }
@@ -479,7 +550,7 @@ function Invoke-Task_SoftUpgrade {
             $Sync.SoftRun.Fail++; Set-SoftItem "$($x.Id)" @{ State = 'fail'; Phase = 'winget introuvable'; Pct = -1; End = [DateTime]::Now }
             continue
         }
-        if ($x.Lock) { $cl = @(Find-SoftLocker $x.Lock); if ($cl.Count) { Close-SoftProc $cl } }
+        if ($x.Lock -and $x.Mode -ne 'reinstall') { $cl = @(Find-SoftLocker $x.Lock); if ($cl.Count) { Close-SoftProc $cl } }
         if ($x.Mode) { Invoke-SoftRemoveItem $x $wg; continue }
         # rattaché par correspondance de nom : winget ne le connaît pas comme installé, « install » pose la nouvelle version par-dessus ;
         # version installée illisible (Battle.net...) : « upgrade » ne peut pas comparer, dernière version posée par-dessus (--force)
@@ -528,8 +599,8 @@ function Invoke-Task_SoftUpgrade {
         }
         # codes winget de réussite à redémarrage (0x8A150109 : redémarrer pour terminer, 0x8A15010B : redémarrage lancé par
         # l'installeur) et d'application déjà installée (0x8A150061, installation depuis le catalogue) : comptés en échec avant
-        if ($rc -in -1978334967, -1978334965) { $reboot = $true; Write-TaskLog ('Installé : redémarrage du poste nécessaire pour terminer (code winget 0x{0:X8}).' -f $rc) 'WARN'; $rc = 0 }
-        elseif ($rc -eq -1978335135 -and $x.Install) { Write-TaskLog 'Déjà installé sur ce poste (0x8A150061) : rien à faire.' 'OK'; $rc = 0 }
+        $rc = ConvertTo-SoftRc $rc
+        if ($rc -eq -1978335135 -and $x.Install) { Write-TaskLog 'Déjà installé sur ce poste (0x8A150061) : rien à faire.' 'OK'; $rc = 0 }
         $good = $rc -eq 0
         # installeur terminé sans erreur : version réellement installée relue (certains logiciels, Discord, EA app...,
         # ne changent de version qu'au prochain lancement, ou s'installent pour un autre compte que celui de l'utilisateur)
@@ -560,7 +631,7 @@ function Invoke-Task_SoftUpgrade {
         else {
             $Sync.SoftRun.Fail++
             Set-SoftItem $id @{ State = 'fail'; Code = $rc; End = [DateTime]::Now }
-            Write-TaskLog ('Échec : code de retour {0} (0x{0:X8}).' -f $rc) 'WARN'
+            Write-TaskLog ('Échec : code de retour {0} (0x{0:X8}).' -f $rc) 'ERROR'
         }
         # historique des mises à jour faites par l'application (une ligne JSON par logiciel), affiché dans la fenêtre Logiciels
         try {
@@ -571,11 +642,11 @@ function Invoke-Task_SoftUpgrade {
             [_OlivM.SharedFile]::AppendText((Join-Path $Sync.LogRoot '_etat\logiciels-historique.jsonl'), $hl + [Environment]::NewLine)
         } catch { Write-Ignored 'Historique des mises à jour de logiciels' $_ }
     }
-    if ($list.Count) { Write-TaskLog ('winget : {0}/{1} {2}.' -f $ok, $list.Count, (Get-Plural $list.Count 'logiciel mis à jour' 'logiciels mis à jour')) $(if ($ok -eq $list.Count) { 'OK' } else { 'WARN' }) }
+    foreach ($b in @(Get-SoftRunBalance $list $Sync.SoftRun.Items)) { Write-TaskLog $b.Text $b.Level }
     if ($stl.Count -and -not $Sync.Cancel) { $Sync.SoftRun.Cur = ''; Invoke-StoreUpdate $stl (100 * $list.Count / $nAll) 100 }
     elseif ($stl.Count) { foreach ($y in $stl) { Set-SoftItem "$($y.Id)" @{ State = 'skip' } } }
     $Sync.TaskPct = 100; $Sync.SoftRun.Cur = ''
-    if ($reboot) { Write-TaskLog 'Redémarrage du poste demandé par au moins un installeur.' 'WARN' }
+    if ($Sync.SoftRun.Reboot) { Write-TaskLog 'Redémarrage du poste demandé par au moins un installeur.' 'WARN' }
     if ($ok) { Repair-BrokenShortcut }
 }
 
@@ -718,9 +789,10 @@ function Invoke-Task_Clean {
             if ($it.Pre) { & $it.Pre }
             if ($it.Clean) {
                 # outil de Windows (points de restauration, pilotes, Windows.old...) : espace libéré mesuré sur le volume
-                $fb = Get-FreeSpace
+                # $script:ClearLeft : éléments que Windows a refusé de supprimer, comptés par l'action (avant : « fait » quand même)
+                $fb = Get-FreeSpace; $script:ClearLeft = 0
                 & $it.Clean
-                $e.Freed = [math]::Max([double]0, (Get-FreeSpace) - $fb); $e.Approx = $true
+                $e.Freed = [math]::Max([double]0, (Get-FreeSpace) - $fb); $e.Approx = $true; $e.Left = [int]$script:ClearLeft
             } else {
                 $g = [double]0; $script:ClearLeft = 0; $script:ClearRecent = 0
                 # Temp : fichiers de moins de 24 h gardés (installation en attente de redémarrage, pièce jointe ouverte...)
@@ -791,8 +863,46 @@ function Get-BkPathRefusal([string]$Path, [string]$Prof) {
     $null
 }
 function Test-BkStop { [bool]($Sync.Cancel -or $Sync.Aborted) }
+# dernière copie : fichiers non copiés (chemins)
+$BkCopy = @{ Miss = @() }
+# chemins cités par les lignes d'erreur de robocopy (« ERREUR 32 (0x00000020) Copie du fichier C:\... »), sans doublon ;
+# fichier copié au 2e essai (même taille à l'arrivée) : retiré
+function Get-RoboMiss([string]$Text, [string]$Src, [string]$Dst) {
+    $l = [Collections.Generic.List[string]]::new(); $s = $Src.TrimEnd('\')
+    foreach ($m in [regex]::Matches($Text, '(?m)\(0x[0-9A-Fa-f]{8}\).*?((?:[A-Za-z]:\\|\\\\)[^\r\n]+)')) {
+        $p = $m.Groups[1].Value.Trim(); if ($l.Contains($p)) { continue }
+        if ($p.StartsWith("$s\", [StringComparison]::OrdinalIgnoreCase)) {
+            $t = $Dst.TrimEnd('\') + $p.Substring($s.Length)
+            try { if ([IO.File]::Exists($p) -and [IO.File]::Exists($t) -and [IO.FileInfo]::new($p).Length -eq [IO.FileInfo]::new($t).Length) { continue } } catch { $null = $_ }
+        }
+        $l.Add($p)
+    }
+    , $l.ToArray()
+}
+# élément incomplet de la sauvegarde, dit à l'utilisateur à la fin et avant la restauration
+function Get-BkMissText([string]$Name, [string[]]$Files) {
+    $n = @($Files | Where-Object { $_ })
+    if (-not $n.Count) { return "$Name : copie incomplète" }
+    $t = (@($n | Select-Object -First 3 | ForEach-Object { [IO.Path]::GetFileName($_.TrimEnd('\')) }) -join ', ') + $(if ($n.Count -gt 3) { '...' } else { '' })
+    '{0} : {1} {2} ({3})' -f $Name, $n.Count, $(if ($n.Count -gt 1) { 'fichiers non copiés' } else { 'fichier non copié' }), $t
+}
+function Test-BkAny([string]$Dir) { try { [IO.Directory]::Exists($Dir) -and @([IO.Directory]::EnumerateFileSystemEntries($Dir) | Select-Object -First 1).Count -gt 0 } catch { $false } }
+# fichiers de 4 Go et plus d'un dossier (refusés par une clé en FAT32), jonctions non suivies
+function Get-BkBigFile([string]$Dir) {
+    $l = [Collections.Generic.List[string]]::new(); $st = [Collections.Generic.Stack[string]]::new(); $st.Push($Dir)
+    while ($st.Count) {
+        try {
+            foreach ($f in [IO.DirectoryInfo]::new($st.Pop()).EnumerateFileSystemInfos()) {
+                if ($f.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+                if ($f -is [IO.DirectoryInfo]) { $st.Push($f.FullName) } elseif ($f.Length -ge 4GB) { $l.Add($f.FullName) }
+            }
+        } catch { $null = $_ }
+    }
+    , $l.ToArray()
+}
 # robocopy : $Files vide = dossier entier (/E) ; code < 8 = réussite (fichiers copiés ou déjà identiques)
 function Copy-Robo([string]$Src, [string]$Dst, [string[]]$Files = @(), [string[]]$Exclude = @(), [string[]]$ExcludeDir = @(), [string[]]$Extra = @()) {
+    $BkCopy.Miss = @()
     if (Test-BkStop) { return $false }
     $a = @("`"$($Src.TrimEnd('\'))`"", "`"$($Dst.TrimEnd('\'))`"") + @($Files | ForEach-Object { "`"$_`"" })
     if (-not $Files.Count) { $a += '/E' }
@@ -802,9 +912,17 @@ function Copy-Robo([string]$Src, [string]$Dst, [string[]]$Files = @(), [string[]
     $a += '/COPY:DAT', '/DCOPY:DAT', '/XJ', '/R:1', '/W:1', '/NP', '/NFL', '/NDL', '/NJH', '/NJS'
     $psi = [Diagnostics.ProcessStartInfo]::new((Join-Path $env:windir 'System32\robocopy.exe'), ($a -join ' '))
     $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true
+    $psi.StandardOutputEncoding = [Text.Encoding]::GetEncoding([Globalization.CultureInfo]::CurrentCulture.TextInfo.OEMCodePage)
     $p = [Diagnostics.Process]::Start($psi); $Sync.ChildPid = $p.Id; $Sync.ChildName = 'ROBOCOPY'
-    try { [void]$p.StandardOutput.ReadToEnd(); $p.WaitForExit() } finally { $Sync.ChildPid = $null; $Sync.ChildName = $null }
-    if ($p.ExitCode -ge 8) { Write-TaskLog ('Copie incomplète (robocopy {0}) : {1}' -f $p.ExitCode, $Src) 'WARN'; return $false }
+    try { $txt = $p.StandardOutput.ReadToEnd(); $p.WaitForExit() } finally { $Sync.ChildPid = $null; $Sync.ChildName = $null }
+    # copie arrêtée par l'utilisateur : le code d'un processus tué (1) passait pour une réussite
+    if (Test-BkStop) { return $false }
+    if ($p.ExitCode -ge 8) {
+        $BkCopy.Miss = Get-RoboMiss $txt $Src $Dst
+        Write-TaskLog ('Copie incomplète (robocopy {0}) : {1}' -f $p.ExitCode, $Src) 'WARN'
+        foreach ($f in @($BkCopy.Miss | Select-Object -First 20)) { Write-TaskLog "Non copié : $f" 'WARN' }
+        return $false
+    }
     $true
 }
 # navigateurs et Outlook de l'utilisateur fermés avant la copie (fichiers verrouillés sinon)
@@ -853,14 +971,15 @@ function Get-BkSize([string]$Dir) {
     @($s, $big)
 }
 function Invoke-Task_CfgBackup {
-    $q = $Sync.Params.Cfg; $prof = "$($Sync.UserProfile)"; $parts = @($q.Parts); $sid = "$($q.Sid)"; $Sync.CfgDone = $null
+    $q = $Sync.Params.Cfg; $prof = "$($Sync.UserProfile)"; $parts = @($q.Parts); $sid = "$($q.Sid)"; $Sync.CfgDone = $null; $Sync.CfgMiss = @(); $Sync.CfgStop = $false
+    $miss = [Collections.Generic.List[string]]::new()
     # dossier donné tel quel (déploiement sur la clé) ou dossier daté créé dans la destination choisie
     $dst = $(if ($q.Exact) { $q.Dest } else { Join-Path $q.Dest ('Sauvegarde_{0}_{1:yyyyMMdd-HHmm}' -f $env:COMPUTERNAME, (Get-Date)) })
     [void][IO.Directory]::CreateDirectory($dst)
     Write-TaskLog "Sauvegarde de la configuration de $($Sync.UserName) ($prof) dans $dst"
     $man = [ordered]@{ Application = 'Oliv_Maintenance'; Type = 'Sauvegarde'; Version = "$($q.Version)"; Date = (Get-Date).ToString('o'); Poste = $env:COMPUTERNAME; Compte = "$($Sync.UserName)"; Profil = $prof
         Parties = $parts; Reglages = $q.Reglages; Interface = $q.Interface; OngletsMasques = @($q.OngletsMasques); CartesMasquees = @($q.CartesMasquees)
-        Applications = @($q.Apps); AutresApplications = @($q.Others); Manuels = @(); Navigateurs = @(); Pst = @(); AppData = @(); Dossiers = @(); Wifi = 0 }
+        Applications = @($q.Apps); AutresApplications = @($q.Others); Manuels = @(); Navigateurs = @(); Pst = @(); AppData = @(); Dossiers = @(); Wifi = 0; Manquants = @() }
     $files = @($parts | Where-Object { $_ -in 'Browsers', 'Wifi', 'Printers', 'Pst', 'AppData', 'Folders' })
     $steps = [math]::Max(1, $files.Count); $i = 0; $ko = 0
     # dossiers personnels : taille contrôlée avant la copie (espace libre de la destination, fichiers de plus de 4 Go en FAT32)
@@ -870,7 +989,7 @@ function Invoke-Task_CfgBackup {
         foreach ($k in @($q.Folders)) { $p = Get-BkFolderPath $sid $prof $k; if (Get-BkPathRefusal $p $prof) { continue }; $r = Get-BkSize $p; $tot += $r[0]; if ($r[1] -ge 4GB) { $big += $BkFolders[$k][0] } }
         $free = [double]0; try { $free = [double]([IO.DriveInfo]::new([IO.Path]::GetPathRoot($dst))).AvailableFreeSpace } catch { $null = $_ }
         Write-TaskLog ('Dossiers personnels : {0} à copier, {1} libres sur la destination.' -f (Format-Size $tot), (Format-Size $free))
-        if ($free -and $tot -gt $free - 200MB) { Write-TaskLog 'Espace insuffisant sur la destination : dossiers personnels non copiés (choisir moins de dossiers ou une autre destination).' 'ERROR'; $parts = @($parts | Where-Object { $_ -ne 'Folders' }); $ko++ }
+        if ($free -and $tot -gt $free - 200MB) { Write-TaskLog 'Espace insuffisant sur la destination : dossiers personnels non copiés (choisir moins de dossiers ou une autre destination).' 'ERROR'; $parts = @($parts | Where-Object { $_ -ne 'Folders' }); $ko++; $miss.Add('Dossiers personnels : rien n''a été copié, pas assez de place') }
         if ($fsys -eq 'FAT32' -and $big.Count) { Write-TaskLog ('Destination en FAT32 (clé USB) : fichiers de plus de 4 Go non copiés dans {0}.' -f ($big -join ', ')) 'WARN' }
     }
     if ($parts -contains 'Browsers' -or $parts -contains 'Pst') { Close-BkProc (@($BkBrowsers.Values | ForEach-Object { $_.Proc }) + 'OUTLOOK') }
@@ -885,19 +1004,21 @@ function Invoke-Task_CfgBackup {
                 foreach ($b in $BkBrowsers.Keys) {
                     $src = Join-Path $prof $BkBrowsers[$b].Dir
                     if (-not [IO.Directory]::Exists($src)) { continue }
-                    $why = Get-BkPathRefusal $src $prof; if ($why) { Write-TaskLog "$b non sauvegardé : $why." 'WARN'; $ko++; continue }
+                    $why = Get-BkPathRefusal $src $prof; if ($why) { Write-TaskLog "$b non sauvegardé : $why." 'WARN'; $ko++; $miss.Add("$b : non sauvegardé"); continue }
                     $to = Join-Path $dst "Navigateurs\$b"
                     if ($b -eq 'Firefox') { $ok = Copy-Robo $src $to @() @('parent.lock') @('cache2', 'startupCache', 'crashes', 'minidumps') }
-                    elseif ($b -eq 'Opera') { $ok = Copy-Robo $src $to $BkChromiumFiles }
                     else {
-                        $ok = Copy-Robo $src $to @('Local State')
+                        # Opera : profil à la racine (anciennes versions) ou dans Default comme les autres
+                        $bad = @(); $ok = Copy-Robo $src $to (@('Local State') + $(if ($b -eq 'Opera') { $BkChromiumFiles } else { @() })); $bad += $BkCopy.Miss
                         foreach ($pd in @([IO.Directory]::GetDirectories($src) | Where-Object { [IO.Path]::GetFileName($_) -match '^(Default|Profile \d+)$' })) {
-                            $ok = (Copy-Robo $pd (Join-Path $to ([IO.Path]::GetFileName($pd))) $BkChromiumFiles) -and $ok
+                            $ok = (Copy-Robo $pd (Join-Path $to ([IO.Path]::GetFileName($pd))) $BkChromiumFiles) -and $ok; $bad += $BkCopy.Miss
                         }
+                        $BkCopy.Miss = $bad
                     }
                     $seen++
-                    # inscrit au manifeste seulement si la copie est complète (sinon la restauration recopiait un profil partiel)
-                    if ($ok) { $man.Navigateurs += $b; Write-TaskLog "$b : sauvegardé." 'OK' } else { $ko++ }
+                    # copie partielle inscrite aussi (avant : un seul fichier verrouillé et rien n'était restauré), et signalée
+                    if ($ok) { $man.Navigateurs += $b; Write-TaskLog "$b : sauvegardé." 'OK' }
+                    else { $ko++; $miss.Add((Get-BkMissText $b $BkCopy.Miss)); if (Test-BkAny $to) { $man.Navigateurs += $b } }
                 }
                 if (-not $seen) { Write-TaskLog 'Aucun navigateur pris en charge (Chrome, Edge, Brave, Opera, Vivaldi, Firefox) dans ce profil.' }
             }
@@ -917,7 +1038,7 @@ function Invoke-Task_CfgBackup {
                 $brm = Join-Path $env:windir 'System32\spool\tools\PrintBrm.exe'
                 if ([IO.File]::Exists($brm)) {
                     $rc = Invoke-Native $brm @('-B', '-F', "`"$(Join-Path $to 'imprimantes.printerExport')`"")
-                    if ($rc -ne 0) { Write-TaskLog "PrintBrm : code $rc (files et pilotes locaux non sauvegardés)." 'WARN'; $ko++ } else { Write-TaskLog 'Imprimantes, pilotes et ports sauvegardés (PrintBrm).' 'OK' }
+                    if ($rc -ne 0) { Write-TaskLog "PrintBrm : code $rc (files et pilotes locaux non sauvegardés)." 'WARN'; $ko++; $miss.Add('Imprimantes : pilotes et files d''attente non sauvegardés') } else { Write-TaskLog 'Imprimantes, pilotes et ports sauvegardés (PrintBrm).' 'OK' }
                 } else { Write-TaskLog 'PrintBrm absent : files et pilotes locaux non sauvegardés.' 'WARN' }
             }
             'Pst' {
@@ -925,8 +1046,8 @@ function Invoke-Task_CfgBackup {
                 $n = 0
                 foreach ($f in @(Get-BkPst $sid $prof)) {
                     $n++; $to = Join-Path $dst "PST\$n"
-                    if ($fsys -eq 'FAT32' -and [IO.FileInfo]::new($f).Length -ge 4GB) { Write-TaskLog ('{0} : plus de 4 Go, impossible sur une clé FAT32.' -f $f) 'WARN'; $ko++; continue }
-                    if (Copy-Robo ([IO.Path]::GetDirectoryName($f)) $to @([IO.Path]::GetFileName($f))) { $man.Pst += @{ N = $n; Chemin = $f }; Write-TaskLog ('{0} ({1:N0} Mo) : sauvegardé.' -f $f, ([IO.FileInfo]::new($f).Length / 1MB)) 'OK' } else { $ko++ }
+                    if ($fsys -eq 'FAT32' -and [IO.FileInfo]::new($f).Length -ge 4GB) { Write-TaskLog ('{0} : plus de 4 Go, impossible sur une clé FAT32.' -f $f) 'WARN'; $ko++; $miss.Add(('{0} : plus de 4 Go, impossible sur cette clé (FAT32)' -f [IO.Path]::GetFileName($f))); continue }
+                    if (Copy-Robo ([IO.Path]::GetDirectoryName($f)) $to @([IO.Path]::GetFileName($f))) { $man.Pst += @{ N = $n; Chemin = $f }; Write-TaskLog ('{0} ({1:N0} Mo) : sauvegardé.' -f $f, ([IO.FileInfo]::new($f).Length / 1MB)) 'OK' } else { $ko++; $miss.Add(('{0} : non sauvegardé' -f [IO.Path]::GetFileName($f))) }
                 }
                 if (-not $n) { Write-TaskLog 'Aucun PST pour ce compte.' }
             }
@@ -934,8 +1055,9 @@ function Invoke-Task_CfgBackup {
                 Write-TaskLog '--- Identifiants Windows, coffre, signatures Outlook' 'STEP'
                 foreach ($r in $BkAppData) {
                     $src = Join-Path $prof $r; if (-not [IO.Directory]::Exists($src)) { continue }
-                    $why = Get-BkPathRefusal $src $prof; if ($why) { Write-TaskLog "$r non sauvegardé : $why." 'WARN'; $ko++; continue }
-                    if (Copy-Robo $src (Join-Path $dst $r)) { $man.AppData += $r; Write-TaskLog "$r : sauvegardé." 'OK' } else { $ko++ }
+                    $why = Get-BkPathRefusal $src $prof; if ($why) { Write-TaskLog "$r non sauvegardé : $why." 'WARN'; $ko++; $miss.Add("Identifiants et signatures ($(Split-Path $r -Leaf)) : non sauvegardés"); continue }
+                    if (Copy-Robo $src (Join-Path $dst $r)) { $man.AppData += $r; Write-TaskLog "$r : sauvegardé." 'OK' }
+                    else { $ko++; $miss.Add((Get-BkMissText "Identifiants et signatures ($(Split-Path $r -Leaf))" $BkCopy.Miss)); if (Test-BkAny (Join-Path $dst $r)) { $man.AppData += $r } }
                 }
             }
             'Folders' {
@@ -944,11 +1066,18 @@ function Invoke-Task_CfgBackup {
                     if (Test-BkStop) { break }
                     $src = Get-BkFolderPath $sid $prof $k
                     if (-not [IO.Directory]::Exists($src)) { Write-TaskLog "$($BkFolders[$k][0]) : dossier absent ($src)." 'INFO'; continue }
-                    $why = Get-BkPathRefusal $src $prof; if ($why) { Write-TaskLog "$($BkFolders[$k][0]) non sauvegardé : $why." 'WARN'; $ko++; continue }
+                    $why = Get-BkPathRefusal $src $prof; if ($why) { Write-TaskLog "$($BkFolders[$k][0]) non sauvegardé : $why." 'WARN'; $ko++; $miss.Add("$($BkFolders[$k][0]) : non sauvegardé"); continue }
                     # fichiers OneDrive non téléchargés (attribut hors connexion) : robocopy les télécharge ; signalé
                     if ($src -match '(?i)\\OneDrive') { Write-TaskLog "$($BkFolders[$k][0]) est dans OneDrive : les fichiers en ligne seulement sont téléchargés pendant la copie." 'INFO' }
-                    $ok = Copy-Robo $src (Join-Path $dst "Dossiers\$k") @() @('desktop.ini', 'Thumbs.db') @() $(if ($fsys -eq 'FAT32') { @('/MAX:4294967295') } else { @() })
-                    if ($ok) { $man.Dossiers += $k; Write-TaskLog ('{0} : sauvegardé ({1}).' -f $BkFolders[$k][0], $src) 'OK' } else { $ko++ }
+                    # dossier de la sauvegarde lui-même exclu (destination rangée dans un dossier sauvegardé : copie sans fin)
+                    $to = Join-Path $dst "Dossiers\$k"; $fat = $fsys -eq 'FAT32'
+                    $bigs = $(if ($fat) { Get-BkBigFile $src } else { @() })
+                    $ok = Copy-Robo $src $to @() @('desktop.ini', 'Thumbs.db') @($dst) $(if ($fat) { @('/MAX:4294967295') } else { @() })
+                    $bad = @($BkCopy.Miss) + @($bigs)
+                    foreach ($f in @($bigs)) { Write-TaskLog "Non copié (plus de 4 Go, impossible sur cette clé en FAT32) : $f" 'WARN' }
+                    if ($ok -and -not @($bigs).Count) { $man.Dossiers += $k; Write-TaskLog ('{0} : sauvegardé ({1}).' -f $BkFolders[$k][0], $src) 'OK' }
+                    # copie partielle inscrite au manifeste : ce qui est copié sera restauré, ce qui manque est nommé
+                    else { $ko++; $miss.Add((Get-BkMissText $BkFolders[$k][0] $bad)); if ($ok -or (Test-BkAny $to)) { $man.Dossiers += $k } }
                 }
             }
         }
@@ -959,12 +1088,12 @@ function Invoke-Task_CfgBackup {
         $mi++; $f = $(if (-not $m.Install) { '' } elseif ("$($m.Msi)") { "$($m.Msi)" } elseif ("$($m.File)") { "$($m.File)" } else { '' })
         $e = [ordered]@{ Name = "$($m.Name)"; Fichier = ''; Url = $(if ($m.Install) { "$($m.Url)" } else { '' }); Site = "$($m.Site)" }
         if ($f) {
-            if (-not [IO.File]::Exists($f)) { Write-TaskLog "$($m.Name) : installeur introuvable ($f)." 'WARN'; $ko++; $man.Manuels += $e; continue }
+            if (-not [IO.File]::Exists($f)) { Write-TaskLog "$($m.Name) : installeur introuvable ($f)." 'WARN'; $ko++; $miss.Add("$($m.Name) : installeur non joint"); $man.Manuels += $e; continue }
             # copie de C:\Windows\Installer : nom lisible (nom du logiciel), extension gardée
             $nm = $(if ("$($m.Msi)") { (("$($m.Name)" -replace '[\\/:*?"<>|]', '_').Trim() + '.msi') } else { [IO.Path]::GetFileName($f) })
             $rel = "Installeurs\$mi\$nm"; $to = Join-Path $dst $rel
             try { [void][IO.Directory]::CreateDirectory((Split-Path $to)); [IO.File]::Copy($f, $to, $true); $e.Fichier = $rel; Write-TaskLog ('{0} : installeur joint ({1}, {2}).' -f $m.Name, $nm, (Format-Size ([IO.FileInfo]::new($to).Length))) 'OK' }
-            catch { Write-TaskLog "$($m.Name) : copie de l'installeur impossible ($($_.Exception.Message))." 'WARN'; $ko++ }
+            catch { Write-TaskLog "$($m.Name) : copie de l'installeur impossible ($($_.Exception.Message))." 'WARN'; $ko++; $miss.Add("$($m.Name) : installeur non joint") }
         } elseif ($e.Url) { Write-TaskLog "$($m.Name) : lien de téléchargement gardé ($($e.Url))." 'OK' }
         else { Write-TaskLog ("$($m.Name) : pas d'installeur, listé dans le fichier affiché après la restauration" + $(if ($e.Site) { " (site de l'éditeur : $($e.Site))" } else { '' }) + '.') 'INFO' }
         $man.Manuels += $e
@@ -974,7 +1103,8 @@ function Invoke-Task_CfgBackup {
         try { [IO.File]::Copy("$($q.Exe)", (Join-Path $dst 'Oliv_Maintenance.exe'), $true); Write-TaskLog 'Oliv_Maintenance copiée avec la sauvegarde.' 'OK' } catch { Write-TaskLog "Copie de l'application : $($_.Exception.Message)" 'WARN'; $ko++ }
     }
     # parties réellement faites (dossiers personnels retirés faute de place) ; sauvegarde interrompue marquée
-    $man.Parties = @($parts); if (Test-BkStop) { $man.Interrompue = $true }
+    $man.Parties = @($parts); if (Test-BkStop) { $man.Interrompue = $true; $Sync.CfgStop = $true }
+    $man.Manquants = $miss.ToArray(); $Sync.CfgMiss = $miss.ToArray()
     ConvertTo-Json -InputObject $man -Depth 6 | Set-Content -LiteralPath (Join-Path $dst 'sauvegarde.json') -Encoding UTF8
     # liste lisible des applications (réinstallées automatiquement / à réinstaller à la main)
     $mn = @($man.Manuels | ForEach-Object { $_.Name })
@@ -994,8 +1124,36 @@ function Wait-Winget {
     while (-not (Test-BkStop) -and [DateTime]::Now -lt $lim) { $wg = Find-Winget; if ($wg) { Write-TaskLog 'winget disponible.' 'OK'; return $wg }; Start-Sleep -Seconds 10 }
     $null
 }
+# déploiement par la clé : marqué fait et sauvegarde retirée de C:\Oliv_Deploiement une fois tout remis en place sans erreur ;
+# sinon gardée, restauration reproposée au lancement suivant
+function Complete-CfgDeploy($Q, [int]$Ko) {
+    if (-not $Q.Deploy) { return }
+    $src = "$($Q.Src)"
+    if ($Ko -or (Test-BkStop)) { Write-TaskLog "Restauration incomplète : la copie de la sauvegarde reste dans $src et sera reproposée au prochain lancement. Elle peut contenir des mots de passe : la supprimer si elle ne sert plus." 'WARN'; return }
+    try {
+        Set-CfgDeployState $src { param($J) $J.Etat = 'fait' }
+        [_OlivM.SafeFs]::RemoveTree($src)
+        Write-TaskLog "Copie de la sauvegarde retirée du PC ($src) : elle contenait des mots de passe. L'originale reste sur la clé USB." 'OK'
+    } catch { Write-TaskLog "Copie de la sauvegarde non retirée ($src) : $($_.Exception.Message). La supprimer à la main." 'WARN' }
+}
+function Set-CfgDeployState([string]$Src, [scriptblock]$Change) {
+    $df = Join-Path (Split-Path $Src) 'deploiement.json'; if (-not [IO.File]::Exists($df)) { return }
+    $j = Get-Content -LiteralPath $df -Raw -Encoding UTF8 | ConvertFrom-Json; & $Change $j
+    [IO.File]::WriteAllText($df, (ConvertTo-Json -InputObject $j -Depth 4), [Text.UTF8Encoding]::new($false))
+}
+# partie remise en place sans erreur : dossiers à mots de passe retirés, partie notée faite (plus reproposée)
+function Remove-CfgSecretPart([string]$Src, [string]$Part) {
+    $d = @{ Browsers = 'Navigateurs'; Wifi = 'Wifi'; AppData = 'AppData' }[$Part]; if (-not $d) { return }
+    try {
+        Set-CfgDeployState $Src { param($J) $J | Add-Member -NotePropertyName Faits -NotePropertyValue @(@($J.Faits | Where-Object { $_ }) + $Part | Select-Object -Unique) -Force }
+        $p = Join-Path $Src $d; if ([IO.Directory]::Exists($p)) { [_OlivM.SafeFs]::RemoveTree($p) }
+    } catch { Write-TaskLog "Copie de la sauvegarde non retirée ($d) : $($_.Exception.Message). La supprimer à la main." 'WARN' }
+}
 function Invoke-Task_CfgRestore {
     $q = $Sync.Params.Cfg; $prof = "$($Sync.UserProfile)"; $src = $q.Src; $parts = @($q.Parts)
+    # en échec tant que la fin n'est pas atteinte : une erreur imprévue arrête la tâche ici, et CfgManual déclarait alors la
+    # restauration faite puis supprimait la copie de la sauvegarde
+    $Sync.CfgKo = 1
     $man = Get-Content -LiteralPath (Join-Path $src 'sauvegarde.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     Write-TaskLog ('Restauration de la sauvegarde de {0} ({1}, {2:dd/MM/yyyy HH:mm}) pour {3}' -f $man.Compte, $man.Poste, [DateTime]$man.Date, $Sync.UserName)
     $files = @($parts | Where-Object { $_ -in 'Browsers', 'Wifi', 'Printers', 'Pst', 'AppData', 'Folders' })
@@ -1003,7 +1161,7 @@ function Invoke-Task_CfgRestore {
     if ($parts -contains 'Browsers' -or $parts -contains 'Pst') { Close-BkProc (@($BkBrowsers.Values | ForEach-Object { $_.Proc }) + 'OUTLOOK') }
     foreach ($part in $files) {
         if (Test-BkStop) { break }
-        $i++; $Sync.TaskPct = [int](100 * ($i - 1) / $steps)
+        $ko0 = $ko; $i++; $Sync.TaskPct = [int](100 * ($i - 1) / $steps)
         switch ($part) {
             'Browsers' {
                 Write-TaskLog '--- Navigateurs' 'STEP'
@@ -1017,7 +1175,7 @@ function Invoke-Task_CfgRestore {
             'Wifi' {
                 Write-TaskLog '--- Réseaux Wi-Fi' 'STEP'
                 $n = 0
-                foreach ($f in @([IO.Directory]::GetFiles((Join-Path $src 'Wifi'), '*.xml'))) {
+                foreach ($f in @(if ([IO.Directory]::Exists((Join-Path $src 'Wifi'))) { [IO.Directory]::GetFiles((Join-Path $src 'Wifi'), '*.xml') })) {
                     $rc = Invoke-Native (Join-Path $env:windir 'System32\netsh.exe') @('wlan', 'add', 'profile', "filename=`"$f`"", 'user=all')
                     if ($rc -eq 0) { $n++ } else { $ko++ }
                 }
@@ -1048,7 +1206,7 @@ function Invoke-Task_CfgRestore {
                     $to = $(if ($old.StartsWith("$($man.Profil)\", [StringComparison]::OrdinalIgnoreCase)) { Join-Path $prof $old.Substring("$($man.Profil)".Length + 1) } else { Join-Path $prof "Documents\Fichiers Outlook\$nm" })
                     if (-not [_OlivM.SafeFs]::Under([_OlivM.SafeFs]::Norm($to), [_OlivM.SafeFs]::Norm($prof))) { Write-TaskLog "PST ignoré (hors du profil) : $old" 'WARN'; $ko++; continue }
                     # un PST déjà présent n'est jamais remplacé (il peut contenir des messages plus récents)
-                    if ([IO.File]::Exists($to)) { Write-TaskLog "$to : déjà présent, conservé (copie de la sauvegarde dans $from)." 'WARN'; continue }
+                    if ([IO.File]::Exists($to)) { Write-TaskLog "$to : déjà présent, conservé (celui de la sauvegarde : $(if ($q.Deploy) { "clé USB, dossier Sauvegarde\PST\$($p.N)" } else { $from }))." 'WARN'; continue }
                     if (Copy-Robo $from ([IO.Path]::GetDirectoryName($to)) @($nm)) { Write-TaskLog "$to : restauré (à rattacher dans Outlook : Fichier > Ouvrir > Fichier de données Outlook)." 'OK' } else { $ko++ }
                 }
             }
@@ -1077,18 +1235,17 @@ function Invoke-Task_CfgRestore {
                 }
             }
         }
+        # déploiement : copie qui contient des mots de passe retirée du PC dès qu'elle est remise en place, sans attendre la
+        # réussite du reste (avant : à la moindre erreur ailleurs, clés Wi-Fi en clair laissées dans C:\Oliv_Deploiement)
+        if ($q.Deploy -and $ko -eq $ko0 -and -not (Test-BkStop)) { Remove-CfgSecretPart $src $part }
     }
     # applications installées ensuite par la tâche AppInstall (même file) : winget attendu ici sur un PC tout juste installé
-    if (@($Sync.Params.Soft).Count -and -not (Test-BkStop)) { if (-not (Wait-Winget)) { Write-TaskLog 'winget toujours indisponible : installer « App Installer » depuis le Microsoft Store puis relancer la restauration (applications seulement).' 'ERROR'; $ko++ } }
-    # déploiement par la clé : sauvegarde (mots de passe compris) retirée de C:\Oliv_Deploiement une fois restaurée sans erreur
-    if ($q.Deploy -and -not $ko -and -not (Test-BkStop)) {
-        try {
-            $df = Join-Path (Split-Path $src) 'deploiement.json'
-            if ([IO.File]::Exists($df)) { $dj = Get-Content -LiteralPath $df -Raw -Encoding UTF8 | ConvertFrom-Json; $dj.Etat = 'fait'; [IO.File]::WriteAllText($df, (ConvertTo-Json -InputObject $dj -Depth 4), [Text.UTF8Encoding]::new($false)) }
-            [_OlivM.SafeFs]::RemoveTree($src)
-            Write-TaskLog "Copie de la sauvegarde retirée du PC ($src) : elle contenait des mots de passe. L'originale reste sur la clé USB." 'OK'
-        } catch { Write-TaskLog "Copie de la sauvegarde non retirée ($src) : $($_.Exception.Message). La supprimer à la main." 'WARN' }
-    }
+    # sans application, Soft vaut $null et @($null) compte 1 : winget était attendu 10 min pour rien
+    if (@($Sync.Params.Soft | Where-Object { $_ }).Count -and -not (Test-BkStop)) { if (-not (Wait-Winget)) { Write-TaskLog 'winget toujours indisponible : installer « App Installer » depuis le Microsoft Store puis relancer la restauration (applications seulement).' 'ERROR'; $ko++ } }
+    # installeurs de la sauvegarde encore à lancer (tâche CfgManual, après les applications) : c'est elle qui termine le
+    # déploiement (avant : sauvegarde supprimée ici, puis « ni installeur dans la sauvegarde » pour chaque logiciel)
+    $Sync.CfgKo = $ko
+    if ($Sync.Selected -notcontains 'CfgManual') { Complete-CfgDeploy $q $ko }
     $Sync.TaskPct = 100
     Write-TaskLog ('Restauration des fichiers {0}. Fermer puis rouvrir la session pour tout prendre en compte.' -f $(if (Test-BkStop) { 'interrompue' } elseif ($ko) { "terminée avec $ko erreur(s)" } else { 'terminée' })) $(if ($ko -or (Test-BkStop)) { 'WARN' } else { 'OK' })
 }
@@ -1158,15 +1315,9 @@ function Invoke-Task_CfgManual {
     }
     $Sync.TaskPct = 100
     Write-TaskLog ('Logiciels hors winget et Microsoft Store : {0} installé(s), {1} en échec.' -f $ok, $ko) $(if ($ko) { 'WARN' } else { 'OK' })
-}
-# copie d'une sauvegarde existante vers le dossier de déploiement de la clé (sources\$OEM$\$1\Oliv_Deploiement)
-function Invoke-Task_CfgCopy {
-    $q = $Sync.Params.Cfg
-    Write-TaskLog ('Copie de la sauvegarde {0} vers {1}' -f $q.Src, $q.Dest)
-    $r = Get-BkSize $q.Src
-    if ($r[1] -ge 4GB) { Write-TaskLog 'Fichiers de plus de 4 Go dans la sauvegarde : non copiés (clé en FAT32).' 'WARN' }
-    $ok = Copy-Robo $q.Src $q.Dest @() @() @() @('/MAX:4294967295')
-    Write-TaskLog $(if ($ok) { 'Sauvegarde copiée sur la clé.' } else { 'Copie de la sauvegarde incomplète.' }) $(if ($ok) { 'OK' } else { 'WARN' })
+    # logiciels en échec : déjà listés sur le Bureau, ils n'empêchent pas de terminer le déploiement
+    # sans tâche CfgRestore avant elle : pas d'erreur à reprendre
+    Complete-CfgDeploy $q $(if (@($Sync.Selected) -contains 'CfgRestore') { [int]$Sync.CfgKo } else { 0 })
 }
 
 try {
@@ -1198,7 +1349,7 @@ try {
         Write-TaskLog ('Espace libre {0} après : {1} ({2})' -f $SysDrive, (Format-Size $after), $(if ($g -gt 0) { 'gain : ' + (Format-Size $g) } elseif ($g -lt 0) { 'consommé : ' + (Format-Size (-$g)) } else { 'inchangé' })) 'BILAN'
     }
     Write-TaskLog "Journal : $($Sync.LogFile)"
-    $Sync.Status = if ($Sync.Cancel) { 'Interrompu' } else { 'Terminé' }
+    $Sync.Status = $(if ($Sync.Cancel) { 'Interrompu' } elseif (@($Sync.TaskResults | Where-Object { $_.Err }).Count) { 'Terminé avec des erreurs' } else { 'Terminé' })
 } catch {
     Write-TaskLog "Erreur fatale : $($_.Exception.Message)" 'ERROR'
     $Sync.Status = 'Erreur'

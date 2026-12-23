@@ -78,7 +78,7 @@ function Read-AccPassword([string]$Message, $Extra) {
         $v = Show-Dialog $Message 'Question' @(@{ T = 'Annuler'; V = 'no'; C = $true }, @{ T = 'Valider'; V = 'ok'; K = 'OkBtn' }) $null $null 520 $sp { param($d, $bp) $d.Tag = $pb[0]; foreach ($c in $bp.Children) { $c.IsDefault = $c.Name -eq 'OkBtn' } }
         if ($sp.Parent) { $sp.Parent.Content = $null }
         if ($v -ne 'ok') { return $null }
-        if ($pb[0].Password -ne $pb[1].Password) { Show-Info 'Les 2 saisies sont différentes.' 'Warn'; $pb[0].Clear(); $pb[1].Clear(); continue }
+        if ($pb[0].Password -cne $pb[1].Password) { Show-Info 'Les 2 saisies sont différentes.' 'Warn'; $pb[0].Clear(); $pb[1].Clear(); continue }
         return $pb[0].SecurePassword
     }
 }
@@ -151,6 +151,7 @@ function New-LocalAccount {
     $ck = New-CheckBox 'Administrateur du PC' $false; $ck.Margin = New-Thickness 0 12 0 0; $ck.HorizontalAlignment = 'Left'
     $p = Read-AccPassword "Mot de passe du compte « $name »`n`nLaisser vide pour un compte sans mot de passe (déconseillé pour un administrateur)." @($ck)
     if ($null -eq $p) { return }
+    $u = $null
     try {
         Import-Module Microsoft.PowerShell.LocalAccounts -ErrorAction SilentlyContinue
         $prm = @{ Name = $name; ErrorAction = 'Stop' }; if ($full) { $prm.FullName = $full }
@@ -159,7 +160,11 @@ function New-LocalAccount {
         Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $u -ErrorAction Stop
         if ($ck.IsChecked) { Add-LocalGroupMember -SID 'S-1-5-32-544' -Member $u -ErrorAction Stop }
         Write-UiLog ('Compte local « {0} » créé ({1}).' -f $name, $(if ($ck.IsChecked) { 'administrateur' } else { 'standard' })) 'OK'; Add-SessionEvent 'Réglages' "Compte $name" 'créé' 'ok'
-    } catch { Write-UiLog "Création du compte « $name » : $($_.Exception.Message)" 'ERROR'; Show-Info "Création impossible.`n`n$($_.Exception.Message)" 'Error' }
+    } catch {
+        Write-UiLog "Création du compte « $name » : $($_.Exception.Message)" 'ERROR'
+        # compte créé mais pas mis dans son groupe : le dire (avant : « Création impossible » alors que le compte existait)
+        Show-Info $(if ($u) { "Compte « $name » créé, mais ses droits n'ont pas été appliqués. Les choisir avec le bouton de sa ligne, ou supprimer le compte.`n`n$($_.Exception.Message)" } else { "Création impossible.`n`n$($_.Exception.Message)" }) 'Error'
+    }
     Start-AccRead
 }
 

@@ -222,7 +222,12 @@ $OfficeLangRes = 'HKCU\Software\Microsoft\Office\16.0\Common\LanguageResources'
 function Get-OfficeUiLang($Langs) {
     $t = "$(Get-RegValue $OfficeLangRes 'UILanguageTag')".ToLower(); $f = "$(Get-RegValue $OfficeLangRes 'FollowSystemUI')"
     if ($t -and $f -ne 'On' -and $Langs.Contains($t)) { return $t }
-    $w = "$((Get-UICulture).Name)".ToLower(); if ($Langs.Contains($w)) { return $w }
+    $w = "$((Get-UICulture).Name)"
+    # élévation par un autre compte : langue de Windows de l'utilisateur de la session, pas de l'administrateur
+    if ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value -ne $UserSid) {
+        foreach ($x in @(@('HKCU\Control Panel\Desktop', 'PreferredUILanguages'), @('HKCU\Control Panel\Desktop\MuiCached', 'MachinePreferredUILanguages'))) { $v = Get-RegValue $x[0] $x[1]; $v = "$(@($v)[0])"; if ($v) { $w = $v; break } }
+    }
+    $w = $w.ToLower(); if ($Langs.Contains($w)) { return $w }
     "$(Get-RegValue "$OfficeC2R\Configuration" 'ClientCulture')".ToLower()
 }
 function Set-OfficeUiLang([string]$Lang) {
@@ -484,6 +489,9 @@ function Add-UserLanguage([string]$Tag) {
 # à la prochaine ouverture de session
 function Set-PrimaryUserLanguage([string]$Tag) {
     if (-not (Test-LangSameUser)) { return }
+    # packs pas encore lus : un pack installé était dit absent
+    if ($null -eq $LangUI.Packs) { [void](Get-WinLangPack) }
+    if ($null -eq $LangUI.Packs) { Show-Toast 'Lecture des packs de langue en cours : réessayer dans quelques secondes' $false; return }
     $n = Get-CultureName $Tag; $pk = Test-WinLangPack $Tag
     $msg = "Mettre « $n » en langue principale ?`n`n" + $(if ($pk) { 'Windows s''affichera dans cette langue à la prochaine ouverture de session.' } else { 'Son pack d''affichage n''est pas installé : Windows reste dans sa langue actuelle (bouton « Installer le pack d''affichage » ensuite pour changer l''affichage).' })
     if (-not (Confirm-Action $msg)) { return }

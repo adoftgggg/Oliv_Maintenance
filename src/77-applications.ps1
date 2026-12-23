@@ -470,6 +470,8 @@ $BgJobDone['AppsIcons'] = { if ($AppsUI.Built) { Set-AppsIcon } }
 # Microsoft Store, par l'installeur de l'éditeur : « Brave Browser », « Mozilla Firefox (x64 fr) »), version, architecture,
 # langue et suffixes Browser / Desktop / App / Client ignorés
 function Get-AppsNormName([string]$N) {
+    # Python : une version majeure.mineure = un logiciel à part, elles cohabitent (avant : tout Python marquait 3.13 installé)
+    if ($N -match '(?i)^\s*python\s+(\d+)\.(\d+)') { return 'python{0}.{1}' -f $Matches[1], $Matches[2] }
     $t = $N -replace '\([^)]*\)', '' -replace '\s+v?\d+([._]\d+)+.*$', ''
     ($t.ToLower() -replace '[^a-z0-9]', '') -replace '(browser|desktop|app|client)$', ''
 }

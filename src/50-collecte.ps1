@@ -63,6 +63,7 @@ try {
         $sn = 'non renseigné par le fabricant' + $(if ($u -and $u -notmatch '^(?i)[0f\-]+$|^03000200-0400-0500-0006-000700080009$') { "  (UUID $u)" } else { '' }); $snSrc = 'aucun'
     }
     $slow = @{ Serial = $sn; SerialSrc = $snSrc; Cores = $cpu.NumberOfCores; Caption = $os.Caption; Ram = $ram
+               InDomain = [bool]$cs.PartOfDomain
                Domain = $(if ($cs.PartOfDomain) { $cs.Domain } else { "$($cs.Workgroup) (groupe de travail)" }) }
     # cartes graphiques : périphériques PCI ou ACPI uniquement (écarte les adaptateurs virtuels : bureau à distance,
     # pilote de base Microsoft, DisplayLink, Parsec...). Intégrée = puce graphique du processeur (Intel hors Arc A/B,
@@ -165,6 +166,9 @@ $MediaFr = @{ 0 = ''; 3 = 'HDD'; 4 = 'SSD'; 5 = 'SCM' }
 $BusFr   = @{ 1 = 'SCSI'; 3 = 'ATA'; 6 = 'Fibre'; 7 = 'USB'; 8 = 'RAID'; 9 = 'iSCSI'; 10 = 'SAS'; 11 = 'SATA'; 12 = 'SD'; 13 = 'MMC'; 15 = 'Fichier'; 16 = 'Espaces de stockage'; 17 = 'NVMe' }
 $HealthEn = @{ 0 = 'Healthy'; 1 = 'Warning'; 2 = 'Unhealthy' }
 $slow = @{}
+# liste précédente : valeurs lues disque par disque (usure, température, panne annoncée) reprises en attendant la 2e passe,
+# liste entière gardée si la lecture échoue (avant : alertes disparues puis notifiées de nouveau à chaque relecture)
+$old = @(if ($Sync.InfoSlow) { $Sync.InfoSlow.Disks | Where-Object { $_ } })
 try {
     # lettre de lecteur -> numéro de disque (MSFT_Partition.DiskNumber = MSFT_PhysicalDisk.DeviceId)
     $vd = @{}
@@ -178,25 +182,35 @@ try {
             }
         }
     } catch {}
-    $slow.VolDisk = @{}; foreach ($k in $vd.Keys) { $slow.VolDisk[$k] = @($vd[$k]) }
+    if ($vd.Count) { $slow.VolDisk = @{} }; foreach ($k in $vd.Keys) { $slow.VolDisk[$k] = @($vd[$k]) }
     $slow.Disks = @(Get-CimInstance -Namespace 'root/Microsoft/Windows/Storage' -ClassName MSFT_PhysicalDisk -ErrorAction Stop | Sort-Object { [int]"$($_.DeviceId)" } | ForEach-Object {
         $pd = $_; $id = "$($pd.DeviceId)"
         @{ Id = $id; Name = "$($pd.FriendlyName)"; Media = $MediaFr[[int]$pd.MediaType]; Bus = $BusFr[[int]$pd.BusType]; Size = [double]$pd.Size; Health = $HealthEn[[int]$pd.HealthStatus]; Wear = $null; Temp = $null; Bus17 = ([int]$pd.BusType -eq 17); Cim = $pd
            Letters = (@($vd.Keys | Where-Object { $id -in $vd[$_] } | Sort-Object) -join ', ') } })
-} catch { $slow.Disks = @() }
+    foreach ($d in $slow.Disks) { foreach ($o in $old) { if ($o.Id -eq $d.Id -and $o.Name -eq $d.Name) { $d.Wear = $o.Wear; $d.Temp = $o.Temp; if ($o.Predict) { $d.Predict = $true } } } }
+} catch { if ($old.Count) { $slow.Remove('Disks') } else { $slow.Disks = @() } }
 # disques publiés d'abord sans usure ni température (avant : lecture SMART dans la même passe, disques absents de l'Accueil
 # si elle bloquait ou échouait), puis complétés dans une 2e passe, disque par disque, sans jamais faire échouer la 1re
-$cims = @{}; foreach ($d in @($slow.Disks)) { $cims[$d.Id] = $d.Cim; $d.Remove('Cim') }
+$cims = @{}; foreach ($d in @($slow.Disks | Where-Object { $_ })) { $cims[$d.Id] = $d.Cim; $d.Remove('Cim') }
+$slow.DiskAt = [DateTime]::Now
 Publish-InfoSlow $slow
 $upd = $false
 # SATA : attributs SMART ATA (root\wmi, MSStorageDriver_FailurePredictData) reliés au n° de disque par Win32_DiskDrive ;
 # température = attribut C2 (194, octet bas), sinon BE (190) ; usure = 100 - valeur normalisée de l'indicateur de vie du
 # fabricant : B1 (177, Samsung), E7 (231, SSD Life Left), E9 (233, Intel / SanDisk), CA (202, Crucial), A9 (169)
-$ata = @{}
+$ata = @{}; $dd = @()
+function Get-WmiDiskNo([string]$Instance) { foreach ($y in $dd) { if ($y.PNPDeviceID -and $Instance.StartsWith("$($y.PNPDeviceID)", [StringComparison]::OrdinalIgnoreCase)) { return "$($y.Index)" } } }
+try { $dd = @(Get-CimInstance Win32_DiskDrive -ErrorAction Stop) } catch { $dd = @() }
+# panne annoncée par le disque lui-même (SMART, PredictFailure) : signalée même si Windows le dit encore sain
 try {
-    $dd = @(Get-CimInstance Win32_DiskDrive -ErrorAction Stop)
+    foreach ($x in @(Get-CimInstance -Namespace 'root\wmi' -ClassName MSStorageDriver_FailurePredictStatus -ErrorAction Stop)) {
+        $pf = [bool]$x.PredictFailure
+        $n = Get-WmiDiskNo "$($x.InstanceName)"; foreach ($d in @($slow.Disks)) { if ($n -and $d.Id -eq $n -and [bool]$d.Predict -ne $pf) { $d.Predict = $pf; $upd = $true } }
+    }
+} catch { $upd = $upd }
+try {
     foreach ($x in @(Get-CimInstance -Namespace 'root\wmi' -ClassName MSStorageDriver_FailurePredictData -ErrorAction Stop)) {
-        $n = $null; foreach ($y in $dd) { if ($y.PNPDeviceID -and $x.InstanceName -like ($y.PNPDeviceID + '*')) { $n = "$($y.Index)"; break } }
+        $n = Get-WmiDiskNo "$($x.InstanceName)"
         if (-not $n) { continue }
         $v = [byte[]]$x.VendorSpecific; $h = @{}
         for ($i = 2; $i + 12 -le 362 -and $i + 12 -le $v.Length; $i += 12) {
@@ -206,7 +220,7 @@ try {
         $ata[$n] = $h
     }
 } catch { $ata = @{} }
-foreach ($d in @($slow.Disks)) {
+foreach ($d in @($slow.Disks | Where-Object { $_ })) {
     try {
         $wear = $null; $temp = $null
         if ($d.Bus17) {
@@ -221,7 +235,8 @@ foreach ($d in @($slow.Disks)) {
             # usure SMART : jamais sur un disque dur (231 y est souvent une température, 233 des heures de fonctionnement)
             if ($null -eq $wear -and $d.Media -ne 'HDD') { foreach ($k in 177, 231, 233, 202, 169) { if ($at.ContainsKey($k) -and $at[$k].Value -ge 1 -and $at[$k].Value -le 100) { $wear = 100 - $at[$k].Value; break } } }
         }
-        if ($null -ne $wear -or $null -ne $temp) { $d.Wear = $wear; $d.Temp = $temp; $upd = $true }
+        # température plus lue : effacée (une ancienne n'a pas de sens) ; usure gardée, elle ne fait qu'augmenter
+        if ($null -ne $wear -or $null -ne $temp -or $null -ne $d.Temp) { if ($null -ne $wear) { $d.Wear = $wear }; $d.Temp = $temp; $upd = $true }
     } catch { $upd = $upd }
 }
 if ($upd) { Publish-InfoSlow @{ Disks = @($slow.Disks) } }
@@ -416,6 +431,24 @@ function Get-AvWorstAge($Avs) {
     $ages = @($Avs | Where-Object { $_.Date -and -not $_.Passive } | ForEach-Object { ([DateTime]::Now - [DateTime]$_.Date).TotalDays })
     if ($ages.Count) { ($ages | Measure-Object -Maximum).Maximum } else { $null }
 }
+# état d'un antivirus tiers d'après le Centre de sécurité (productState) : bits 12-15 = 1 actif, bits 4-7 = 0 signatures à jour
+function ConvertFrom-AvState([int64]$State) { @{ Active = (($State -shr 12) -band 0xF) -eq 1; Fresh = (($State -shr 4) -band 0xF) -eq 0 } }
+# couleur de la ligne Antivirus : aucun antivirus actif = rouge (orange si le Centre de sécurité est illisible) ; sinon âge
+# des signatures quand la date est connue, à défaut état donné par le Centre de sécurité
+function Get-AvLevel($Avs, [bool]$Known = $true) {
+    $on = @($Avs | Where-Object { $_.Active -and -not $_.Passive })
+    if (-not $on.Count) { return $(if ($Known) { 'ErrFgBrush' } else { 'WarnFgBrush' }) }
+    $worst = Get-AvWorstAge $on
+    if ($null -ne $worst -and $worst -gt 7) { return 'ErrFgBrush' }
+    if (($null -ne $worst -and $worst -gt 2) -or @($on | Where-Object { -not $_.Date -and -not $_.Fresh }).Count) { return 'WarnFgBrush' }
+    'OkFgBrush'
+}
+# texte d'un antivirus : date des signatures si elle est connue, sinon état donné par Windows (jamais de date supposée)
+function Format-AvLine($A) {
+    $st = $(if ($A.Passive) { 'passif' } elseif (-not $A.Active) { $(if ($A.Rt) { 'protection en temps réel désactivée' } else { 'désactivé' }) } else { '' })
+    $up = $(if ($A.Date) { 'maj le : {0:dd/MM/yyyy HH:mm}' -f $A.Date } elseif ($A.Passive -or -not $A.Active) { '' } elseif ($A.Fresh) { 'actif, à jour' } else { 'actif, signatures à mettre à jour' })
+    '{0} ({1})' -f $A.Name, (@(@($st, $up) | Where-Object { $_ }) -join ', ')
+}
 $since = (Get-Date).AddDays(-30)
 # ---------- Historique des installations Windows Update : 2 sources réelles fusionnées, rapprochées par numéro KB
 #  - historique de l'agent Windows Update (IUpdateSearcher.QueryHistory, 1 000 entrées au plus) ;
@@ -494,7 +527,8 @@ $WuErrText = @{
 $ev = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WER-SystemErrorReporting'; Id = 1001; StartTime = $since } -ErrorAction SilentlyContinue)
 if ($ev.Count) {
     $code = ("$($ev[0].Properties[0].Value)" -split '\s')[0]
-    Add-D 'Écrans bleus (30 derniers jours)' ('{0}  ·  dernier le {1:dd/MM/yyyy HH:mm}  ·  code {2}' -f $ev.Count, $ev[0].TimeCreated, $code) 'ErrFgBrush'
+    # S : repère de l'alerte ignorée ; date du dernier écran bleu seulement (le nombre baisse tout seul avec le temps)
+    [void]$items.Add(@{ K = 'Écrans bleus (30 derniers jours)'; V = ('{0}  ·  dernier le {1:dd/MM/yyyy HH:mm}  ·  code {2}' -f $ev.Count, $ev[0].TimeCreated, $code); B = 'ErrFgBrush'; S = ('{0:yyyyMMddHHmm}' -f $ev[0].TimeCreated) })
 } else { Add-D 'Écrans bleus (30 derniers jours)' 'aucun' 'OkFgBrush' }
 
 try {
@@ -544,9 +578,9 @@ try {
     }
 } catch { }   # BitLocker absent de l'édition (Famille) : ligne non affichée
 
-# Antivirus : un produit par ligne « Produit (maj le : date) »
+# Antivirus : un produit par ligne « Produit (maj le : date) », ou « Produit (actif, à jour) » quand seul l'état est connu
 $avs = [Collections.Generic.List[object]]::new()
-$av = @(); try { $av = @(Get-CimInstance -Namespace 'root\SecurityCenter2' -ClassName AntiVirusProduct -ErrorAction Stop) } catch {}
+$av = @(); $avKnown = $true; try { $av = @(Get-CimInstance -Namespace 'root\SecurityCenter2' -ClassName AntiVirusProduct -ErrorAction Stop) } catch { $avKnown = $false }
 foreach ($n in @($av | ForEach-Object { "$($_.displayName)" } | Where-Object { $_ -and $_ -notmatch 'Defender' } | Select-Object -Unique)) {
     $d = $null
     if ($n -match 'Sophos') {
@@ -560,7 +594,11 @@ foreach ($n in @($av | ForEach-Object { "$($_.displayName)" } | Where-Object { $
             if (Test-Path -LiteralPath $f) { $d = (Get-Item -LiteralPath $f).LastWriteTime }
         }
     }
-    $avs.Add(@{ Name = $n; Date = $d; Passive = $false })
+    # produit inscrit plusieurs fois (ancienne version) : l'inscription active compte
+    $sts = @($av | Where-Object { "$($_.displayName)" -eq $n } | ForEach-Object { ConvertFrom-AvState ([int64]$_.productState) })
+    $st = @(@($sts | Where-Object { $_.Active }) + $sts)[0]
+    # Sophos : actif dès que sa date de mise à jour est lue, quel que soit son productState
+    $avs.Add(@{ Name = $n; Date = $d; Passive = $false; Active = [bool]($st.Active -or $d); Fresh = [bool]$st.Fresh })
 }
 $mpMode = ''
 # Defender passif ou arrêté (autre antivirus actif) : affiché comme tel, ses signatures ne comptent pas dans la couleur
@@ -569,19 +607,25 @@ $mpMode = ''
 # Defender (SignaturesLastUpdated, FILETIME de 8 octets)
 try {
     $mp = Get-MpComputerStatus -ErrorAction Stop; $mpMode = "$($mp.AMRunningMode)"; $d = $mp.AntivirusSignatureLastUpdated
+    # mode absent (ancienne version de Defender) : antivirus activé = mode normal
+    if (-not $mpMode -and $mp.AntivirusEnabled) { $mpMode = 'Normal' }
     if (-not $d) {
         try {
             $raw = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows Defender\Signature Updates' -Name SignaturesLastUpdated -ErrorAction Stop).SignaturesLastUpdated
             if ($raw -is [byte[]] -and $raw.Length -ge 8) { $ft = [BitConverter]::ToInt64($raw, 0); if ($ft -gt 0) { $d = [DateTime]::FromFileTime($ft) } }
         } catch { $d = $null }
     }
-    $avs.Add(@{ Name = 'Windows Defender'; Date = $d; Passive = $mpMode -ne 'Normal' })
-} catch {}
+    $avs.Add(@{ Name = 'Windows Defender'; Date = $d; Passive = $mpMode -ne 'Normal'; Active = $mpMode -eq 'Normal' -and $mp.RealTimeProtectionEnabled -ne $false; Fresh = -not $mp.DefenderSignaturesOutOfDate; Rt = $true })
+} catch {
+    # Defender ne répond pas (service en cours de démarrage...) : état du Centre de sécurité (avant : « aucun antivirus détecté »)
+    $w = @($av | Where-Object { "$($_.displayName)" -match 'Defender' })[0]
+    if ($w) { $ws = ConvertFrom-AvState ([int64]$w.productState); $mpMode = $(if ($ws.Active) { 'Normal' } else { 'Passive' }); $avs.Add(@{ Name = 'Windows Defender'; Date = $null; Passive = -not $ws.Active; Active = [bool]$ws.Active; Fresh = [bool]$ws.Fresh; Rt = $true }) }
+}
 if ($avs.Count) {
-    $txt = ($avs | ForEach-Object { '{0} ({1}maj le : {2})' -f $_.Name, $(if ($_.Passive) { 'passif, ' } else { '' }), $(if ($_.Date) { '{0:dd/MM/yyyy HH:mm}' -f $_.Date } else { 'inconnue' }) }) -join "`n"
-    # couleur : âge des signatures des antivirus actifs dont la date est connue (date illisible pour la plupart des produits
-    # tiers : avant, comptée 99 jours, ligne toujours rouge) ; aucune date connue = orange
-    $worst = Get-AvWorstAge @($avs)
+    $txt = ($avs | ForEach-Object { Format-AvLine $_ }) -join "`n"
+    # couleur : antivirus tiers actif et à jour d'après le Centre de sécurité = en ordre, Defender passif derrière lui aussi
+    # (avant : orange en permanence, la date des signatures d'un produit tiers n'étant pas lisible)
+    $lvAv = Get-AvLevel @($avs) $avKnown; $avOff = $avKnown -and -not @($avs | Where-Object { $_.Active -and -not $_.Passive }).Count
     # antivirus principal (menu d'analyse de la ligne) : Defender actif (mode Normal, ni passif ni désactivé au profit d'un
     # autre produit), sinon 1er antivirus tiers activé d'après le Centre de sécurité (productState, bits 12-15 = 1)
     # Sophos installé = antivirus principal (Defender alors passif ou désactivé), quel que soit son productState
@@ -596,8 +640,11 @@ if ($avs.Count) {
         if ($tn) { try { $ta = @(Get-MpThreat -ErrorAction Stop | Where-Object { $_.IsActive }).Count } catch { $ta = 0 } }
     }
     if ($ta) { $txt += "`n{0} {1}" -f $ta, $(if ($ta -gt 1) { 'menaces actives à traiter' } else { 'menace active à traiter' }) }
-    [void]$items.Add(@{ K = 'Antivirus'; V = $txt; B = $(if ($ta) { 'ErrFgBrush' } elseif ($null -eq $worst) { 'WarnFgBrush' } elseif ($worst -le 2) { 'OkFgBrush' } elseif ($worst -le 7) { 'WarnFgBrush' } else { 'ErrFgBrush' }); X = $(if ($main) { 'av:' + $main } else { '' }); TN = $tn; TA = $ta })
-} else { Add-D 'Antivirus' 'aucun antivirus détecté' 'ErrFgBrush' }
+    # Strong : protection coupée, encore dite dans la tuile « État du poste » quand l'alerte est ignorée
+    $lvAv = $(if ($ta) { 'ErrFgBrush' } else { $lvAv })
+    [void]$items.Add(@{ K = 'Antivirus'; V = $txt; B = $lvAv; X = $(if ($main) { 'av:' + $main } else { '' }); TN = $tn; TA = $ta; S = ('{0},{1},{2},{3}' -f $main, $lvAv, $avOff, $ta); Strong = [bool]$avOff })
+} elseif (-not $avKnown) { [void]$items.Add(@{ K = 'Antivirus'; V = 'état illisible : actualiser dans quelques minutes'; B = 'WarnFgBrush' }) }
+else { [void]$items.Add(@{ K = 'Antivirus'; V = 'aucun antivirus détecté'; B = 'ErrFgBrush'; Strong = $true }) }
 
 try {
     $rp = @(Get-ComputerRestorePoint -ErrorAction Stop | Sort-Object SequenceNumber)

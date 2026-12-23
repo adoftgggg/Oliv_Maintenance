@@ -112,7 +112,7 @@ function Invoke-SoftRemove($Items, [string]$Mode) {
     $re = $Mode -eq 'reinstall'; $one = $sel.Count -eq 1
     $head = $(if ($re) { $(if ($one) { 'Réinstaller {0} ?' -f (Get-SoftShortName $sel[0].Name) } else { "Réinstaller ces $($sel.Count) logiciels ?" }) } else { $(if ($one) { 'Désinstaller {0} ?' -f (Get-SoftShortName $sel[0].Name) } else { "Désinstaller ces $($sel.Count) logiciels ?" }) })
     $lines = @($sel | ForEach-Object { '{0}  ·  {1}  ·  {2}' -f $_.Name, $_.From, $_.SrcLabel })
-    $foot = $(if ($re) { 'Chaque logiciel est désinstallé puis réinstallé dans sa dernière version ; si la désinstallation échoue, il n''est pas réinstallé.' } else { 'Désinstallation silencieuse quand l''éditeur la prévoit, sinon le désinstalleur du logiciel s''affiche.' })
+    $foot = $(if ($re) { 'La dernière version est d''abord téléchargée : sans connexion, ou si elle n''est plus disponible, rien n''est désinstallé. Le logiciel est ensuite désinstallé puis réinstallé ; ses réglages peuvent être perdus.' } else { 'Désinstallation silencieuse quand l''éditeur la prévoit, sinon le désinstalleur du logiciel s''affiche.' })
     $open = Get-SoftOpenName $sel
     $foot += ' Les programmes qui bloquent le dossier du logiciel sont fermés juste avant (travail non enregistré perdu)' + $(if ($open.Count) { ', dont ' + (@($open.Values | Select-Object -Unique) -join ', ') + '.' } else { '.' })
     if (-not (Confirm-List $head $lines $foot $(if ($re) { 'Réinstaller' } else { 'Désinstaller' }) 'WarnBtn')) { return }
@@ -229,7 +229,8 @@ function Remove-SoftOrphan($Items) {
         $SoftUI.CacheStamp = $null; Update-SoftView
     }
 }
-function Invoke-SoftUpgrade($Items) {
+# mise à jour demandée : question, liste, précisions et programmes ouverts qui seraient fermés (aussi pour « Tout corriger »)
+function Get-SoftUpgradePlan($Items) {
     $sel = @($Items | Where-Object { $_ -and $_.To -and $_.Src })
     if (-not $sel.Count) { return }
     $one = $sel.Count -eq 1
@@ -238,8 +239,16 @@ function Invoke-SoftUpgrade($Items) {
     $foot = 'Installation silencieuse' + $(if ($one) { '' } else { ', un logiciel après l''autre' }) + '. Les logiciels ouverts peuvent être fermés par leur installeur.'
     if (@($sel | Where-Object { $_.Match }).Count) { $foot += ' Logiciel rattaché par son nom : la nouvelle version est installée par-dessus l''existante.' }
     $open = Get-SoftOpenName $sel
-    if ($open.Count) { $foot += ' Programmes ouverts qui bloquent la mise à jour, fermés juste avant (travail non enregistré perdu) : ' + (@($open.Values | Select-Object -Unique) -join ', ') + '.' }
-    if (-not (Confirm-List $head $lines $foot 'Installer' 'ActionBtn')) { return }
+    $warn = $(if ($open.Count) { 'Programmes ouverts qui bloquent la mise à jour, fermés juste avant (travail non enregistré perdu) : ' + (@($open.Values | Select-Object -Unique) -join ', ') + '.' } else { '' })
+    @{ Sel = $sel; Head = $head; Lines = $lines; Foot = $foot; Warn = $warn }
+}
+function Invoke-SoftUpgrade($Items) {
+    $p = Get-SoftUpgradePlan $Items; if (-not $p) { return }
+    if (-not (Confirm-List $p.Head $p.Lines ("$($p.Foot) $($p.Warn)".Trim()) 'Installer' 'ActionBtn')) { return }
+    Start-SoftUpgrade $p.Sel
+}
+function Start-SoftUpgrade($Items) {
+    $sel = @($Items); $one = $sel.Count -eq 1
     $prm = @{ Soft = @($sel | ForEach-Object { @{ Name = "$($_.Name)"; Id = "$($_.Id)"; Src = "$($_.Src)"; Pfn = "$($_.Pfn)"; From = "$($_.From)"; To = "$($_.To)"; Match = [bool]$_.Match; Unknown = [bool]$_.Unknown; User = (Test-SoftUserScope $_); Lock = (Get-SoftLockInfo $_) } }) }
     [void](Request-Run @{ Kind = 'Worker'; Ids = @('SoftUpgrade'); Params = $prm; Label = $(if ($one) { 'Mise à jour de ' + (Get-SoftShortName $sel[0].Name) } else { "Mises à jour de $($sel.Count) logiciels" }) })
     Update-SoftStatus

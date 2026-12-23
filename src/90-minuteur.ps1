@@ -73,7 +73,10 @@ function Receive-LogQueue {
         # dernières lignes gardées pour le rapport d'erreur (95b-rapport-erreur)
         if ($ReportRing) { $ReportRing.Enqueue($line); if ($ReportRing.Count -gt $ReportMax) { [void]$ReportRing.Dequeue() } }
         # toute erreur (interface, tâches, recherches) rendue visible : bandeau rouge avec accès au journal
-        if ($line -match '^\S+ \[ERROR\] (.+)$' -and -not $UiErrDialog.Remove($Matches[1])) { try { Show-ErrorBanner $Matches[1] } catch { $null = $_ } }
+        if ($line -match '^\S+ \[ERROR\] (.+)$' -and -not $UiErrDialog.Remove($Matches[1])) {
+            # déjà dite par le bandeau « Réparer et réessayer » (Show-WuFailBanner)
+            $m = $Matches[1]; if ($Sync.WuErrOwn.Contains($m)) { $Sync.WuErrOwn.Remove($m) } else { try { Show-ErrorBanner $m } catch { $null = $_ } }
+        }
     }
     if ($sb.Length -gt 0) { Add-LogLine $sb.ToString() }
 }
@@ -87,6 +90,7 @@ function Update-BgResult {
     $slow = $Sync.InfoSlow
     if ($slow -and $slow.Stamp -ne $Sync.InfoShown) { $Sync.InfoShown = $slow.Stamp; Invoke-TickStep 'Accueil (collecte)' { Show-InfoSlow $slow } }
     if ($Sync.InfoBaseDone -and -not $script:BatteryCardDone) { Invoke-TickStep 'carte Disques et batterie' { Update-BatteryCard } }
+    if (-not $script:DomainCardDone -and $slow -and $slow.ContainsKey('InDomain')) { Invoke-TickStep 'carte des réglages de l''entreprise' { Update-DomainCard } }
 
 }
 
@@ -299,6 +303,7 @@ function Invoke-MainTick {
     Invoke-TickStep 'pied de page' { Update-Footer }
     if ($OvUI.AskMode) { Invoke-TickStep 'mode d''affichage (question)' { Watch-AppModeChoice } }
     Update-Periodic
+    Invoke-TickStep 'actualisation de la page' { Watch-PageRefresh }
     Invoke-TickStep 'tâches' { Update-RunProgress }
 }
 $Timer.Start()

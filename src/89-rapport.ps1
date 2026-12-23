@@ -17,7 +17,7 @@ function Get-RunEvent {
         [void]$ev.Add(@{ Time = $t.Start; Cat = 'Maintenance'; Title = $t.Label; Result = $res; Level = $lv; Detail = "$($t.Last)" })
     }
     foreach ($u in @($Sync.WuInstalled)) {
-        [void]$ev.Add(@{ Time = [DateTime]::Now; Cat = 'Windows Update'; Title = $(if ($u.Kb) { "$($u.Kb) - $($u.Title)" } else { $u.Title }); Result = $(if ($u.Ok) { 'installée' } elseif ($u.Active) { 'déjà en place, image Windows à réparer' } else { "échec ($($u.Code))" }); Level = $(if ($u.Ok) { 'ok' } elseif ($u.Active) { 'warn' } else { 'error' }); Detail = '' })
+        [void]$ev.Add(@{ Time = [DateTime]::Now; Cat = 'Windows Update'; Title = $(if ($u.Kb) { "$($u.Kb) - $($u.Title)" } else { $u.Title }); Result = $(if ($u.Ok) { 'installée' } elseif ($u.Active) { 'déjà en place, image Windows à réparer' } else { 'échec (0x{0:X8})' -f $u.Code }); Level = $(if ($u.Ok) { 'ok' } elseif ($u.Active) { 'warn' } else { 'error' }); Detail = '' })
     }
     if ($Sync.Selected -contains 'SoftUpgrade' -and $Sync.SoftRun) {
         $quiet = 0

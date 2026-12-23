@@ -40,7 +40,7 @@ function Read-ScreenState {
     $l = @()
     foreach ($ln in @([_OlivM.Ecrans]::List())) {
         $p = $ln -split '\|'
-        $l += @{ Dev = $p[0]; Gpu = $p[1]; Name = (Get-ScreenName $p[2] $p[3]); W = [int]$p[4]; H = [int]$p[5]; Hz = [int]$p[6]; Scale = [int]$p[8]; Primary = $p[9] -eq '1'; X = [int]$p[10]; Y = [int]$p[11]; O = $(if ($p.Count -gt 12) { [int]$p[12] } else { 0 }) }
+        $l += @{ Dev = $p[0]; Mon = $p[2]; Gpu = $p[1]; Name = (Get-ScreenName $p[2] $p[3]); W = [int]$p[4]; H = [int]$p[5]; Hz = [int]$p[6]; Scale = [int]$p[8]; Primary = $p[9] -eq '1'; X = [int]$p[10]; Y = [int]$p[11]; O = $(if ($p.Count -gt 12) { [int]$p[12] } else { 0 }) }
     }
     $i = 0; foreach ($s in @($l | Sort-Object { $_.X }, { $_.Y })) { $i++; $s.Num = $i }
     $ScreenUI.Orig = @($l | ForEach-Object { $_.Clone() })
@@ -504,8 +504,9 @@ function Set-ScreenBrightness($T, [int]$V) {
         # écran intégré : méthode de l'instance de l'écran (2.0 b21 ; avant : appelée sur la classe, refusée par Windows
         # « Paramètre(s) de méthode non valide » : la luminosité d'un portable ne changeait jamais)
         if ($T.Int) {
-            $m = @(Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorBrightnessMethods -ErrorAction Stop | Where-Object { $_.Active })
-            if (-not $m.Count) { $m = @(Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorBrightnessMethods -ErrorAction Stop) }
+            # celui dont la luminosité a été lue (Inst), pas tous ceux que WMI connaît
+            $inst = "$($ScreenUI.Bright[$T.S.Dev].Inst)"
+            $m = @(Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorBrightnessMethods -ErrorAction Stop | Where-Object { "$($_.InstanceName)" -eq $inst })
             foreach ($x in $m) { Invoke-CimMethod -InputObject $x -MethodName WmiSetBrightness -Arguments @{ Timeout = [uint32]1; Brightness = [byte]$V } -ErrorAction Stop | Out-Null; $ok = $true }
         }
         else { $ok = [_OlivM.Ecrans]::SetBrightness($T.S.Dev, $V) }
@@ -523,16 +524,31 @@ function Get-ScreenInfo($S) {
     $ScreenUI.Info[$S.Dev] = $i; $i
 }
 $ScrBrightScript = @'
+# écran désigné de la même façon par Windows (\\?\DISPLAY#MODELE#instance#{classe}) et par WMI (DISPLAY\MODELE\instance_0)
+function Get-MonitorKey([string]$Id) {
+    if ($Id -match '^\\\\[?.]\\DISPLAY#([^#]+)#([^#]+)') { return "$($Matches[1])\$($Matches[2])".ToUpperInvariant() }
+    if ($Id -match '^DISPLAY\\([^\\]+)\\(.+?)(_\d+)?$') { return "$($Matches[1])\$($Matches[2])".ToUpperInvariant() }
+    ''
+}
+# luminosité WMI de cet écran ; écran non reconnu : acceptée seulement s'il n'y a qu'un écran et qu'une luminosité
+function Select-MonitorBrightness($All, [string]$Mon, [int]$Screens) {
+    $k = Get-MonitorKey $Mon
+    $m = @($All | Where-Object { $k -and (Get-MonitorKey "$($_.InstanceName)") -eq $k })
+    if (-not $m.Count -and $Screens -eq 1 -and @($All).Count -eq 1) { $m = @($All) }
+    $m[0]
+}
+$wm = @(); try { $wm = @(Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorBrightness -ErrorAction Stop | Where-Object { $_.Active -ne $false }) } catch { $wm = @() }
 $r = @{}
 foreach ($s in @($Sync.ScrBrightReq)) {
     try { $bi = [_OlivM.Ecrans]::Brightness($s.Dev); if ($bi) { $q = $bi -split '\|'; $r[$s.Dev] = @{ V = [int][math]::Round(100 * ([int]$q[1] - [int]$q[0]) / [math]::Max(1, [int]$q[2] - [int]$q[0])); Int = $false } } } catch { $null = $_ }
-    if (-not $r.ContainsKey($s.Dev) -and $s.Primary) { try { $w = Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorBrightness -ErrorAction Stop | Select-Object -First 1; if ($w) { $r[$s.Dev] = @{ V = [int]$w.CurrentBrightness; Int = $true } } } catch { $null = $_ } }
+    # écran intégré : rattaché par son identifiant (avant : à l'écran principal, donc à l'écran externe d'un portable ancré)
+    if (-not $r.ContainsKey($s.Dev)) { $w = Select-MonitorBrightness $wm $s.Mon @($Sync.ScrBrightReq).Count; if ($w) { $r[$s.Dev] = @{ V = [int]$w.CurrentBrightness; Int = $true; Inst = "$($w.InstanceName)" } } }
 }
 $Sync.ScrBright = $r
 '@
 function Start-ScreenBrightRead {
     if ($BgJobs.ContainsKey('ScrBright')) { return }
-    $Sync.ScrBrightReq = @($ScreenUI.Cur | ForEach-Object { @{ Dev = $_.Dev; Primary = $_.Primary } })
+    $Sync.ScrBrightReq = @($ScreenUI.Cur | ForEach-Object { @{ Dev = $_.Dev; Mon = $_.Mon } })
     Start-BgJob 'ScrBright' $ScrBrightScript
 }
 $BgJobDone['ScrBright'] = { $ScreenUI.Bright = $(if ($Sync.ScrBright) { $Sync.ScrBright } else { @{} }); if ($ScreenUI.Detail) { Show-ScreenDetail } }

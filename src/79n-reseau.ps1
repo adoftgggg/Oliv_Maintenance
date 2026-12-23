@@ -1,7 +1,7 @@
 # ---------- Onglet Réseau : outils de diagnostic en un clic (gauche) et terminal PowerShell / CMD (droite). Chaque
 # commande tourne dans un processus enfant (administrateur, comme l'application), lu en tâche de fond ; sortie relayée
 # ligne par ligne par un minuteur. Une commande à la fois, arrêt possible (processus et ses enfants). Dossier courant
-# gardé entre deux commandes (cd / Set-Location traités par l'application). Commandes écrites au fichier journal.
+# gardé entre deux commandes (cd / Set-Location traités par l'application). Fichier journal : programme lancé seulement.
 $ShellUI = @{ Built = $false; Mode = 'PS'; Cwd = $env:SystemDrive + '\'; Hist = [Collections.Generic.List[string]]::new(); HistPos = -1; Timer = $null }
 $Sync.ShellQ = [Collections.Concurrent.ConcurrentQueue[string]]::new()
 $ShellScript = @'
@@ -50,8 +50,33 @@ function Add-ShellText([string]$Text) {
     if ($o.Text.Length -gt 400000) { $o.Text = $o.Text.Substring($o.Text.Length - 300000) }
     $o.ScrollToEnd()
 }
+# commande en cours, ou terminée avec une fin de sortie encore à afficher
+function Test-ShellBusy { $BgJobs.ContainsKey('Shell') -or [bool]$ShellUI.End }
+# nom écrit au fichier journal : programme ou commande reconnu, jamais ses arguments (mots de passe). Avant : ligne entière.
+# Reconnu = fichier existant (chemin, entre guillemets ou non, ou dossiers du PATH), commande interne ou applet « Verbe-Nom » ;
+# tout le reste (affectation, texte, variable, mot inconnu peut-être collé par erreur) : « commande »
+$ShellBuiltins = @('assoc', 'cat', 'copy', 'del', 'dir', 'echo', 'erase', 'for', 'ftype', 'gci', 'if', 'ls', 'md', 'mkdir', 'move', 'popd', 'ps', 'pushd', 'pwd', 'rd', 'ren', 'rename', 'rmdir', 'set', 'title', 'tree', 'type', 'ver', 'vol')
+function Get-ShellLogName([string]$Text, [string]$Mode, [string]$Cwd) {
+    $any = 'commande'; $t = "$Text".Trim(); $call = $false
+    if ($Mode -eq 'PS' -and $t -match '^[&.]\s+(.+)$') { $t = $Matches[1]; $call = $true }
+    # texte entre guillemets : un programme pour CMD ou après « & », une simple chaîne sinon
+    if ($t -match '^(["''])(.+?)\1(\s|$)') { if ($Mode -eq 'PS' -and -not $call) { return $any }; $n = $Matches[2] }
+    else { $n = ($t -split '\s+')[0] }
+    if ($n -notmatch '^[\p{L}\p{N} ._:\\/()~-]+$') { return $any }
+    try {
+        if ($n -match '[\\/]') {
+            $p = $(if ([IO.Path]::IsPathRooted($n)) { $n } else { Join-Path $Cwd $n })
+            foreach ($x in '', '.exe', '.cmd', '.bat') { if ([IO.File]::Exists($p + $x)) { return [IO.Path]::GetFileName($p) } }
+            return $any
+        }
+        if ($n -in $ShellBuiltins) { return $n.ToLower() }
+        if ($Mode -eq 'PS' -and $n -match '^([A-Za-z]+)-[A-Za-z]+$' -and (Get-Verb -verb $Matches[1])) { return $n }
+        foreach ($d in @("$env:PATH" -split ';' | Where-Object { $_ })) { foreach ($x in '', '.exe', '.cmd', '.bat', '.com', '.msc') { if ([IO.Path]::GetExtension($n + $x) -and [IO.File]::Exists([IO.Path]::Combine($d.Trim('"'), $n + $x))) { return $n } } }
+    } catch { Write-Ignored 'Terminal (nom du programme)' $_ }
+    $any
+}
 function Update-ShellState {
-    $busy = $BgJobs.ContainsKey('Shell')
+    $busy = Test-ShellBusy
     $Ui.ShellRun.IsEnabled = -not $busy; $Ui.ShellStop.IsEnabled = $busy
     $Ui.ShellPs.Tag = $(if ($ShellUI.Mode -eq 'PS') { 'on' } else { '' }); $Ui.ShellCmd.Tag = $(if ($ShellUI.Mode -eq 'CMD') { 'on' } else { '' })
     $Ui.ShellPrompt.Text = $(if ($ShellUI.Mode -eq 'PS') { "PS $($ShellUI.Cwd)>" } else { "$($ShellUI.Cwd)>" })
@@ -60,7 +85,7 @@ function Update-ShellState {
 # $Mode : PS ou CMD ; $Shown : texte affiché (commande des boutons de gauche)
 function Invoke-ShellCommand([string]$Text, [string]$Mode = $ShellUI.Mode, [string]$Shown = '') {
     $t = "$Text".Trim(); if (-not $t) { return }
-    if ($BgJobs.ContainsKey('Shell')) { Show-Toast 'Une commande est déjà en cours : l''arrêter ou attendre sa fin' $false; return }
+    if (Test-ShellBusy) { Show-Toast 'Une commande est déjà en cours : l''arrêter ou attendre sa fin' $false; return }
     if (-not $Shown) { if (-not $ShellUI.Hist.Count -or $ShellUI.Hist[$ShellUI.Hist.Count - 1] -ne $t) { $ShellUI.Hist.Add($t) }; $ShellUI.HistPos = -1 }
     Add-ShellText ('{0} {1}' -f $(if ($Mode -eq 'PS') { "PS $($ShellUI.Cwd)>" } else { "$($ShellUI.Cwd)>" }), $(if ($Shown) { $Shown } else { $t }))
     # effacement et changement de dossier : traités ici (chaque commande tourne dans un nouveau processus)
@@ -75,7 +100,7 @@ function Invoke-ShellCommand([string]$Text, [string]$Mode = $ShellUI.Mode, [stri
         Update-ShellState; return
     }
     if (-not [IO.Directory]::Exists($ShellUI.Cwd)) { $ShellUI.Cwd = $env:SystemDrive + '\' }
-    Write-FileLog ('Terminal ({0}, {1}) : {2}' -f $Mode, $ShellUI.Cwd, $t)
+    Write-FileLog ('Terminal ({0}) : {1}' -f $Mode, (Get-ShellLogName $t $Mode $ShellUI.Cwd))
     $sys = [Environment]::GetFolderPath('System')
     if ($Mode -eq 'PS') {
         # sortie UTF-8, objets mis en forme comme dans la console (Out-String), barres de progression masquées
@@ -89,19 +114,35 @@ function Invoke-ShellCommand([string]$Text, [string]$Mode = $ShellUI.Mode, [stri
     $ShellUI.Timer.Start()
     Update-ShellState
 }
-$BgJobDone['Shell'] = {
-    Receive-ShellOutput
+# commande terminée : le minuteur affiche le reste de la sortie, tranche par tranche, puis s'arrête (Complete-ShellOutput).
+# Avant : une seule tranche de 2 000 lignes était lue ici, la suite ne s'affichait qu'à la commande suivante
+$BgJobDone['Shell'] = { $ShellUI.End = $true; Receive-ShellOutput; Complete-ShellOutput }
+function Complete-ShellOutput {
+    if (-not $ShellUI.End -or -not $Sync.ShellQ.IsEmpty) { return }
+    $ShellUI.End = $false; $ShellUI.Timer.Stop()
     if ($null -ne $Sync.ShellRc -and $Sync.ShellRc -ne 0) { Add-ShellText ('(code retour {0})' -f $Sync.ShellRc) }
     Add-ShellText ''
-    $ShellUI.Timer.Stop(); Update-ShellState
+    Update-ShellState
+}
+# sortie en retard de plus de 20 000 lignes : les plus anciennes sont passées (le terminal ne garde que les 300 000 derniers
+# caractères), 40 ms au plus par passage pour ne pas figer l'interface
+function Skip-ShellBacklog($Queue, [int]$Keep = 20000, [int]$MaxMs = 40) {
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $l = $null; $n = 0
+    $over = $Queue.Count - $Keep
+    while ($n -lt $over -and $Queue.TryDequeue([ref]$l)) { $n++; if ($n % 500 -eq 0 -and $sw.ElapsedMilliseconds -ge $MaxMs) { break } }
+    $n
 }
 function Receive-ShellOutput {
     $l = $null; $sb = [Text.StringBuilder]::new(); $n = 0
+    $cut = Skip-ShellBacklog $Sync.ShellQ
+    if ($cut) { [void]$sb.AppendLine(('(... {0:N0} lignes non affichées)' -f $cut)) }
     while ($n -lt 2000 -and $Sync.ShellQ.TryDequeue([ref]$l)) { [void]$sb.AppendLine($l); $n++ }
     if ($sb.Length) { $o = $Ui.ShellOut; $o.AppendText($sb.ToString()); if ($o.Text.Length -gt 400000) { $o.Text = $o.Text.Substring($o.Text.Length - 300000) }; $o.ScrollToEnd() }
 }
 # arrêt : processus de la commande et ses enfants (ping -t, tracert...) ; uniquement le processus lancé par le terminal
 function Stop-ShellCommand {
+    # commande finie, fin de sortie en cours d'affichage : reste abandonné
+    if ($ShellUI.End) { $Sync.ShellQ = [Collections.Concurrent.ConcurrentQueue[string]]::new(); Complete-ShellOutput; return }
     $id = $Sync.ShellPid; if (-not $id) { return }
     try { & (Join-Path ([Environment]::GetFolderPath('System')) 'taskkill.exe') /PID $id /T /F 2>&1 | Out-Null } catch { Write-Ignored 'Arrêt de la commande du terminal' $_ }
     Add-ShellText '^C (commande arrêtée)'
@@ -200,7 +241,7 @@ function New-NetPage {
     New-NetTile $w 'Partages' 'lecteurs réseau connectés' 'net use : lecteurs réseau connectés' { Invoke-ShellCommand 'net use' 'CMD' }
     # ---- terminal
     $ShellUI.Timer = [Windows.Threading.DispatcherTimer]::new(); $ShellUI.Timer.Interval = [TimeSpan]::FromMilliseconds(150)
-    $ShellUI.Timer.Add_Tick({ Receive-ShellOutput })
+    $ShellUI.Timer.Add_Tick({ Receive-ShellOutput; Complete-ShellOutput })
     $Ui.ShellPs.Add_Click({ $ShellUI.Mode = 'PS'; Update-ShellState; [void]$Ui.ShellIn.Focus() })
     $Ui.ShellCmd.Add_Click({ $ShellUI.Mode = 'CMD'; Update-ShellState; [void]$Ui.ShellIn.Focus() })
     $Ui.ShellRun.Add_Click({ $c = $Ui.ShellIn.Text; $Ui.ShellIn.Clear(); Invoke-ShellCommand $c })
@@ -222,16 +263,11 @@ function New-NetPage {
 # Dépannage de la connexion : test et réinitialisation réseau en tête de l'onglet Réseau (avant : carte Dépannage de
 # Maintenance, loin des outils réseau). Lignes du XAML déplacées au chargement, mêmes boutons et mêmes états.
 function Move-NetRepairRow {
-    # 2.0 b12 (maquette) : carte « Connexion », tester et réinitialiser côte à côte (l'un sous l'autre si étroit)
+    # 2.0.9 : test et réparation dans une seule carte
     $c = New-Card 'Connexion' 'Pas d''accès au réseau ou à Internet' ([string][char]0xE90F)
-    $ug = [Windows.Controls.Primitives.UniformGrid]::new(); $ug.Columns = 2; $ug.Margin = New-Thickness 20 0 10 4; [void]$c.Body.Children.Add($ug)
-    $ug.Add_SizeChanged({ param($s, $e) $n = $(if ($e.NewSize.Width -lt 560) { 1 } else { 2 }); if ($s.Columns -ne $n) { $s.Columns = $n } })
-    foreach ($nm in 'NetCheckBtn', 'NetResetBtn') {
-        $row = $Ui[$nm]; while ($row -and -not ($row -is [Windows.Controls.Border])) { $row = [Windows.LogicalTreeHelper]::GetParent($row) }
-        if (-not $row) { continue }
-        # carte de la grille Dépannage (Maintenance) : écart de 8 px entre les deux
-        [void]$row.Parent.Children.Remove($row); $row.Margin = New-Thickness 0 0 8 8; [void]$ug.Children.Add($row)
-    }
+    $row = $Ui.NetCheckBtn; while ($row -and -not ($row -is [Windows.Controls.Border])) { $row = [Windows.LogicalTreeHelper]::GetParent($row) }
+    if (-not $row) { return }
+    [void]$row.Parent.Children.Remove($row); $row.Margin = New-Thickness 20 0 18 8; [void]$c.Body.Children.Add($row)
     Add-Spacer $c.Body
     [void]$Ui.NetLeft.Children.Insert(0, $c.Card)
 }

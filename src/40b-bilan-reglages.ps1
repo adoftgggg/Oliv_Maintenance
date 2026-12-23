@@ -1,6 +1,6 @@
 # ---------- Bilan des réglages en tête des onglets Système, Sécurité et Personnalisation (2.0 b11, maquette validée)
-# « 6 sur 9 réglages comme conseillé » (pastilles vertes et orange de l'onglet), barre d'avancement, légende des pastilles,
-# bouton « Appliquer les recommandations » (menu de l'onglet), filtres Tous / À revoir / À appliquer.
+# « 6 sur 9 réglages comme conseillé » (pastilles vertes de l'onglet), barre d'avancement, légende des pastilles,
+# bouton « Appliquer les recommandations », filtres Tous / À revoir / À appliquer.
 $RecSum = @{ Built = @{}; Filter = @{ Perf = 'Tous'; Secu = 'Tous'; Perso = 'Tous' }; Hidden = @{ Perf = @(); Secu = @(); Perso = @() } }
 $RecPages = @('Perf', 'Secu', 'Perso')
 
@@ -9,9 +9,9 @@ function Format-RecSummary([int]$Ok, [int]$Total) {
     if ($Total -le 0) { return '' }
     '{0} sur {1}' -f $Ok, $Total
 }
-# réglages de l'onglet qui ont une valeur conseillée (pastilles vertes et orange) ; Off : ceux qui en diffèrent
+# réglages de l'onglet qui ont une valeur conseillée (pastilles vertes ; les orange dépendent de l'usage) ; Off : ceux qui en diffèrent
 function Get-RecCount([string]$Page) {
-    $all = @(Get-RecTarget @('V', 'O') -All | Where-Object { "$($_.Row.Tweak.Page)" -eq $Page })
+    $all = @(Get-RecTarget @('V') -All | Where-Object { "$($_.Row.Tweak.Page)" -eq $Page })
     $off = @($all | Where-Object { "$($_.V)" -ne "$($_.Row.Current)" })
     @{ Total = $all.Count; Ok = $all.Count - $off.Count; Off = $off }
 }
@@ -41,11 +41,21 @@ function New-RecSummary([string]$Page) {
     }
     [Windows.Controls.Grid]::SetColumn($lg, 1); [void]$g.Children.Add($lg)
     $btn = [Windows.Controls.Button]::new(); $btn.Style = $Window.FindResource('PrimaryBtn'); $btn.Content = 'Appliquer les recommandations'; $btn.VerticalAlignment = 'Center'
-    $btn.ToolTip = 'Choisir les pastilles à suivre (vertes, orange, toutes) : les réglages concernés passent « À appliquer », à valider par « Appliquer la sélection »'
-    $btn.Tag = $Page; $btn.Add_Click({ param($s, $e) Show-RecMenu $s $s.Tag })
+    $btn.ToolTip = 'Réglages conseillés (pastilles vertes) de cet onglet : ils passent « À appliquer », à valider par « Appliquer la sélection ». Les réglages « selon l''usage » (orange) se choisissent ligne par ligne'
+    $btn.Tag = $Page; $btn.Add_Click({ param($s, $e) Select-RecPage $s.Tag })
     [Windows.Controls.Grid]::SetColumn($btn, 2); [void]$g.Children.Add($btn)
     # filtres sous le bilan
-    $fl = [Windows.Controls.StackPanel]::new(); $fl.Orientation = 'Horizontal'; $fl.Margin = New-Thickness 0 12 0 12
+    # page étroite : légende sous l'avancement (avant : avancement réduit à une colonne vide de quelques pixels, texte découpé
+    # lettre par lettre dans une carte très haute)
+    foreach ($h in 1, 1) { $rd = [Windows.Controls.RowDefinition]::new(); $rd.Height = [Windows.GridLength]::Auto; [void]$g.RowDefinitions.Add($rd) }
+    $g.Tag = $lg
+    $g.Add_SizeChanged({ param($s, $e)
+        if (-not $e.WidthChanged) { return }
+        $nar = $e.NewSize.Width -lt 760; $l = $s.Tag; if ($nar -eq ([Windows.Controls.Grid]::GetRow($l) -eq 1)) { return }
+        [Windows.Controls.Grid]::SetRow($l, $(if ($nar) { 1 } else { 0 })); [Windows.Controls.Grid]::SetColumn($l, $(if ($nar) { 0 } else { 1 })); [Windows.Controls.Grid]::SetColumnSpan($l, $(if ($nar) { 3 } else { 1 }))
+        $l.Margin = $(if ($nar) { New-Thickness 0 10 0 0 } else { New-Thickness 0 0 24 0 })
+    })
+    $fl = [Windows.Controls.DockPanel]::new(); $fl.Margin = New-Thickness 0 12 0 12
     $box = [Windows.Controls.Border]::new(); $box.Style = $Window.FindResource('SegBox'); $seg = [Windows.Controls.StackPanel]::new(); $seg.Orientation = 'Horizontal'; $box.Child = $seg
     $fb = @{}
     foreach ($f in 'Tous', 'À revoir', 'À appliquer') {
@@ -54,7 +64,7 @@ function New-RecSummary([string]$Page) {
         $x.Add_Click({ param($s, $e) Set-RecFilter $s.DataContext.Page $s.DataContext.Filter })
         [void]$seg.Children.Add($x); $fb[$f] = $x
     }
-    $hint = New-Text 'Survoler « ? » : ce que fait le réglage ; bouton « Conseillé » d''une carte : ses réglages seulement' 'Muted'; $hint.VerticalAlignment = 'Center'; $hint.Margin = New-Thickness 14 0 0 0
+    $hint = New-Text 'Survoler « ? » : ce que fait le réglage ; pastille orange : à choisir ligne par ligne, selon l''usage' 'Muted'; $hint.TextWrapping = 'Wrap'; $hint.VerticalAlignment = 'Center'; $hint.Margin = New-Thickness 14 0 0 0
     [void]$fl.Children.Add($box); [void]$fl.Children.Add($hint)
     $host_ = $Ui["${Page}Top"]; [void]$host_.Children.Add($b); [void]$host_.Children.Add($fl)
     $RecSum.Built[$Page] = @{ Card = $b; Big = $big; Fill = $fill; Bar = $bar; Btn = $btn; Filters = $fb; Line = $fl }
@@ -76,7 +86,7 @@ function Update-RecSummary {
     foreach ($r in @($TweakRows)) { try { Update-RowMeta $r } catch { Write-Ignored 'Ligne de réglage' $_ } }
     # réglages conseillés lus une seule fois pour les 3 onglets et les boutons des cartes (avant : une passe complète par
     # onglet, plus une par carte)
-    $all = @(Get-RecTarget @('V', 'O') -All)
+    $all = @(Get-RecTarget @('V') -All)
     $byPage = @{}; foreach ($pg in $RecPages) { $byPage[$pg] = @{ Total = 0; Off = [Collections.ArrayList]::new() } }
     foreach ($x in $all) {
         $e = $byPage["$($x.Row.Tweak.Page)"]; if (-not $e) { continue }
@@ -103,7 +113,7 @@ function Update-RecSummary {
     foreach ($pg in $RecPages) { foreach ($x in $byPage[$pg].Off) { if ("$($x.Row.Staged)" -ne "$($x.V)") { [void]$todo.Add($x.Row) } } }
     Update-CardRecButton $todo
 }
-# 2.0 b16 : bouton « Conseillé (N) » en tête de chaque carte de réglages : met à la valeur conseillée (vertes et orange)
+# 2.0 b16 : bouton « Conseillé (N) » en tête de chaque carte de réglages : met à la valeur conseillée (vertes)
 # les seules lignes de cette carte qui en diffèrent, sans rien écrire (à valider par « Appliquer la sélection »)
 $RecSum.CardBtns = [Collections.ArrayList]::new()
 function Add-CardRecButton($C, $Rows) {
@@ -115,10 +125,10 @@ function Add-CardRecButton($C, $Rows) {
     [Windows.Controls.Grid]::SetColumn($b, $col); [void]$hdr.Children.Add($b)
     [void]$RecSum.CardBtns.Add($b)
 }
-# lignes d'une liste qui diffèrent de leur valeur conseillée (vertes et orange) et pas déjà choisies à cette valeur
+# lignes d'une liste qui diffèrent de leur valeur conseillée (vertes) et pas déjà choisies à cette valeur
 function Get-RecRowTarget($Rows) {
     $set = [Collections.Generic.HashSet[object]]::new(); foreach ($r in @($Rows)) { [void]$set.Add($r) }
-    foreach ($t in @(Get-RecTarget @('V', 'O'))) { if ($set.Contains($t.Row) -and "$($t.Row.Staged)" -ne "$($t.V)") { $t } }
+    foreach ($t in @(Get-RecTarget @('V'))) { if ($set.Contains($t.Row) -and "$($t.Row.Staged)" -ne "$($t.V)") { $t } }
 }
 function Update-CardRecButton($Todo) {
     foreach ($b in @($RecSum.CardBtns)) {
@@ -137,7 +147,7 @@ function Select-RecRow($Rows) {
     Show-Toast ('{0} {1} : valider par « Appliquer la sélection »' -f $t.Count, (Get-Plural $t.Count 'réglage sélectionné' 'réglages sélectionnés'))
     Update-RecSummary
 }
-# lignes gardées par un filtre : À revoir = valeur conseillée différente (vertes et orange) ; À appliquer = préparées
+# lignes gardées par un filtre : À revoir = valeur conseillée différente (vertes) ; À appliquer = préparées
 function Test-RecRowShown($R, [string]$Filter, $Off) {
     switch ($Filter) {
         'À revoir' { return [bool](@($Off | Where-Object { $_.Row -eq $R }).Count) }

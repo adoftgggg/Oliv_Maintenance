@@ -8,14 +8,25 @@ $ReportRelay = 'https://oliv-rapports.olivier-wetzel.workers.dev/rapport'
 $ReportRing = [Collections.Generic.Queue[string]]::new()
 $ReportMax = 80
 $ReportUI = @{ Btn = $null }
+# limites d'un nom : ni lettre, ni chiffre, ni tiret (avant : \w, qui compte « _ », laissait passer « NOM_2026.. »)
 function Protect-ReportText([string]$Text, [string[]]$Names, [string[]]$Profiles) {
     # adresses e-mail d'abord (sinon le nom masqué avant l'arobase les rendrait méconnaissables)
     $t = [regex]::Replace($Text, '[\w.+-]+@[\w-]+(\.[\w-]+)+', '<adresse e-mail>')
     foreach ($p in @($Profiles | Where-Object { $_ -and $_.Length -ge 4 } | Sort-Object Length -Descending)) { $t = [regex]::Replace($t, [regex]::Escape($p), '%USERPROFILE%', 'IgnoreCase') }
-    foreach ($n in @($Names | Where-Object { $_ -and $_.Length -ge 3 } | Sort-Object Length -Descending)) { $t = [regex]::Replace($t, '(?<![\w-])' + [regex]::Escape($n) + '(?![\w-])', '<masqué>', 'IgnoreCase') }
-    $t
+    foreach ($n in @($Names | Where-Object { $_ -and $_.Length -ge 3 } | Sort-Object Length -Descending)) { $t = [regex]::Replace($t, '(?<![\p{L}\p{N}-])' + [regex]::Escape($n) + '(?![\p{L}\p{N}-])', '<masqué>', 'IgnoreCase') }
+    # identifiant de compte Windows (SID local, de domaine ou Entra) : désigne le poste ou l'entreprise
+    [regex]::Replace($t, 'S-1-(5-21|12-1)(-\d+)+', '<identifiant>', 'IgnoreCase')
 }
-function Protect-ReportLocal([string]$Text) { Protect-ReportText $Text @($env:USERNAME, $UserName, $env:COMPUTERNAME) @($env:USERPROFILE, $UserProfilePath) }
+# noms à masquer : compte de l'élévation et compte de la session, avec et sans leur domaine, dossier du profil, domaine
+function Get-ReportName([string[]]$Accounts, [string[]]$Profiles, [string[]]$Others) {
+    @(@($Accounts) + @($Accounts | Where-Object { $_ } | ForEach-Object { $_ -split '\\' }) + @($Profiles | Where-Object { $_ } | ForEach-Object { Split-Path -Leaf $_ }) + @($Others) | Where-Object { $_ } | Select-Object -Unique)
+}
+function Protect-ReportLocal([string]$Text) {
+    # OneDrive professionnel : « OneDrive - Nom de l'entreprise »
+    $t = [regex]::Replace($Text, 'OneDrive - [^\\/"\r\n]+', 'OneDrive - <masqué>')
+    $pr = @($env:USERPROFILE, $UserProfilePath)
+    Protect-ReportText $t (Get-ReportName @($env:USERNAME, $UserName) $pr @($env:COMPUTERNAME, $env:USERDOMAIN)) $pr
+}
 function Get-ErrorReport([string]$Err, [string]$Doing) {
     $os = '{0} (build {1}.{2})' -f $OsCaption, $cvTop.CurrentBuild, $cvTop.UBR
     $log = @($ReportRing)

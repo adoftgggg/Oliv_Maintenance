@@ -10,13 +10,16 @@ $SvcCritical = @('RpcSs', 'RpcEptMapper', 'DcomLaunch', 'LSM', 'SamSs', 'EventLo
     'CoreMessagingRegistrar', 'SystemEventsBroker', 'Schedule', 'ProfSvc', 'gpsvc', 'Winmgmt', 'UserManager', 'StateRepository', 'TimeBrokerSvc',
     'Dhcp', 'Dnscache', 'nsi', 'BFE', 'mpssvc', 'WinDefend', 'WdNisSvc', 'SecurityHealthService', 'Sense', 'TrustedInstaller', 'CryptSvc', 'KeyIso', 'AppXSvc', 'ClipSVC',
     # élévation (UAC : l'application elle-même ne pourrait plus se relancer en administrateur), réseau, son, coffre des identifiants, installeur
-    'Appinfo', 'Wcmsvc', 'netprofm', 'NlaSvc', 'LanmanWorkstation', 'WlanSvc', 'Netman', 'Audiosrv', 'AudioEndpointBuilder', 'VaultSvc', 'msiserver', 'wscsvc')
+    'Appinfo', 'Wcmsvc', 'netprofm', 'NlaSvc', 'LanmanWorkstation', 'WlanSvc', 'Netman', 'Audiosrv', 'AudioEndpointBuilder', 'VaultSvc', 'msiserver', 'wscsvc',
+    # code PIN de la session, saisie au clavier et clavier tactile, touches multimédia, mises à jour de Windows
+    'NgcSvc', 'NgcCtnrSvc', 'TextInputManagementService', 'hidserv', 'wuauserv', 'UsoSvc', 'BITS')
 # importance affichée à côté du nom : Critique (arrêt et désactivation bloqués), Désactivable si... (service de Windows
 # inutile dans un cas précis), Windows (à laisser par défaut), Logiciel (installé par un logiciel : utile tant qu'il sert)
+# « toujours... » : sans condition ; « jamais conseillé : ... » : à garder, avec la raison (Get-SvcOptionalText)
 $SvcOptional = @{
     Fax = 'aucun fax n''est utilisé'; Spooler = 'aucune imprimante (ni impression PDF) n''est utilisée'; PrintNotify = 'aucune imprimante n''est utilisée'
     bthserv = 'aucun appareil Bluetooth n''est utilisé'; BTAGService = 'aucun casque Bluetooth n''est utilisé'; WSearch = 'la recherche de fichiers n''est pas utilisée (recherche alors plus lente)'
-    SysMain = 'le disque système est un SSD rapide (préchargement des programmes)'; DiagTrack = 'télémétrie envoyée à Microsoft : désactivable'; dmwappushservice = 'télémétrie : désactivable'
+    DiagTrack = 'toujours (télémétrie envoyée à Microsoft)'; dmwappushservice = 'toujours (télémétrie envoyée à Microsoft)'
     MapsBroker = 'l''application Cartes n''est pas utilisée'; RetailDemo = 'toujours (mode démo des magasins)'; WMPNetworkSvc = 'le partage de bibliothèque Windows Media n''est pas utilisé'
     XblAuthManager = 'aucun jeu Xbox / Game Pass'; XblGameSave = 'aucun jeu Xbox / Game Pass'; XboxNetApiSvc = 'aucun jeu Xbox / Game Pass'; XboxGipSvc = 'aucune manette ou accessoire Xbox'
     RemoteRegistry = 'toujours sur un PC personnel (accès au registre à distance)'; PhoneSvc = 'aucune téléphonie (Mobile connecté, appels)'; lfsvc = 'la localisation n''est pas utilisée'
@@ -29,10 +32,19 @@ $SvcOptional = @{
     gupdate = 'jamais conseillé : Google Chrome ne serait plus mis à jour'; gupdatem = 'jamais conseillé : Google Chrome ne serait plus mis à jour'; Netlogon = 'le PC n''est pas joint à un domaine'
     WinRM = 'aucune administration à distance (PowerShell à distance)'; AJRouter = 'aucun appareil connecté AllJoyn'; FrameServerMonitor = 'aucune caméra'; MixedRealityOpenXRSvc = 'aucun casque de réalité mixte'
 }
+# phrase affichée au survol de la pastille et dans le détail ('' : service sans conseil particulier). Avant : « Désactivable si : »
+# devant toutes les raisons, même « jamais conseillé » (Edge, Chrome) et « désactivable » (télémétrie)
+function Get-SvcOptionalText([string]$Name) {
+    $c = "$($SvcOptional[($Name -split '_')[0]])"
+    if (-not $c) { return '' }
+    if ($c -match '^jamais conseillé : (.+)$') { return "À garder : $($Matches[1])." }
+    if ($c -match '^toujours (.+)$') { return "Désactivable $($Matches[1])." }
+    "Désactivable si $c."
+}
 function Get-SvcLevel($S) {
-    if ($S.Name -in $SvcCritical) { return @{ L = 'Critique'; B = 'ErrFgBrush'; T = 'Indispensable à Windows ou à sa sécurité : arrêt et désactivation bloqués.' } }
-    $n = ("$($S.Name)" -split '_')[0]
-    if ($SvcOptional.ContainsKey($n)) { $c = $SvcOptional[$n]; return @{ L = $(if ($c -like 'jamais*') { 'À garder' } else { 'Désactivable' }); B = $(if ($c -like 'jamais*') { 'WarnFgBrush' } else { 'OkFgBrush' }); T = $(if ($c -like 'jamais*' -or $c -like 'toujours*') { $c.Substring(0, 1).ToUpper() + $c.Substring(1) + '.' } else { "Désactivable si $c." }) } }
+    if ($S.Name -in $SvcCritical) { return @{ L = 'Critique'; B = 'ErrFgBrush'; T = 'Indispensable à Windows, à sa sécurité ou à ses mises à jour : arrêt et désactivation bloqués.' } }
+    $c = Get-SvcOptionalText "$($S.Name)"
+    if ($c) { $keep = $c -like 'À garder*'; return @{ L = $(if ($keep) { 'À garder' } else { 'Désactivable' }); B = $(if ($keep) { 'WarnFgBrush' } else { 'OkFgBrush' }); T = $c } }
     if ($S.Ms) { return @{ L = 'Windows'; B = 'MutedBrush'; T = 'Service de Windows : à laisser tel quel sauf besoin précis.' } }
     @{ L = 'Logiciel'; B = 'AccentBrush'; T = 'Installé par ' + $(if ($S.Co) { $S.Co } else { 'un logiciel' }) + ' : utile tant que ce logiciel est utilisé ; s''il ne sert plus, le désinstaller plutôt que désactiver le service.' }
 }
@@ -236,8 +248,8 @@ function New-SvcDetail($S) {
     $d.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'BgBrush'); $d.Cursor = [Windows.Input.Cursors]::Arrow
     $sp = [Windows.Controls.StackPanel]::new(); $d.Child = $sp
     $ds = New-Text $(if ($S.Desc) { "$($S.Desc)" } else { 'Pas de description fournie par le service.' }) $(if ($S.Desc) { '' } else { 'Muted' }); $ds.TextWrapping = 'Wrap'; [void]$sp.Children.Add($ds)
-    $opt = $SvcOptional["$($S.Name)"]
-    if ($opt) { $t = New-Text ('Désactivable si : ' + $opt); $t.TextWrapping = 'Wrap'; $t.Margin = New-Thickness 0 6 0 0; $t.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'WarnFgBrush'); [void]$sp.Children.Add($t) }
+    $opt = $(if ($S.Name -in $SvcCritical) { '' } else { Get-SvcOptionalText "$($S.Name)" })
+    if ($opt) { $t = New-Text $opt; $t.TextWrapping = 'Wrap'; $t.Margin = New-Thickness 0 6 0 0; $t.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'WarnFgBrush'); [void]$sp.Children.Add($t) }
     $kv = [Windows.Controls.Grid]::new(); $kv.Margin = New-Thickness 0 10 0 0
     foreach ($w in 'Auto', '*', 'Auto') { $cd = [Windows.Controls.ColumnDefinition]::new(); $cd.Width = $(if ($w -eq '*') { [Windows.GridLength]::new(1, 'Star') } else { [Windows.GridLength]::Auto }); [void]$kv.ColumnDefinitions.Add($cd) }
     $i = 0
@@ -268,8 +280,9 @@ function Set-SvcRowLook([string]$Name) {
     $r.B1.ToolTip = $(if ($run -and $crit) { 'Service indispensable à Windows : arrêt non proposé' } elseif ($run -and -not $S.Stop) { 'Ce service refuse l''arrêt' } elseif (-not $run -and $dis) { 'Service désactivé : le réactiver d''abord' } else { $null })
     # bouton 2 : Désactiver / Réactiver
     $r.B2.DataContext = $(if ($dis) { 'enable' } else { 'disable' }); $r.B2.Content = $(if ($dis) { 'Réactiver' } else { 'Désactiver' })
-    $r.B2.IsEnabled = -not $busy -and -not $crit -and -not $S.User -and $S.Start -notin 'Boot', 'System'
-    $r.B2.ToolTip = $(if ($crit) { 'Service indispensable à Windows : désactivation non proposée' } elseif ($S.User) { 'Service par utilisateur : type de démarrage géré par Windows' } elseif ($dis) { 'Remet le type de démarrage d''avant la désactivation (Manuel si inconnu)' } else { 'Arrête le service et l''empêche de démarrer' })
+    # service indispensable déjà désactivé (version précédente, autre outil) : « Réactiver » reste possible
+    $r.B2.IsEnabled = -not $busy -and ($dis -or -not $crit) -and -not $S.User -and $S.Start -notin 'Boot', 'System'
+    $r.B2.ToolTip = $(if ($crit -and -not $dis) { 'Service indispensable à Windows : désactivation non proposée' } elseif ($S.User) { 'Service par utilisateur : type de démarrage géré par Windows' } elseif ($dis) { 'Remet le type de démarrage d''avant la désactivation (Manuel si inconnu)' } else { 'Arrête le service et l''empêche de démarrer' })
 }
 function Test-SvcVisible($S, [string]$Q) {
     if ($SvcUI.Scope -eq 'Other' -and $S.Ms) { return $false }

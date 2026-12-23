@@ -14,6 +14,8 @@ function Write-TaskLog {
         if ($Level -eq 'ERROR') { $Sync.TaskRes.Err++ } elseif ($Level -eq 'WARN') { $Sync.TaskRes.Warn++ }
         if ($Level -in 'OK', 'BILAN', 'WARN', 'ERROR' -and $Message) { $Sync.TaskRes.Last = $Message }
     }
+    # « Réparer et réessayer » (Windows Update) : un seul bandeau pour toute la réparation (Show-WuFailBanner)
+    if ($Level -eq 'ERROR' -and $Sync.Params.WuRepair) { [void]$Sync.WuErrOwn.Add($Message) }
     $Sync.Queue.Enqueue($line)
     try { [IO.File]::AppendAllText($Sync.LogFile, $line + [Environment]::NewLine, [Text.Encoding]::UTF8) }
     catch {
@@ -214,6 +216,44 @@ function Start-CleanMgr {
     while (-not $Sync.Aborted -and [DateTime]::Now -lt $lim -and @(Get-Process -Name cleanmgr -ErrorAction SilentlyContinue | Where-Object { try { $_.StartTime -ge $t0 } catch { $false } }).Count) { Start-Sleep -Seconds 2 }
     Write-TaskLog "cleanmgr terminé (code $($p.ExitCode))."
 }
+# Verdicts en une phrase, avec la suite à donner ; Short : même verdict dans la carte Réparation de Windows. Avant : code de
+# retour de DISM et de SFC ignoré, « Terminé » dans tous les cas
+# $State : état de l'image lu après l'analyse (Healthy, Repairable, NonRepairable ; vide si illisible)
+function Get-DismVerdict([int64]$Code, [bool]$Fix, [string]$State) {
+    if ($Code -lt 0) { $Code += 4294967296 }
+    $hex = '0x{0:X8}' -f $Code
+    if ($Code -notin 0, 3010) {
+        if (-not $Fix) { return @{ Level = 'ERROR'; Short = 'analyse impossible'; Text = "Analyse de l'image Windows impossible (code $hex) : redémarrer le PC, puis relancer l'analyse." } }
+        $why = $(if ($hex -in '0x800F081F', '0x800F0906', '0x800F0907') { "les fichiers sains n'ont pas pu être téléchargés. Vérifier la connexion Internet, puis réessayer" } elseif ($hex -eq '0x80070070') { 'espace disque insuffisant. Libérer de la place, puis réessayer' } else { 'redémarrer le PC, puis réessayer' })
+        return @{ Level = 'ERROR'; Short = 'image non réparée'; Text = "Image Windows non réparée (code $hex) : $why." }
+    }
+    if ($Fix) { return @{ Level = 'OK'; Short = 'image réparée'; Text = "Image Windows saine ou réparée. Suite conseillée : Fichiers de Windows > Réparer$(if ($Code -eq 3010) { ', après un redémarrage du PC' })." } }
+    switch ($State) {
+        'Healthy' { return @{ Level = 'OK'; Short = 'image saine'; Text = 'Image Windows saine : rien à réparer.' } }
+        'Repairable' { return @{ Level = 'WARN'; Short = 'image abîmée, à réparer'; Text = 'Image Windows abîmée mais réparable : lancer Image de Windows > Réparer.' } }
+        'NonRepairable' { return @{ Level = 'ERROR'; Short = 'image non réparable'; Text = 'Image Windows trop abîmée pour être réparée : réinstaller Windows en gardant fichiers et logiciels.' } }
+    }
+    @{ Level = 'INFO'; Short = ''; Text = "Analyse de l'image Windows terminée, état non communiqué par Windows : résultat dans les lignes ci-dessus." }
+}
+# $Lines : lignes [SR] de CBS.log de cette exécution (toujours en anglais) ; $null si le journal est illisible. Fichier : dernier
+# texte entre guillemets, sans son dossier (certaines lignes donnent d'abord le dossier : un seul fichier compté pour tous)
+function Get-SfcVerdict([int64]$Code, [bool]$Fix, $Lines) {
+    $file = { param($Re) @(@($Lines) | ForEach-Object { if ("$_" -match $Re) { $qt = [regex]::Matches("$_", '"([^"]+)"'); if ($qt.Count) { ($qt[$qt.Count - 1].Groups[1].Value -split '\\')[-1] } else { "$_" -replace '^.*?\[SR\]\s*', '' } } } | Select-Object -Unique) }
+    $bad = @(& $file 'Cannot repair member file'); $fixed = @(@(& $file 'Repairing (corrupted )?file|Repaired file') | Where-Object { $bad -notcontains $_ })
+    if ($bad.Count -and -not $Fix) { return @{ Level = 'WARN'; Short = 'fichiers abîmés, à réparer'; Text = '{0} : lancer Image de Windows et Fichiers de Windows > Réparer.' -f (Get-Plural $bad.Count '1 fichier système abîmé' "$($bad.Count) fichiers système abîmés") } }
+    if ($bad.Count) { return @{ Level = 'ERROR'; Short = 'fichiers non réparés'; Text = '{0} : lancer Image de Windows > Réparer, puis de nouveau Fichiers de Windows > Réparer.' -f (Get-Plural $bad.Count '1 fichier système non réparé' "$($bad.Count) fichiers système non réparés") } }
+    if ($Fix -and $fixed.Count) { return @{ Level = 'OK'; Short = 'fichiers réparés'; Text = '{0} : redémarrer le PC pour terminer.' -f (Get-Plural $fixed.Count '1 fichier système réparé' "$($fixed.Count) fichiers système réparés") } }
+    # aucune ligne de contrôle : SFC n'a pas travaillé (réparation en attente d'un redémarrage, service arrêté)
+    if ($Code -ne 0 -and -not @($Lines | Where-Object { $_ }).Count) { return @{ Level = 'ERROR'; Short = 'contrôle impossible'; Text = "Contrôle des fichiers système impossible (code $Code) : redémarrer le PC, puis réessayer." } }
+    if ($Code -ne 0) { return @{ Level = 'WARN'; Short = 'résultat incertain'; Text = "SFC a signalé un problème (code $Code) sans nommer de fichier : lancer Image de Windows > Réparer, puis réessayer." } }
+    if ($null -eq $Lines) { return @{ Level = 'INFO'; Short = ''; Text = 'Contrôle des fichiers système terminé : résultat dans les lignes ci-dessus.' } }
+    @{ Level = 'OK'; Short = 'fichiers sains'; Text = 'Aucun fichier système abîmé.' }
+}
+function Write-RepairVerdict($V) {
+    if ($Sync.Aborted) { return }
+    Write-TaskLog $V.Text $V.Level
+    if ($Sync.TaskRes) { $Sync.TaskRes.Verdict = $V.Short }
+}
 # lignes [SR] de CBS.log datées du lancement de SFC ou après (format « yyyy-MM-dd HH:mm:ss, ... » ; 5 s de marge) : avant,
 # le détail mêlait les lignes de toutes les exécutions précédentes
 function Select-SfcLine($Lines, [DateTime]$Since) {
@@ -225,12 +265,15 @@ function Select-SfcLine($Lines, [DateTime]$Since) {
 function Invoke-SfcRun {
     param([string]$Switch)
     $t0 = [DateTime]::Now
-    [void](Invoke-Native "$env:windir\System32\sfc.exe" @($Switch) -Utf16 -Console)
+    $rc = Invoke-Native "$env:windir\System32\sfc.exe" @($Switch) -Utf16 -Console
+    $sr = $null
     try {
         $out = Join-Path (Split-Path $Sync.LogFile) ('{0}_{1:yyyyMMdd-HHmmss}_sfc-detail.txt' -f $env:COMPUTERNAME, (Get-Date))
-        Select-SfcLine @(Select-String -LiteralPath "$env:windir\Logs\CBS\CBS.log" -Pattern '\[SR\]' -ErrorAction Stop | ForEach-Object { $_.Line }) $t0 | Set-Content -LiteralPath $out -Encoding UTF8
+        $sr = @(Select-SfcLine @(Select-String -LiteralPath "$env:windir\Logs\CBS\CBS.log" -Pattern '\[SR\]' -ErrorAction Stop | ForEach-Object { $_.Line }) $t0)
+        $sr | Set-Content -LiteralPath $out -Encoding UTF8
         Write-TaskLog "Détail SFC ([SR] de CBS.log) : $out"
     } catch { Write-TaskLog "Extraction CBS.log impossible : $($_.Exception.Message)" 'WARN' }
+    Write-RepairVerdict (Get-SfcVerdict $rc ($Switch -eq '/scannow') $sr)
 }
 
 function Invoke-Task_RestorePoint {
@@ -245,7 +288,7 @@ function Invoke-Task_RestorePoint {
             if ($rp.Count) { $Sync.RestoreLast = @{ Time = [Management.ManagementDateTimeConverter]::ToDateTime($rp[-1].CreationTime); Desc = "$($rp[-1].Description)" } }
         } catch { Write-Ignored 'Lecture des points de restauration' $_ }
     } catch {
-        Write-TaskLog "Point de restauration impossible : $($_.Exception.Message) - protection système active sur $SysDrive ?" 'WARN'
+        Write-TaskLog "Point de restauration impossible : $($_.Exception.Message) - protection système active sur $SysDrive ?" 'ERROR'
     } finally {
         if ($null -eq $old) { Remove-ItemProperty -Path $key -Name SystemRestorePointCreationFrequency -ErrorAction SilentlyContinue }
         else { Set-ItemProperty -Path $key -Name SystemRestorePointCreationFrequency -Value $old -Type DWord -ErrorAction SilentlyContinue }
@@ -342,7 +385,8 @@ function Invoke-Task_Smart {
             $a = { param($id) if ($at.ContainsKey($id)) { $at[$id].Raw } }
             $t194 = & $a 194; if ($null -ne $t194) { & $l 'Température actuelle (°C)' ([int]($t194 -band 0xFF)) }
             if ($r -and $r.TemperatureMax) { & $l 'Température maximale (°C)' $r.TemperatureMax }
-            if ($r -and $null -ne $r.Wear) { & $l 'Usure (%)' $r.Wear }
+            # usure d'un SSD SATA : même seuil que NVMe (avant : affichée sans alerte, verdict OK pour un SSD en fin de vie)
+            if ($r -and $null -ne $r.Wear) { & $l 'Usure (%)' $r.Wear; if ($r.Wear -ge 80) { $alerts += "usure élevée : $($r.Wear) %" } }
             $h9 = & $a 9; if ($null -ne $h9) { & $l 'Heures de fonctionnement' ('{0:N0} h' -f (Get-SmartLow $h9)) }
             foreach ($p in @(@(12, 'Cycles d''alimentation'), @(5, 'Secteurs réalloués (05)'), @(197, 'Secteurs en attente de réallocation (C5)'),
                              @(198, 'Secteurs non corrigeables (C6)'), @(187, 'Erreurs non corrigées signalées (BB)'), @(199, 'Erreurs CRC interface (C7)'),
@@ -410,6 +454,11 @@ function Invoke-Task_Battery {
         Write-TaskLog "Rapport de batterie : $file" 'OK'
     } else { Write-TaskLog 'Le rapport de batterie n''a pas été créé.' 'WARN' }
 }
-function Invoke-Task_DismScan    { [void](Invoke-Native "$env:windir\System32\dism.exe" @('/Online', '/Cleanup-Image', '/ScanHealth') -Console) }
-function Invoke-Task_DismRestore { [void](Invoke-Native "$env:windir\System32\dism.exe" @('/Online', '/Cleanup-Image', '/RestoreHealth') -Console) }
+function Invoke-Task_DismScan {
+    $rc = Invoke-Native "$env:windir\System32\dism.exe" @('/Online', '/Cleanup-Image', '/ScanHealth') -Console
+    # état noté par l'analyse, lu sans dépendre de la langue de DISM (code 0 que l'image soit saine ou abîmée)
+    $st = ''; if ($rc -eq 0 -and -not $Sync.Aborted) { try { $st = "$((Repair-WindowsImage -Online -CheckHealth -ErrorAction Stop).ImageHealthState)" } catch { Write-Ignored 'État de l''image Windows' $_ } }
+    Write-RepairVerdict (Get-DismVerdict $rc $false $st)
+}
+function Invoke-Task_DismRestore { Write-RepairVerdict (Get-DismVerdict (Invoke-Native "$env:windir\System32\dism.exe" @('/Online', '/Cleanup-Image', '/RestoreHealth') -Console) $true '') }
 '@

@@ -62,9 +62,10 @@ function Update-DiagAge {
 }
 # 2.0 b13 : alertes ignorées (BitLocker désactivé voulu, par exemple) : clé « libellé|état », gardée dans le registre du
 # compte ; l'alerte revient seule si l'état change (BitLocker suspendu au lieu de désactivé). Ligne grisée « ignoré »,
-# plus comptée dans la vue d'ensemble ni dans le verdict.
+# plus comptée dans la vue d'ensemble ni dans le verdict. Toutes les alertes de l'Accueil peuvent l'être ; état = S (repère
+# posé par la collecte : date du dernier écran bleu, palier d'usure...), à défaut X puis la valeur affichée.
 function Get-DiagIgnore { @("$(Get-RegValue $CardRegKey 'AlertesIgnorees')" -split ';' | Where-Object { $_ }) }
-function Get-DiagIgnoreKey($It) { '{0}|{1}' -f $It.K, $(if ($It.X) { $It.X } else { $It.V }) }
+function Get-DiagIgnoreKey($It) { '{0}|{1}' -f $It.K, ("$(if ($It.S) { $It.S } elseif ($It.X) { $It.X } else { $It.V })" -replace '[;\r\n]+', ',') }
 function Set-DiagIgnoreList($Items, [string[]]$Ignored) {
     foreach ($it in @($Items)) {
         if (-not $it) { continue }
@@ -75,14 +76,100 @@ function Set-DiagIgnoreList($Items, [string[]]$Ignored) {
     }
 }
 function Switch-DiagIgnore([string]$Key, [bool]$On) {
-    $l = [Collections.Generic.List[string]]::new(); foreach ($x in Get-DiagIgnore) { if ($x -ne $Key) { $l.Add($x) } }
-    if ($On) { $l.Add($Key) }
-    Set-RegValue $CardRegKey 'AlertesIgnorees' ($l -join ';') 'String'
     $what = ($Key -split '\|')[0]
+    Set-RegValue $CardRegKey 'AlertesIgnorees' ((Get-DiagIgnoreNext (Get-DiagIgnore) $Key $On) -join ';') 'String'
     Write-UiLog $(if ($On) { "$what : alerte ignorée (elle revient si l'état change)." } else { "$what : alerte de nouveau signalée." }) 'APP'
     Show-Toast $(if ($On) { "$what : alerte ignorée" } else { "$what : alerte rétablie" })
     if ($Sync.Diag) { Show-DiagResult $Sync.Diag }
-    try { Update-Overview } catch { Write-Ignored 'Vue d''ensemble' $_ }
+    try { Request-OvUpdate } catch { Write-Ignored 'Vue d''ensemble' $_ }
+}
+# liste enregistrée après un choix : un seul état ignoré par alerte (le dernier), les anciens états de la même alerte retirés
+function Get-DiagIgnoreNext([string[]]$List, [string]$Key, [bool]$On) {
+    $pre = ($Key -split '\|')[0] + '|'
+    foreach ($x in @($List)) { if ($x -and -not $x.StartsWith($pre, [StringComparison]::Ordinal)) { $x } }
+    if ($On) { $Key }
+}
+# ---------- Points du poste hors diagnostic, sur le même modèle (K, V, B, S, Strong) : santé des disques et volumes presque
+# pleins. Même liste pour la carte Sécurité et stabilité, la tuile « État du poste », le verdict et les notifications.
+# Santé inconnue (disque ou contrôleur qui ne la donne pas) : pas d'alerte, et pas annoncée comme vérifiée (Test-DiskHealthKnown)
+function Get-DiskHealthItem($Disks) {
+    foreach ($d in @($Disks)) {
+        if (-not $d) { continue }
+        $k = 'Disque {0} ({1})' -f $d.Id, "$($d.Name)".Trim()
+        if ($d.Predict -or "$($d.Health)" -eq 'Unhealthy') { @{ K = $k; V = 'défaillant : sauvegarder les fichiers maintenant, puis remplacer ce disque'; B = 'ErrFgBrush'; S = 'defaillant'; Strong = $true; N = 'Disque défaillant' } }
+        elseif ("$($d.Health)" -eq 'Warning') { @{ K = $k; V = 'avertissement de Windows : sauvegarder les fichiers et surveiller ce disque'; B = 'WarnFgBrush'; S = 'avertissement'; N = 'Disque à surveiller' } }
+        # usé (80 % de l'endurance prévue) : par dizaine, l'alerte ignorée revient au palier suivant
+        if ($null -ne $d.Wear -and $d.Wear -ge 80) { @{ K = "Usure du disque $($d.Id)"; V = ('{0} % de l''endurance prévue consommée : prévoir une sauvegarde et son remplacement' -f $d.Wear); B = 'WarnFgBrush'; S = "$([math]::Floor($d.Wear / 10))"; N = 'Disque usé' } }
+    }
+}
+function Test-DiskHealthKnown($Disks) {
+    $l = @($Disks | Where-Object { $_ })
+    [bool]($l.Count -and -not @($l | Where-Object { -not $_.Health -and -not $_.Predict }).Count)
+}
+# volume presque plein : moins de 10 % libres ET moins de 50 Go (10 % d'un disque de 4 To = 400 Go, rien à signaler) ;
+# lecteur système : aussi sous 10 Go (place demandée par les mises à jour de Windows)
+function Test-VolumeLow([double]$Free, [double]$Total, [bool]$System) {
+    if ($Total -le 0) { return $false }
+    ($Free / $Total -lt 0.1 -and $Free -lt 50GB) -or ($System -and $Free -lt 10GB)
+}
+# volume surveillé : volume fixe où l'on range des fichiers ; ni amovible, ni disque USB ou image montée, ni partition de
+# récupération ou de démarrage (petite, ou nommée ainsi) à laquelle une lettre a été donnée
+function Test-VolumeWatched($V, [string]$Bus, [bool]$System) {
+    if ($System) { return $true }
+    -not ($V.Rem -or $Bus -in 'USB', 'SD', 'Fichier' -or [double]$V.Total -lt 5GB -or "$($V.Label)" -match '(?i)r[ée]cup[ée]ration|recovery|winre|r[ée]serv[ée] au syst|system reserved|^(EFI|ESP|SYSTEM)$')
+}
+function Get-VolumeItem($Vols, $Disks, $VolDisk, [string]$SysDrive) {
+    foreach ($v in @($Vols)) {
+        if (-not $v -or -not $v.Total) { continue }
+        $n = "$($v.Name)".TrimEnd('\'); $sys = $n -eq $SysDrive
+        $id = $(if ($VolDisk) { "$(@($VolDisk[$n])[0])" } else { '' })
+        # disque du volume pas encore lu : peut être un disque USB, attendu (avant : signalé « presque plein » puis retiré)
+        if (-not $sys -and -not $id) { continue }
+        $bus = "$(@($Disks | Where-Object { $_ -and $id -and "$($_.Id)" -eq $id })[0].Bus)"
+        if (-not (Test-VolumeWatched $v $bus $sys) -or -not (Test-VolumeLow $v.Free $v.Total $sys)) { continue }
+        $pct = 100 * [double]$v.Free / [double]$v.Total
+        # Act : action qui correspond au volume (nettoyage de Windows pour le lecteur système, analyse de l'espace pour un autre)
+        @{ K = "Espace libre sur $n"; V = ('{0:N1} Go libres sur {1:N0} Go' -f ($v.Free / 1GB), ($v.Total / 1GB)); B = 'WarnFgBrush'; S = $(if ($pct -lt 2) { 'moins de 2 %' } elseif ($pct -lt 5) { 'moins de 5 %' } else { 'moins de 10 %' }); N = 'Disque presque plein'
+           Act = $(if ($sys) { 'clean' } else { 'space' }); Path = "$n\" }
+    }
+}
+function Get-PcPoint {
+    $s = $Sync.InfoSlow
+    $l = @(Get-DiskHealthItem $s.Disks) + @(Get-VolumeItem $Sync.Vols $s.Disks $s.VolDisk $env:SystemDrive)
+    Set-DiagIgnoreList $l (Get-DiagIgnore)
+    $l
+}
+# liste changée (alerte apparue, aggravée, disparue, ignorée) ; pas le texte : l'espace libre varie sans arrêt
+function Get-PointSig($Points) { @($Points | Where-Object { $_ } | ForEach-Object { '{0}|{1}' -f (Get-DiagIgnoreKey $_), $_.B }) -join "`n" }
+function Invoke-PointAction([string]$Act, [string]$Path) {
+    switch ($Act) {
+        'clean' { Show-Page 'Maint' }
+        'space' { Show-SpaceAnalyzer; if ($TreeUI.Win) { Set-TreeTarget $Path } }
+        default { Show-OvDetail 'State' }
+    }
+}
+# bouton « ... » au bout d'une ligne du diagnostic, ouvre le menu $Cm
+function Add-RowMenu($V, $Cm, [string]$Tip) {
+    $g = $V.Parent; $V.VerticalAlignment = 'Center'; $g.Children[0].VerticalAlignment = 'Center'
+    $col = Add-AutoColumn $g
+    $b = [Windows.Controls.Button]::new(); $b.Style = $Window.FindResource('IconBtn')
+    $b.Content = [string][char]0xE712; $b.Width = 30; $b.Height = 26; $b.Margin = New-Thickness 6 0 0 0; $b.VerticalAlignment = 'Center'
+    $b.LayoutTransform = [Windows.Media.RotateTransform]::new(90); $b.ToolTip = $Tip
+    $b.ContextMenu = $Cm
+    $b.Add_Click({ param($s, $e) $s.ContextMenu.PlacementTarget = $s; $s.ContextMenu.Placement = 'Bottom'; $s.ContextMenu.IsOpen = $true })
+    [Windows.Controls.Grid]::SetColumn($b, $col); [Windows.Controls.Grid]::SetRowSpan($b, 2); [void]$g.Children.Add($b)
+}
+# « Ignorer cette alerte » / « Signaler de nouveau cette alerte », le même choix pour toutes les alertes
+function Add-IgnoreMenuItem($Cm, $It) {
+    $ign = [bool]$It.OB; if (-not $ign -and "$($It.B)" -notin 'WarnFgBrush', 'ErrFgBrush') { return }
+    if ($Cm.Items.Count) { [void]$Cm.Items.Add([Windows.Controls.Separator]::new()) }
+    $mi = [Windows.Controls.MenuItem]::new(); $mi.Header = $(if ($ign) { 'Signaler de nouveau cette alerte' } else { 'Ignorer cette alerte' })
+    $mi.ToolTip = $(if ($ign) { 'Compter de nouveau cet état comme un point à vérifier' } else { 'Ne plus compter cet état comme un point à vérifier ; l''alerte revient si l''état change' })
+    $mi.Tag = @{ K = (Get-DiagIgnoreKey $It); On = -not $ign }; $mi.Add_Click({ param($s, $e) Switch-DiagIgnore $s.Tag.K ([bool]$s.Tag.On) }); [void]$Cm.Items.Add($mi)
+}
+function Add-IgnoreMenu($V, $It) {
+    $cm = [Windows.Controls.ContextMenu]::new(); Add-IgnoreMenuItem $cm $It
+    if ($cm.Items.Count) { Add-RowMenu $V $cm 'Ignorer ou signaler cette alerte' }
 }
 function Show-DiagResult($D) {
     $InfoUI.DiagPanel.Children.Clear()
@@ -90,12 +177,22 @@ function Show-DiagResult($D) {
     # historique Windows Update (dernière installée / en échec) : affiché dans la carte Mises à jour Windows
     $InfoUI.WuHist = @($D.Items | Where-Object { "$($_.K)" -like 'Dernière mise à jour*' })
     try { if ($InfoUI.WuPanel) { Show-WuPending } } catch { Write-Ignored 'Carte Mises à jour Windows' $_ }
-    foreach ($it in @($D.Items | Where-Object { "$($_.K)" -notlike 'Dernière mise à jour*' })) {
+    $pts = @(Get-PcPoint); $InfoUI.PtSig = Get-PointSig $pts; if ($OvUI.Cache) { $OvUI.Cache.Remove('Points') }
+    foreach ($it in @($D.Items | Where-Object { "$($_.K)" -notlike 'Dernière mise à jour*' }) + $pts) {
         if ($it.K -eq 'Clé de récupération' -and $it.V -match '^\d{6}(-\d{6}){7}$') { Add-RecoveryKeyRow $it.V }
         else {
             $v = Add-TileKV $InfoUI.DiagPanel $it.K $it.V $it.B -Inline; if ($it.T) { $v.ToolTip = $it.T }
-            if ("$($it.X)" -like 'av:*') { Add-AvScanMenu $v "$($it.X)".Substring(3) ([int]$it.TN) ([int]$it.TA) }
-            elseif ($it.X) { Add-BitLockerMenu $v "$($it.X)" (Get-DiagIgnoreKey $it) ([bool]$it.OB) ("$($it.B)" -in 'WarnFgBrush', 'ErrFgBrush') }
+            if ("$($it.X)" -like 'av:*') { Add-AvScanMenu $v "$($it.X)".Substring(3) ([int]$it.TN) ([int]$it.TA) $it }
+            elseif ($it.X) { Add-BitLockerMenu $v "$($it.X)" $it }
+            else {
+                if ($it.Act) {
+                    $col = Add-AutoColumn $v.Parent; $b = New-Button $(if ($it.Act -eq 'clean') { 'Nettoyer' } else { 'Analyser' }); $b.Margin = New-Thickness 10 0 0 0; $b.VerticalAlignment = 'Center'
+                    $b.ToolTip = $(if ($it.Act -eq 'clean') { 'Ouvrir le nettoyage de Windows' } else { "Voir ce qui occupe la place sur $($it.Path)" })
+                    $b.Tag = $it; $b.Add_Click({ param($s, $e) Invoke-PointAction $s.Tag.Act $s.Tag.Path })
+                    [Windows.Controls.Grid]::SetColumn($b, $col); [Windows.Controls.Grid]::SetRowSpan($b, 2); [void]$v.Parent.Children.Add($b)
+                }
+                Add-IgnoreMenu $v $it
+            }
         }
     }
     Update-DiagAge
@@ -112,15 +209,9 @@ function Add-RecoveryKeyRow([string]$Key) {
 # Désactiver : déchiffrement complet en arrière-plan, après confirmation. Reprendre : protection suspendue (mise à jour du
 # BIOS...) réactivée ; reprendre le chiffrement : conversion en pause relancée. Opérations dans une tâche de fond (module
 # BitLocker, CIM), diagnostic relancé à la fin.
-function Add-BitLockerMenu($V, [string]$State, [string]$IgnKey = '', [bool]$Ignored = $false, [bool]$Alert = $false) {
+function Add-BitLockerMenu($V, [string]$State, $It) {
     $InfoUI.BlValue = $V
     if ($State -in 'encrypting', 'decrypting') { Start-BlWatch }
-    $g = $V.Parent
-    $V.VerticalAlignment = 'Center'; $g.Children[0].VerticalAlignment = 'Center'
-    $col = Add-AutoColumn $g
-    $b = [Windows.Controls.Button]::new(); $b.Style = $Window.FindResource('IconBtn')
-    $b.Content = [string][char]0xE712; $b.Width = 30; $b.Height = 26; $b.Margin = New-Thickness 6 0 0 0; $b.VerticalAlignment = 'Center'
-    $b.LayoutTransform = [Windows.Media.RotateTransform]::new(90); $b.ToolTip = 'Actions BitLocker'
     $cm = [Windows.Controls.ContextMenu]::new()
     $busy = $State -in 'encrypting', 'decrypting' -or $BgJobs.ContainsKey('BitLocker')
     $add = { param([string]$T, [string]$A, [bool]$On) $mi = [Windows.Controls.MenuItem]::new(); $mi.Header = $T; $mi.Tag = $A; $mi.IsEnabled = $On -and -not $busy; $mi.Add_Click({ param($s, $e) Invoke-BitLockerAction "$($s.Tag)" }); [void]$cm.Items.Add($mi) }
@@ -131,15 +222,8 @@ function Add-BitLockerMenu($V, [string]$State, [string]$IgnKey = '', [bool]$Igno
     if ($State -eq 'paused') { & $add 'Reprendre le chiffrement (ou déchiffrement)' 'resumeconv' $true }
     & $add 'Désactiver BitLocker...' 'disable' ($State -in 'on', 'suspended')
     # BitLocker désactivé voulu (poste fixe, chiffrement géré ailleurs) : alerte à ignorer, réversible
-    if ($IgnKey -and ($Ignored -or $Alert)) {
-        [void]$cm.Items.Add([Windows.Controls.Separator]::new())
-        $mi = [Windows.Controls.MenuItem]::new(); $mi.Header = $(if ($Ignored) { 'Signaler de nouveau cette alerte' } else { 'Ignorer cette alerte' })
-        $mi.ToolTip = $(if ($Ignored) { 'Compter de nouveau cet état comme un point à vérifier' } else { 'Ne plus compter cet état comme un point à vérifier ; l''alerte revient si l''état change' })
-        $mi.Tag = @{ K = $IgnKey; On = -not $Ignored }; $mi.Add_Click({ param($s, $e) Switch-DiagIgnore $s.Tag.K ([bool]$s.Tag.On) }); [void]$cm.Items.Add($mi)
-    }
-    $b.ContextMenu = $cm
-    $b.Add_Click({ param($s, $e) $s.ContextMenu.PlacementTarget = $s; $s.ContextMenu.Placement = 'Bottom'; $s.ContextMenu.IsOpen = $true })
-    [Windows.Controls.Grid]::SetColumn($b, $col); [Windows.Controls.Grid]::SetRowSpan($b, 2); [void]$g.Children.Add($b)
+    Add-IgnoreMenuItem $cm $It
+    Add-RowMenu $V $cm 'Actions BitLocker'
 }
 function Invoke-BitLockerAction([string]$Action) {
     if ($BgJobs.ContainsKey('BitLocker')) { return }
@@ -147,7 +231,7 @@ function Invoke-BitLockerAction([string]$Action) {
     switch ($Action) {
         'enable' {
             $msg = "Activer BitLocker sur $vol ?`n`nChiffrement de l'espace utilisé du volume, en arrière-plan (le poste reste utilisable), avec la puce TPM et une clé de récupération numérique.`n`n" +
-                   'Notez la clé de récupération, affichée ensuite dans la carte Sécurité et stabilité de l''Accueil : sans elle, les données sont perdues après un changement de carte mère, de TPM ou certains réglages du BIOS. Elle est aussi sauvegardée dans Entra ID ou Active Directory si le poste y est joint.'
+                   'La clé de récupération est à garder hors de ce PC : sans elle, les données sont perdues après un changement de carte mère, de TPM ou certains réglages du BIOS. Elle est sauvegardée dans Entra ID ou Active Directory si le poste y est joint ; sinon, une fenêtre propose de l''enregistrer à la fin.'
             if ((Show-Dialog $msg 'Warn' @(@{ T = 'Annuler'; V = $false; D = $true; C = $true }, @{ T = 'Activer'; V = $true; S = 'WarnBtn' })) -ne $true) { return }
         }
         'disable' {
@@ -185,6 +269,8 @@ try {
                 }
             }
             $r.Backup = (@($bk | Select-Object -Unique) -join ' + ')
+            # clé gardée en mémoire le temps de la proposer à l'enregistrement (jamais dans le Journal ni un rapport)
+            if (-not $r.Backup) { $r.Keys = @($kp | ForEach-Object { @{ Id = "$($_.KeyProtectorId)"; Key = "$($_.RecoveryPassword)" } }) }
             $r.Ok = $true; $r.Msg = 'activé, chiffrement en cours en arrière-plan'
         }
         'disable' { [void](Disable-BitLocker -MountPoint $vol -ErrorAction Stop); $r.Ok = $true; $r.Msg = 'désactivé, déchiffrement en cours en arrière-plan' }
@@ -200,6 +286,49 @@ try {
 } catch { $r.Msg = $_.Exception.Message }
 $Sync.BlResult = $r
 '@
+# contenu du fichier de la clé de récupération : tout ce que demande l'écran de récupération BitLocker
+function Format-BitLockerKeyFile([string]$Computer, [string]$Vol, $Keys, [DateTime]$When) {
+    $l = @('Clé de récupération BitLocker', '', "Ordinateur : $Computer", "Lecteur : $Vol", ('Enregistrée le : {0:dd/MM/yyyy HH:mm}' -f $When), '')
+    foreach ($k in @($Keys)) { $l += "Identificateur : $("$($k.Id)".Trim('{}'))"; $l += "Clé de récupération : $($k.Key)"; $l += '' }
+    $l += 'À garder hors de cet ordinateur (clé USB, papier, espace en ligne personnel). Toute personne qui a cette clé et le disque peut lire les données.'
+    $l -join "`r`n"
+}
+# fichier choisi sur le lecteur qu'il doit débloquer : inutilisable le jour où la clé est demandée
+function Test-KeyFileUseless([string]$Path, [string]$Vol) { "$([IO.Path]::GetPathRoot($Path))".TrimEnd('\') -eq $Vol.TrimEnd('\') }
+function Save-BitLockerKey([string]$Vol, $Keys, $Status) {
+    $dlg = [Microsoft.Win32.SaveFileDialog]::new(); $dlg.Title = 'Enregistrer la clé de récupération BitLocker (clé USB conseillée)'; $dlg.Filter = 'Fichier texte (*.txt)|*.txt'
+    $dlg.FileName = 'Cle de recuperation BitLocker {0} {1}.txt' -f $env:COMPUTERNAME, $Vol.TrimEnd(':', '\')
+    # clé USB branchée proposée d'abord
+    $usb = @($Sync.Vols | Where-Object { $_ -and $_.Rem })[0]; if ($usb) { $dlg.InitialDirectory = "$($usb.Name)" }
+    # boîte de dialogue ouverte (fin d'activation) comme parent : sinon l'enregistrement s'ouvrait derrière elle
+    $own = [Windows.Window]::GetWindow($Status); if (-not $own) { $own = Get-ActiveAppWindow }
+    if (-not $dlg.ShowDialog($own)) { return }
+    try {
+        [IO.File]::WriteAllText($dlg.FileName, (Format-BitLockerKeyFile $env:COMPUTERNAME $Vol $Keys ([DateTime]::Now)), [Text.UTF8Encoding]::new($true))
+        $bad = Test-KeyFileUseless $dlg.FileName $Vol
+        $Status.Text = $(if ($bad) { "Enregistrée sur $Vol, le disque chiffré : la copier aussi ailleurs, elle y serait illisible en cas de blocage." } else { "Clé enregistrée : $($dlg.FileName)" })
+        $Status.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, $(if ($bad) { 'WarnFgBrush' } else { 'OkFgBrush' }))
+        Write-UiLog "BitLocker ($Vol) : clé de récupération enregistrée dans un fichier choisi par l'utilisateur." 'OK'
+    } catch {
+        $Status.Text = "Enregistrement impossible : $($_.Exception.Message)"; $Status.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'ErrFgBrush')
+        Write-UiLog "BitLocker ($Vol) : enregistrement de la clé de récupération impossible - $($_.Exception.Message)" 'ERROR'
+    }
+    $Status.Visibility = 'Visible'
+}
+# fin d'activation sans sauvegarde de la clé (ni Entra ID ni Active Directory) : clé proposée tout de suite, à enregistrer ou à
+# afficher (avant : une ligne du Journal, facile à manquer, et des données perdues le jour où la clé est demandée)
+function Show-BitLockerKey([string]$Vol, $Keys) {
+    $sp = [Windows.Controls.StackPanel]::new()
+    foreach ($k in @($Keys)) { [void](Add-SecretKeyRow $sp 'Clé de récupération' $k.Key $null 'Clé de récupération BitLocker affichée.' 'Clé de récupération BitLocker copiée dans le presse-papiers.') }
+    foreach ($c in $sp.Children) { $c.Margin = New-Thickness 0 0 0 0 }
+    $st = New-Text ''; $st.TextWrapping = 'Wrap'; $st.Margin = New-Thickness 0 10 0 0; $st.Visibility = 'Collapsed'
+    $b = New-Button 'Enregistrer la clé...' 'PrimaryBtn'; $b.HorizontalAlignment = 'Left'; $b.Margin = New-Thickness 0 12 0 0
+    $b.Tag = @{ V = $Vol; K = @($Keys); S = $st }; $b.Add_Click({ param($s, $e) Save-BitLockerKey $s.Tag.V $s.Tag.K $s.Tag.S })
+    [void]$sp.Children.Add($b); [void]$sp.Children.Add($st)
+    $msg = "BitLocker est activé : garder la clé de récupération de $Vol`n`nCette clé n'est sauvegardée nulle part ailleurs que sur ce PC. Sans elle, les données sont perdues si Windows la demande au démarrage (carte mère remplacée, mise à jour du BIOS...). L'enregistrer sur une clé USB, ou l'afficher et la noter."
+    # hors du minuteur : appelée par Invoke-OutOfTick
+    $null = Show-Dialog $msg 'Warn' @(@{ T = 'Fermer'; V = 'ok'; C = $true }) $null 'Elle reste consultable dans la carte Sécurité et stabilité de l''Accueil tant que Windows démarre.' 640 $sp
+}
 $BgJobDone['BitLocker'] = {
     $r = $Sync.BlResult; $vol = $Sync.BlVolume
     if ($r -and $r.Ok) {
@@ -207,6 +336,7 @@ $BgJobDone['BitLocker'] = {
         if ($Sync.BlAction -eq 'enable') {
             Write-UiLog $(if ($r.Backup) { "Clé de récupération sauvegardée dans : $($r.Backup)." } else { 'Clé de récupération non sauvegardée hors du poste (ni Entra ID ni Active Directory) : la noter depuis la carte Sécurité et stabilité de l''Accueil (Afficher).' }) $(if ($r.Backup) { 'OK' } else { 'WARN' })
         }
+        if ($r.Keys) { Invoke-OutOfTick { param($a) Show-BitLockerKey $a.V $a.K } @{ V = $vol; K = @($r.Keys) }; $r.Remove('Keys') }
         Add-SessionEvent 'Sécurité' "BitLocker ($vol)" $r.Msg 'ok'
         if ($Sync.BlAction -in 'enable', 'disable', 'resumeconv') { Start-BlWatch }
     } else {
@@ -232,7 +362,7 @@ $SophosCli = Join-Path $env:ProgramFiles 'Sophos\Endpoint Defense\SophosIntercep
 # s'il reste des menaces actives ; Sophos : console Sophos ouverte depuis le menu (l'outil en ligne de commande n'agit pas
 # sur les détections)
 $SophosUi = Join-Path $env:ProgramFiles 'Sophos\Sophos UI\Sophos UI.exe'
-function Add-AvScanMenu($V, [string]$Main, [int]$Threats = 0, [int]$Active = 0) {
+function Add-AvScanMenu($V, [string]$Main, [int]$Threats = 0, [int]$Active = 0, $It = $null) {
     $g = $V.Parent
     # 2.0.1 : un produit par ligne, noms alignés les uns sous les autres (avant : lignes calées à droite, noms décalés)
     $V.Uid = 'block'; $V.TextAlignment = 'Left'; $V.HorizontalAlignment = 'Right'
@@ -255,6 +385,7 @@ function Add-AvScanMenu($V, [string]$Main, [int]$Threats = 0, [int]$Active = 0) 
         $mi = [Windows.Controls.MenuItem]::new(); $mi.Header = $(if ($Main -match '(?i)sophos') { "Analyse impossible : $SophosCli introuvable" } else { "Analyse à lancer depuis la console de $name" }); $mi.IsEnabled = $false; [void]$cm.Items.Add($mi)
         $g.ToolTip = "Antivirus principal : $name"
     }
+    if ($It) { Add-IgnoreMenuItem $cm $It }
     # 2.0 : bouton « Analyser » au bout de la tuile, centré sur ses 2 lignes (avant : sous le libellé), ouvre le menu des analyses
     if ($eng -eq 'Defender' -and $Threats -gt 0) {
         $col = Add-AutoColumn $g

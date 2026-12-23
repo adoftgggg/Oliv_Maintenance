@@ -34,6 +34,9 @@ Chaque réglage est expliqué en clair, et tout ce que fait l'application est no
    sur le lien **Téléchargement** : le fichier `Oliv_Maintenance_x.y.z.exe` arrive dans Téléchargements.
 2. Le lancer : Windows demande l'autorisation administrateur, nécessaire pour réparer et régler le système.
 
+Si Windows affiche « Windows a protégé votre ordinateur » : c'est l'avertissement habituel pour un programme peu répandu.
+Vérifier que le fichier vient bien de cette page, puis cliquer sur **Informations complémentaires** > **Exécuter quand même**.
+
 C'est tout : rien à installer, rien à configurer.
 
 **Autre méthode**, en une commande dans PowerShell (télécharge la dernière version, vérifie son empreinte puis la lance) :
@@ -63,7 +66,8 @@ irm https://raw.githubusercontent.com/adoftgggg/Oliv_Maintenance/main/lancer.ps1
 ## Bon à savoir
 
 - L'application se met à jour toute seule ; vos paramètres, votre historique et vos sauvegardes sont toujours conservés.
-- Chaque nouvelle version est vérifiée (empreinte SHA-256 publiée) avant d'être installée.
+- Chaque nouvelle version est vérifiée (empreinte SHA-256 et signature) avant d'être installée ; si elle ne démarre pas,
+  la précédente est remise en place.
 - Le code est ouvert : tout ce que fait l'application peut être lu ici.
 
 ---

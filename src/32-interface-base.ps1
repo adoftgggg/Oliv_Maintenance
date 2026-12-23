@@ -486,6 +486,62 @@ function Test-InButton($Element) {
     } catch {}
     $false
 }
+# ---------- Clavier et Narrateur, communs à toute l'application
+# bouton sans aspect de bouton (style PlainBtn ou MenuPickBtn) : Tab, Entrée ou Espace, contour de focus, nom lu
+function New-PlainButton($Content, [scriptblock]$Click, $Tag, [string]$Name, [string]$StyleKey = 'PlainBtn') {
+    $b = [Windows.Controls.Button]::new(); $b.Style = $Window.FindResource($StyleKey); $b.Content = $Content; $b.Tag = $Tag
+    if ($Name) { [Windows.Automation.AutomationProperties]::SetName($b, $Name) }
+    if ($Click) { $b.Add_Click($Click) }
+    $b
+}
+# bloc cliquable qui ne peut pas être un bouton (tuile avec ses propres boutons ou son texte sélectionnable) : atteint par
+# Tab, contour de focus, Entrée ou Espace = $Act (reçoit le bloc)
+function Enable-KeyClick($El, [scriptblock]$Act) {
+    $El.Focusable = $true; $El.FocusVisualStyle = $Window.FindResource('FocusRing'); $El.Resources['_keyAct'] = $Act
+    $El.Add_KeyDown({ param($s, $e) if ("$($e.Key)" -in 'Return', 'Space' -and $e.OriginalSource -eq $s) { $e.Handled = $true; & $s.Resources['_keyAct'] $s } })
+}
+# nom lu par le Narrateur pour une case ou un interrupteur sans texte : son contenu, sinon le premier texte de la ligne où il
+# est placé ; posé à l'affichage (la ligne est alors complète), jamais à la place d'un nom déjà donné
+# ($Own : texte propre à la commande, valeur d'une liste de choix, qui n'est pas son libellé)
+function Get-NearLabel($El, [string]$Own) {
+    $acc = [Collections.ArrayList]::new(); $e = $El
+    if ($El.Content -and -not $Own) { Get-UiText $El.Content $acc }
+    for ($n = 0; $n -lt 6 -and $e; $n++) {
+        # « ? » : aide à côté du libellé, pas un nom
+        $t = @($acc | Where-Object { "$_".Trim() -and "$_".Trim() -ne '?' -and "$_" -ne $Own })[0]; if ($t) { return "$t".Trim() }
+        $e = [Windows.LogicalTreeHelper]::GetParent($e); if ($e) { $acc.Clear(); Get-UiText $e $acc }
+    }
+    ''
+}
+function Set-NearName($El) {
+    # contenu en texte simple : déjà lu tel quel (et suivi s'il change)
+    if ($El.Content -is [string] -or [Windows.Automation.AutomationProperties]::GetName($El)) { return }
+    $t = Get-NearLabel $El; if ($t) { [Windows.Automation.AutomationProperties]::SetName($El, $t) }
+}
+$AutoNameLoaded = { param($s, $e) try { Set-NearName $s } catch { Write-Ignored 'Nom d''une commande (Narrateur)' $_ } }
+# flèches d'un menu flottant : rang du choix suivant, $null si la touche n'est pas pour le menu
+function Get-MenuStep([string]$Key, [int]$Index, [int]$Count) {
+    if ($Count -le 0) { return $null }
+    switch ($Key) {
+        'Down' { return ($Index + 1) % $Count }
+        'Up'   { return $(if ($Index -le 0) { $Count - 1 } else { $Index - 1 }) }
+        'Home' { return 0 }
+        'End'  { return $Count - 1 }
+    }
+    $null
+}
+# menu flottant au clavier : focus sur le choix en cours à l'ouverture, flèches, Origine / Fin, Entrée ou Espace pour
+# choisir (boutons), Échap ou Tab pour fermer en revenant au bouton du menu
+function Enable-MenuKey($Pop, $List, $Btn, $Sel) {
+    $List.Tag = @{ Pop = $Pop; Btn = $Btn }
+    $List.Add_PreviewKeyDown({ param($s, $e)
+        $k = "$($e.Key)"; $i = Get-MenuStep $k $s.Children.IndexOf([Windows.Input.Keyboard]::FocusedElement) $s.Children.Count
+        if ($null -ne $i) { [void]$s.Children[$i].Focus(); $e.Handled = $true }
+        elseif ($k -in 'Escape', 'Tab') { $s.Tag.Pop.IsOpen = $false; [void]$s.Tag.Btn.Focus(); $e.Handled = $true }
+    })
+    $f = $(if ($Sel) { $Sel } elseif ($List.Children.Count) { $List.Children[0] } else { $null })
+    if ($f) { [void]$List.Dispatcher.BeginInvoke([Action[object]]{ param($x) [void]$x.Focus() }, [Windows.Threading.DispatcherPriority]::Input, $f) }
+}
 function New-HoverCheck($Parent, [string]$Label, [string]$Tip, [scriptblock]$After) {
     $b = [Windows.Controls.Border]::new()
     $b.Style = $Window.FindResource('HoverRow')
@@ -494,6 +550,7 @@ function New-HoverCheck($Parent, [string]$Label, [string]$Tip, [scriptblock]$Aft
     $cb.Style = $Window.FindResource('TaskCheck'); $cb.Margin = New-Thickness 8 4 8 4
     $cb.Content = $(if ($Tip) { $lt = New-Text $Label; $lt.TextWrapping = 'Wrap'; New-LabelWithHelp $lt $Tip } else { $Label })
     if ($After) { $cb.Add_Click($After) }
+    $cb.Add_Loaded($AutoNameLoaded)
     $b.Child = $cb
     $b.Tag = @{ Check = $cb; After = $After }
     $b.Add_MouseLeftButtonUp($HoverToggleUp)
@@ -543,7 +600,7 @@ function New-LabelWithHelp($TextEl, [string]$Help) {
 # pastilles de recommandation des réglages (Système, Personnalisation, Sécurité) : niveau par réglage dans $TweakRec (10-catalogue.ps1)
 $RecInfo = [ordered]@{
     V = @{ Color = '#22A559'; Tip = 'Conseillé : à appliquer sans hésiter, aucun inconvénient connu pour un usage courant.' }
-    O = @{ Color = '#E8A317'; Tip = 'Selon l''usage : utile dans la plupart des cas, mais une fonction de Windows peut changer ou disparaître.' }
+    O = @{ Color = '#E8A317'; Tip = 'Selon l''usage : utile dans la plupart des cas, mais une fonction de Windows peut changer ou disparaître. À choisir ligne par ligne, jamais appliqué avec les recommandations.' }
     R = @{ Color = '#D64545'; Tip = 'À réserver à un besoin précis : peut gêner des logiciels, des fonctions ou la sécurité du poste.' }
 }
 function New-SettingRow([string]$Label, [string]$Desc, [string]$Tip, [string]$Effect, [string]$Rec) {
@@ -611,7 +668,8 @@ function New-SettingRow([string]$Label, [string]$Desc, [string]$Tip, [string]$Ef
 # 2.0 b13 : ligne sous le libellé : moment d'effet (« Immédiatement » omis) et conseil.
 # 2.0 b32 : conseil toujours écrit, avant de cliquer (avant : « Conseillé : ... » n'apparaissait qu'une fois la valeur
 # changée à l'inverse du conseil) : gris si la valeur est comme conseillé, orange « À revoir » sinon ; pastille rouge :
-# « À ne changer que pour un besoin précis »
+# « À ne changer que pour un besoin précis » ; pastille orange : « Selon l'usage », avec la valeur à envisager si elle diffère
+# (avant : « À revoir », comme une pastille verte)
 # pastille pleine du niveau de conseil ($RecInfo : V vert, O orange, R rouge), explication au survol ; autre niveau : rien
 function Set-RecDot($Dot, [string]$Level) {
     if ($Dot.Tag -eq $Level) { return }; $Dot.Tag = $Level; $Dot.Children.Clear()
@@ -626,7 +684,8 @@ function Get-RecLabel($Tweak, $V) {
 }
 function Format-RowMeta([string]$Eff, [string]$Level, [bool]$HasRec, $RecV, $Shown, $Tweak) {
     $p = @(); if ($Eff) { $p += , @($Eff, '') }
-    if ($HasRec) {
+    if ($Level -eq 'O') { $p += , @($(if ($HasRec -and "$RecV" -ne "$Shown") { 'Selon l''usage · à envisager : {0}' -f (Get-RecLabel $Tweak $RecV) } else { 'Selon l''usage' }), '') }
+    elseif ($HasRec) {
         if ("$RecV" -eq "$Shown") { $p += , @(('Conseillé : {0}' -f (Get-RecLabel $Tweak $RecV)), '') }
         else { $p += , @(('À revoir · conseillé : {0}' -f (Get-RecLabel $Tweak $RecV)), 'WarnFgBrush') }
     } elseif ($Level -eq 'R') { $p += , @('À ne changer que pour un besoin précis', '') }
@@ -713,11 +772,11 @@ function New-FoldChevron([bool]$Open, [switch]$Run) {
 # Remplace l'Expander de WPF (flèche ronde d'origine, seul de l'application). Renvoie le bloc à ajouter par l'appelant
 function New-FoldHeader($Header, $Panel, [bool]$Open) {
     $sp = [Windows.Controls.StackPanel]::new()
-    $hb = [Windows.Controls.Border]::new(); $hb.Style = $Window.FindResource('HoverPlain'); $hb.Cursor = [Windows.Input.Cursors]::Hand; $hb.Padding = New-Thickness 4 4 4 4
     $dp = [Windows.Controls.DockPanel]::new(); $ch = New-FoldChevron $Open; $ch.Margin = New-Thickness 0 0 10 0
-    [Windows.Controls.DockPanel]::SetDock($ch, 'Left'); [void]$dp.Children.Add($ch); [void]$dp.Children.Add($Header); $hb.Child = $dp
-    $hb.Tag = @{ P = $Panel; C = $ch }
-    $hb.Add_MouseLeftButtonUp({ param($s, $e) $t = $s.Tag; $o = $t.P.Visibility -ne 'Visible'; Set-Fold $t.P $o; Set-FoldChevron $t.C $o })
+    [Windows.Controls.DockPanel]::SetDock($ch, 'Left'); [void]$dp.Children.Add($ch); [void]$dp.Children.Add($Header)
+    $hb = New-PlainButton $dp { param($s, $e) $t = $s.Tag; $o = $t.P.Visibility -ne 'Visible'; Set-Fold $t.P $o; Set-FoldChevron $t.C $o; [Windows.Automation.AutomationProperties]::SetItemStatus($s, $(if ($o) { 'déplié' } else { 'replié' })) } @{ P = $Panel; C = $ch }
+    $hb.Padding = New-Thickness 4 4 4 4; $hb.Margin = New-Thickness 0 1 0 1; $hb.Add_Loaded($AutoNameLoaded)
+    [Windows.Automation.AutomationProperties]::SetItemStatus($hb, $(if ($Open) { 'déplié' } else { 'replié' }))
     $Panel.Visibility = $(if ($Open) { 'Visible' } else { 'Collapsed' })
     [void]$sp.Children.Add($hb); [void]$sp.Children.Add($Panel)
     $sp
@@ -737,7 +796,7 @@ function New-NoteText([string]$Text, [string]$Kind = 'Muted', $Margin = $null, $
 # Avant : style recopié à la main, ou case Windows d'origine (blanche, survol bleu Aero) dans 3 fenêtres
 function New-CheckBox($Content, [bool]$On, [scriptblock]$Click, $Tag) {
     $c = [Windows.Controls.CheckBox]::new(); $c.Style = $Window.FindResource('TaskCheck'); $c.VerticalAlignment = 'Center'
-    $c.Content = $Content; $c.IsChecked = $On
+    $c.Content = $Content; $c.IsChecked = $On; $c.Add_Loaded($AutoNameLoaded)
     if ($null -ne $Tag) { $c.Tag = $Tag }
     if ($Click) { $c.Add_Click($Click) }
     $c
@@ -745,7 +804,7 @@ function New-CheckBox($Content, [bool]$On, [scriptblock]$Click, $Tag) {
 # Bouton radio de l'application (style TaskRadio, même gabarit que TaskCheck, rond) ; $Group : groupe exclusif
 function New-RadioButton($Content, [string]$Group, [bool]$On) {
     $r = [Windows.Controls.RadioButton]::new(); $r.Style = $Window.FindResource('TaskRadio'); $r.GroupName = $Group
-    $r.Content = $Content; $r.IsChecked = $On
+    $r.Content = $Content; $r.IsChecked = $On; $r.Add_Loaded($AutoNameLoaded)
     $r
 }
 
@@ -794,7 +853,7 @@ function New-Button([string]$Text, [string]$StyleKey = 'ActionBtn') {
 
 # interrupteur (style Toggle de l'application), centré verticalement ; clic optionnel
 function New-Toggle([bool]$On, [scriptblock]$Click) {
-    $x = [Windows.Controls.CheckBox]::new(); $x.Style = $Window.FindResource('Toggle'); $x.IsChecked = $On; $x.VerticalAlignment = 'Center'
+    $x = [Windows.Controls.CheckBox]::new(); $x.Style = $Window.FindResource('Toggle'); $x.IsChecked = $On; $x.VerticalAlignment = 'Center'; $x.Add_Loaded($AutoNameLoaded)
     if ($Click) { $x.Add_Click($Click) }; $x
 }
 # 2.0 : ligne « libellé : valeur » ; libellé à gauche (colonne commune à la carte) sur une carte large, au-dessus de la
@@ -985,12 +1044,18 @@ function New-PickBox($Items, $Cur, [scriptblock]$OnPick, $Tag, [double]$Width = 
     $b.Content = $dp
     $b.Tag = @{ Items = @($Items); Cur = $Cur; Pick = $OnPick; Tag = $Tag; Text = $t }
     $b.Add_Click({ param($s, $e) Show-PickMenu $s })
+    # nom lu : libellé de la ligne et choix en cours
+    $b.Add_Loaded({ param($s, $e) try { $s.Tag.Label = Get-NearLabel $s "$($s.Tag.Text.Text)"; Set-PickName $s } catch { Write-Ignored 'Nom d''une liste de choix' $_ } })
     $b
+}
+function Set-PickName($Btn) {
+    $t = $Btn.Tag; $l = $t.Label; $v = "$($t.Text.Text)"
+    [Windows.Automation.AutomationProperties]::SetName($Btn, $(if ($l -and $l -ne $v) { "$l : $v" } else { $v }))
 }
 # choix affiché par une liste New-PickBox (valeur courante et texte du bouton)
 function Set-PickBoxValue($Btn, $V) {
     $bt = $Btn.Tag; $bt.Cur = $V
-    if ($bt.Text) { $bt.Text.Text = "$(@($bt.Items | Where-Object { "$($_.V)" -eq "$V" })[0].L)" }
+    if ($bt.Text) { $bt.Text.Text = "$(@($bt.Items | Where-Object { "$($_.V)" -eq "$V" })[0].L)"; Set-PickName $Btn }
 }
 function Show-PickMenu($Btn) {
     $d = $Btn.Tag
@@ -1007,23 +1072,20 @@ function Show-PickMenu($Btn) {
     $sel = $null
     foreach ($o in $d.Items) {
         $on = "$($o.V)" -eq "$($d.Cur)"
-        $it = [Windows.Controls.Border]::new(); $it.CornerRadius = [Windows.CornerRadius]::new(5); $it.Padding = New-Thickness 8 6 14 6; $it.Cursor = [Windows.Input.Cursors]::Hand
-        $it.Background = [Windows.Media.Brushes]::Transparent; $it.Tag = @{ V = $o.V; Pop = $pop; Btn = $Btn }
         $g = [Windows.Controls.StackPanel]::new(); $g.Orientation = 'Horizontal'
         $ck = New-Text $(if ($on) { [string][char]0xE73E } else { '' }); $ck.FontFamily = [Windows.Media.FontFamily]::new('Segoe Fluent Icons, Segoe MDL2 Assets'); $ck.FontSize = 12; $ck.Width = 22; $ck.VerticalAlignment = 'Center'
         $ck.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'AccentBrush')
         $tx = New-Text "$($o.L)"; $tx.VerticalAlignment = 'Center'; if ($on) { $tx.FontWeight = [Windows.FontWeights]::SemiBold }
-        [void]$g.Children.Add($ck); [void]$g.Children.Add($tx); $it.Child = $g
-        $it.Add_MouseEnter({ param($s, $e) $s.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'HoverBrush') })
-        $it.Add_MouseLeave({ param($s, $e) $s.Background = [Windows.Media.Brushes]::Transparent })
+        [void]$g.Children.Add($ck); [void]$g.Children.Add($tx)
         # choix courant et texte du bouton mis à jour avant l'appel (fenêtres qui ne reconstruisent pas la liste : micro,
         # webcam ; avant, le bouton gardait l'ancien choix et revenir au premier était impossible)
-        $it.Add_MouseLeftButtonUp({ param($s, $e) $t = $s.Tag; $t.Pop.IsOpen = $false; $bt = $t.Btn.Tag
-            if ("$($t.V)" -ne "$($bt.Cur)") { Set-PickBoxValue $t.Btn $t.V; & $bt.Pick $t.V $bt.Tag } })
+        $it = New-PlainButton $g { param($s, $e) $t = $s.Tag; $t.Pop.IsOpen = $false; [void]$t.Btn.Focus(); $bt = $t.Btn.Tag
+            if ("$($t.V)" -ne "$($bt.Cur)") { Set-PickBoxValue $t.Btn $t.V; & $bt.Pick $t.V $bt.Tag } } @{ V = $o.V; Pop = $pop; Btn = $Btn } ("$($o.L)" + $(if ($on) { ', choix en cours' } else { '' })) 'MenuPickBtn'
         [void]$list.Children.Add($it); if ($on) { $sel = $it }
     }
     $pop.Child = $bd; $pop.IsOpen = $true
     if ($sel) { $sel.BringIntoView() }
+    Enable-MenuKey $pop $list $Btn $sel
 }
 # libellé d'un choix de liste pour le Journal, en minuscules et sans « (par défaut) » ; valeur brute si absente
 function Get-PickLabel($Items, $V) {

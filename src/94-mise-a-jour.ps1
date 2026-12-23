@@ -13,6 +13,11 @@ $UpdRepo = 'adoftgggg/Oliv_Maintenance'
 # avertit si le certificat de signature n'y figure pas). S'y ajoute l'éditeur de l'exe stable déjà installé (dossier
 # protégé). Changement de certificat : publier d'abord une version signée par l'ancien qui liste les deux empreintes.
 $UpdSigners = @()
+# 2.0.9 : clés publiques de publication (tools\Signature-Publication.ps1). Chaque version publiée porte dans ses notes une
+# signature de son numéro et de son empreinte, faite avec une clé privée qui n'est ni sur GitHub ni dans OneDrive : un compte
+# GitHub piraté ne suffit plus à installer un exe en administrateur sur tous les postes. Liste vide : contrôle désactivé.
+# Changement de clé : publier d'abord une version signée par l'ancienne qui liste les deux.
+$UpdKeys = @('<RSAKeyValue><Modulus>vyHKcO22efWvJDC2bFr7sOaEOwDwVWPqvsHO0wfhWqhlOoRXI70u+s7aT+V/VZtF8J4zf14mq5eJTauthtc5RDgUfLap4WxV/yqS4exEokHo66EGHmaPHJql9X9nUuPouzuoZr/kuHiz9STCVMQsFg1vzLuhXg0113JszlOdOylnFhWYnN0tnXctMxSZW5HCCYsbTfG29vEgqNN7lYUb0TJt0cJrnAcj+7DcDy9d+LK6KgFVNmtAiJDoQusXdOv9TbthDATwlORzIUnb7FZ91uvEmqwMWWEuF3dCEG9pif790fiH+cxBEiNJ3Xwe5Q0/sbuX+ODAlq+Ks3iLUNz5oYblsZn1BjOAETDdNKSa2wSaW1cC1u3glwAZ0K9lhkzTJpoKmb555do+UyOGibxvWRu54l+k4+E09mhD1Gs9BrU5glFLBTkt+ADsFs3FuheW6WhfGsyfR4Mpc7Mpe0Grn7C+8IDaJZzJBT5DrNcycr4t8QZLaAoMRPaAM+e+4apR</Modulus><Exponent>AQAB</Exponent></RSAKeyValue>')
 # Info : version plus récente publiée ($null sinon) ; Ready : version du fichier téléchargé et vérifié, prêt à installer ;
 # DlVer : version en cours de téléchargement ; Hold : version mise de côté jusqu'à la vérification suivante (téléchargement
 # en échec ou refusé : sinon nouvel essai toutes les 15 s) ; Saved : version déjà enregistrée pour l'utilisateur (lancement
@@ -90,7 +95,7 @@ function Test-UpdActBusy([string[]]$Keys) {
 # Start-BgJob / Start-OemJob doit figurer ici (contrôlé par les tests)
 function Get-UpdJobClass([string]$Key) {
     $wait = 'AvAct', 'AvScan', 'BitLocker', 'BtOp', 'Dns', 'DupDel', 'Game', 'LeftDel', 'OemInst', 'OemTool', 'OffLang', 'PawnSetup',
-        'Port', 'Rapport', 'RdpFw', 'Reboot', 'Shell', 'SvcAct', 'TreeDel', 'TskAct', 'Usb', 'WinLang', 'WuHide'
+        'Port', 'Rapport', 'RdpFw', 'Reboot', 'Shell', 'SoftFix', 'SvcAct', 'TreeDel', 'TskAct', 'Usb', 'WinLang', 'WuHide'
     $passive = 'Acc', 'Appx', 'AppsIcons', 'AppsInv', 'AvThreats', 'BlPoll', 'Bt', 'Clean', 'Ctx', 'Diag', 'Hist', 'Info', 'InfoDisk',
         'InfoPrn', 'Lic', 'NetConn', 'Oem', 'RestPts', 'ScrBright', 'Soft', 'SoftAdv', 'SoftDl', 'SoftExtra', 'SoftMeta', 'SoftNotes',
         'Ssid', 'Stat', 'SvcRead', 'Temp', 'TskRead', 'TwPrefetch', 'Upd', 'UpdDl', 'Watchdog', 'Wifi', 'WinPacks', 'Wu', 'WuHist'
@@ -115,10 +120,24 @@ function Get-UpdFailState([string]$FailVersion, [bool]$Pending, [string]$Current
 # lancer.ps1 (autonome) lit l'empreinte avec la même expression (contrôlé par les tests)
 $UpdNoteLib = @'
 function ConvertFrom-ReleaseNote([string]$Body) {
-    $n = @{ Digest = $null; Size = $null }
+    $n = @{ Digest = $null; Size = $null; Sig = $null }
+    if ($Body -match '(?i)Signature\W+([A-Za-z0-9+/]{300,}={0,2})') { $n.Sig = $Matches[1] }
     if ($Body -match '(?i)SHA-?256\W+([0-9a-f]{64})') { $n.Digest = 'sha256:' + $Matches[1].ToLower() }
     if ($Body -match '(?i)taille\W+(\d+)\s*octets') { $n.Size = [long]$Matches[1] }
     $n
+}
+# signature de publication : $null si acceptée, sinon le motif. Numéro de version signé avec l'empreinte : une ancienne
+# version signée ne peut pas être republiée sous un nouveau numéro
+function Test-UpdSignature([string]$Version, [string]$Sha, [string]$Sig, [string[]]$Keys) {
+    $k = @($Keys | Where-Object { $_ }); if (-not $k.Count) { return $null }
+    if (-not $Sig) { return 'version publiée sans signature' }
+    $b = [Text.Encoding]::UTF8.GetBytes(('Oliv_Maintenance|{0}|{1}' -f $Version, $Sha.ToLower()))
+    foreach ($x in $k) {
+        $rsa = [Security.Cryptography.RSACryptoServiceProvider]::new()
+        try { $rsa.PersistKeyInCsp = $false; $rsa.FromXmlString($x); if ($rsa.VerifyData($b, 'SHA256', [Convert]::FromBase64String($Sig))) { return $null } }
+        catch { $null = $_ } finally { $rsa.Dispose() }
+    }
+    'signature de la version non reconnue'
 }
 # Signature Authenticode du nouvel exe (N2) : $null si acceptée, sinon le motif du refus. $Pinned : éditeurs attendus.
 # Aucun éditeur attendu (livrables jamais signés) : exe non signé accepté, l'empreinte SHA-256 publiée suffit. Dès qu'un
@@ -143,14 +162,14 @@ try {
     $h = @{ 'User-Agent' = 'Oliv_Maintenance'; 'Accept' = 'application/vnd.github+json' }
     $j = Invoke-RestMethod -Uri ('https://api.github.com/repos/{0}/releases/latest' -f $Sync.UpdRepo) -Headers $h -TimeoutSec 12 -UseBasicParsing -ErrorAction Stop
     # 2.0.5 : notes et page de la version plus lues (avant : fenêtre « Nouveautés » du bandeau retiré)
-    $r.Tag = "$($j.tag_name)"
+    $r.Tag = "$($j.tag_name)"; $rn = ConvertFrom-ReleaseNote "$($j.body)"; $r.Sig = $rn.Sig
     $a = @($j.assets | Where-Object { "$($_.name)" -like '*.exe' })[0]
     if ($a) { $r.Url = "$($a.browser_download_url)"; $r.Name = "$($a.name)"; $r.Size = [long]$a.size; $r.Digest = "$($a.digest)" }
     else {
         # exe hors des pièces jointes de la version : branche « binaires » du dépôt, empreinte SHA-256 dans les notes
         $v = "$($j.tag_name)" -replace '^[vV]', ''; $r.Name = "Oliv_Maintenance_$v.exe"
         $r.Url = 'https://raw.githubusercontent.com/{0}/binaires/{1}' -f $Sync.UpdRepo, $r.Name
-        $rn = ConvertFrom-ReleaseNote "$($j.body)"; $r.Digest = $rn.Digest; $r.Size = $rn.Size
+        $r.Digest = $rn.Digest; $r.Size = $rn.Size
     }
 } catch {
     $m = $_.Exception.Message
@@ -175,7 +194,7 @@ try {
         $nv = $null; $cv = $null; [void][version]::TryParse($v, [ref]$nv); [void][version]::TryParse("$($p.Cur)", [ref]$cv)
         if (-not $nv -or ($cv -and $nv -le $cv)) { throw "la dernière version publiée ($v) n'est pas plus récente que celle installée ($($p.Cur)) : rien à installer" }
         $p.Url = 'https://raw.githubusercontent.com/{0}/binaires/{1}' -f $p.Repo, $name; $p.Tag = "$($j.tag_name)"
-        $rn = ConvertFrom-ReleaseNote "$($j.body)"; $p.Digest = $rn.Digest; $p.Size = $rn.Size
+        $rn = ConvertFrom-ReleaseNote "$($j.body)"; $p.Digest = $rn.Digest; $p.Size = $rn.Size; $p.Sig = $rn.Sig
         $st.Retarget = $v
         $rq = [Net.HttpWebRequest]::Create($p.Url); $rq.UserAgent = 'Oliv_Maintenance'; $rq.Timeout = 20000; $rq.ReadWriteTimeout = 30000
         $rs = $rq.GetResponse()
@@ -206,6 +225,8 @@ try {
     if (-not $st.Hash) { throw 'empreinte SHA-256 non publiée avec cette version : fichier rejeté' }
     # empreinte du fichier reçu : recontrôlée par le script de remplacement juste avant la copie et le lancement
     $st.Sha = $got.ToUpper()
+    $why = Test-UpdSignature ("$($p.Tag)" -replace '^[vV]', '') $got "$($p.Sig)" @($p.Keys)
+    if ($why) { throw "mise à jour refusée : $why" }
     # éditeur du fichier (N2), contrôlé sur le fichier reçu avant qu'il ne prenne sa place dans le dossier protégé
     $sg = Get-AuthenticodeSignature -LiteralPath $part
     $why = Test-UpdSigner "$($sg.Status)" "$(if ($sg.SignerCertificate) { $sg.SignerCertificate.Thumbprint })" @($p.Signers)
@@ -216,7 +237,15 @@ try {
     $st.Ok = $true
 } catch { $st.Msg = $_.Exception.Message; try { Remove-Item -LiteralPath ($p.Dest + '.part') -Force -ErrorAction SilentlyContinue } catch { $null = $_ } }
 '@
+# délai (minutes) avant de refaire une recherche en échec : 2, 10 puis 30 ; 0 = attendre la recherche suivante (6 h)
+function Get-UpdRetryDelay([int]$Tries) { switch ($Tries) { 1 { 2 } 2 { 10 } 3 { 30 } default { 0 } } }
+# message de l'utilisateur : la cause en clair, le détail technique reste dans le fichier journal
+function Get-UpdErrorText([string]$Raw, [int]$Min) {
+    $c = $(if ($Raw -match 'aucune version publiée') { 'aucune version publiée' } elseif ($Raw -match '\(?(403|429)\)?') { 'trop de demandes, GitHub fait patienter' } elseif ($Raw -match '\(?5\d\d\)?') { 'GitHub est momentanément indisponible' } else { 'pas de connexion à Internet, ou GitHub est bloqué sur ce réseau' })
+    'Recherche de mise à jour impossible : {0}.{1}' -f $c, $(if ($Min) { " Nouvel essai dans $Min min." } else { ' Nouvel essai automatique plus tard.' })
+}
 function Start-UpdCheck([bool]$Manual = $false) {
+    if ($Manual) { $UpdUI.Tries = 0 }
     # retour visuel dans l'en-tête des Paramètres dès le clic, recherche déjà en cours comprise (son résultat sera alors
     # signalé comme celui d'une recherche demandée)
     if ($SetUI.HeroStatus) { $SetUI.HeroStatus.Text = 'Recherche de mise à jour...'; $SetUI.HeroStatus.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'MutedBrush') }
@@ -227,10 +256,16 @@ function Start-UpdCheck([bool]$Manual = $false) {
 $BgJobDone['Upd'] = {
     $r = $Sync.Upd; $UpdUI.Checked = [DateTime]::Now
     if (-not $r -or $r.Error) {
-        $m = 'Recherche de mise à jour impossible : ' + $(if ($r) { $r.Error } else { 'tâche interrompue' })
+        $raw = $(if ($r) { "$($r.Error)" } else { 'tâche interrompue' })
+        # nouvel essai rapproché (avant : 6 h après, alors que le réseau n'est souvent pas encore prêt à l'ouverture de session)
+        $UpdUI.Tries = [int]$UpdUI.Tries + 1; $min = Get-UpdRetryDelay $UpdUI.Tries
+        $UpdUI.Retry.Stop(); if ($min) { $UpdUI.Retry.Interval = [TimeSpan]::FromMinutes($min); $UpdUI.Retry.Start() }
+        Write-FileLog "Recherche de mise à jour impossible : $raw" 'WARN'
+        $m = Get-UpdErrorText $raw $min
         if ($UpdUI.Manual) { Write-UiLog $m 'WARN' }
         Update-UpdStatus $m; return
     }
+    $UpdUI.Tries = 0; $UpdUI.Retry.Stop()
     $new = Get-UpdVersion $r.Tag
     # dernière version publiée mémorisée : affichée dès l'ouverture des Paramètres, sans nouvelle vérification
     $UpdUI.Latest = $new
@@ -316,6 +351,14 @@ function Update-UpdStatus([string]$Text) {
 # copie pour l'utilisateur à côté de l'exe en cours (sinon dans Téléchargements), jamais lancée par l'application
 $UpdDlDir = Join-Path $env:ProgramData 'Oliv_Maintenance\MiseAJour'
 $UpdResultFile = Join-Path $UpdDlDir 'resultat.txt'
+# 2.0.9 : version précédente gardée et témoin d'ouverture de la nouvelle (retour en arrière, Get-UpdHelperText)
+$UpdPrevFile = Join-Path $UpdDlDir 'precedent.exe'
+$UpdOkFile = Join-Path $UpdDlDir 'ouverte.txt'
+# 2.0.10 : version mise en place mais pas encore vue ouverte (« version|heure UTC en ticks ») : lue par le lanceur
+# (Lanceur.cs), qui remet la version précédente si le script de remplacement a été coupé (redémarrage du PC pendant l'attente)
+$UpdTryFile = Join-Path $UpdDlDir 'essai.txt'
+# 2.0.10 : copie pour l'utilisateur à faire une fois la nouvelle version ouverte (Complete-UpdOpen)
+$UpdCopyFile = Join-Path $UpdDlDir 'copie.json'
 # fichier témoin de la relance dans le même état (2.0.5) : écrit juste avant la fermeture pour mise à jour quand la fenêtre
 # est cachée dans la zone de notification ou réduite dans la barre des tâches (contenu : 'hidden' ou 'min',
 # Get-UpdRelaunchMode), lu puis supprimé au démarrage suivant (Read-UpdRelaunchMode, appelé par Start-MainWindow).
@@ -337,6 +380,7 @@ function Get-UpdResultText([string]$Line, [string]$Current) {
     switch ($res) {
         'empreinte' { "La mise à jour vers la version $want n'a pas été appliquée : le fichier téléchargé a été modifié avant son installation (empreinte différente). La version $Current est toujours en place." }
         'verrou' { "La mise à jour vers la version $want n'a pas été appliquée : le fichier de l'application est resté verrouillé (antivirus, autre lancement en cours). La version $Current est toujours en place." }
+        'plantage' { "La version $want ne s'ouvrait pas sur ce PC : la version $Current a été remise en place. Utiliser le raccourci habituel ; une version corrigée sera installée dès sa publication." }
         'ok' { "La version $want a été installée, mais c'est la version $Current qui est ouverte (ancien fichier de l'application lancé ?) : relancer l'application par son raccourci habituel." }
         default { $null }
     }
@@ -350,6 +394,7 @@ function Get-UpdResultText([string]$Line, [string]$Current) {
 # l'antivirus) ou interrompu : signalé une fois (avant ce contrôle, l'application se fermait sans revenir à chaque
 # ouverture de session) ; échec d'une version déjà installée : effacé.
 function Test-UpdResult {
+    if ([AppDomain]::CurrentDomain.GetData('OlivMFatal')) { return }
     if (-not (Test-Path -LiteralPath $UpdResultFile)) {
         $f = $UpdUI.Fail; if (-not $f) { return }
         switch (Get-UpdFailState "$($f.Version)" ([bool]$f.Pending) "$AppVersion") {
@@ -377,11 +422,12 @@ function Test-UpdResult {
         return
     }
     $lf = "$l".Trim() -split '\|'
-    $n = [math]::Max(1, [int](Get-UpdFailCount $UpdUI.Fail $lf[0]))
+    # version qui ne s'ouvre pas : délai le plus long d'emblée (72 h), chaque essai ferme l'application plusieurs minutes
+    $n = [math]::Max($(if ($lf[1] -eq 'plantage') { 3 } else { 1 }), [int](Get-UpdFailCount $UpdUI.Fail $lf[0]))
     $UpdUI.Fail = [pscustomobject]@{ Version = $lf[0]; Date = [DateTime]::Now.ToString('s'); Essais = $n }
     try { Write-FileAtomic $UpdFailFile ($UpdUI.Fail | ConvertTo-Json -Compress) -NoBackup } catch { Write-Ignored 'Mise à jour : échec mémorisé' $_ }
     # délai du nouvel essai annoncé (remplacement refusé) ; ancienne version ouverte : le message dit déjà quoi faire
-    Write-UiLog ($m + $(if ($lf[1] -ne 'ok') { ' Nouvel essai automatique dans {0} h.' -f (Get-UpdFailDelay $n) } else { '' })) 'WARN'
+    Write-UiLog ($m + $(if ($lf[1] -notin 'ok', 'plantage') { ' Nouvel essai automatique dans {0} h.' -f (Get-UpdFailDelay $n) } else { '' })) 'WARN'
 }
 # état de relance demandé par la mise à jour : 'hidden', 'min' ou '' ; témoin lu puis supprimé (une seule fois). Pris en
 # compte seulement si le script de remplacement a tourné (résultat écrit juste avant la relance, lu plus tard par
@@ -433,7 +479,7 @@ function Start-UpdInstall {
     $dir = $(if ($exe -and (Test-Path -LiteralPath $exe)) { Split-Path -Parent $exe } else { Join-Path $UserProfilePath 'Downloads' })
     # nom fixe sur le poste (Oliv_Maintenance.exe), sans numéro de version : version et logo portés par le fichier lui-même.
     # Téléchargé dans le dossier protégé (.new), substitué après la fermeture
-    $Sync.UpdDl = [hashtable]::Synchronized(@{ Signers = @(Get-UpdSigner); Url = $r.Url; Size = $r.Size; Digest = $r.Digest; Dest = (Join-Path $UpdDlDir 'Oliv_Maintenance.exe.new'); Target = (Join-Path $dir 'Oliv_Maintenance.exe'); Old = $exe; Repo = $UpdRepo; Cur = $AppVersion })
+    $Sync.UpdDl = [hashtable]::Synchronized(@{ Signers = @(Get-UpdSigner); Keys = @($UpdKeys); Sig = $r.Sig; Tag = $r.Tag; Url = $r.Url; Size = $r.Size; Digest = $r.Digest; Dest = (Join-Path $UpdDlDir 'Oliv_Maintenance.exe.new'); Target = (Join-Path $dir 'Oliv_Maintenance.exe'); Old = $exe; Repo = $UpdRepo; Cur = $AppVersion })
     $Sync.UpdDlState = [hashtable]::Synchronized(@{ Pct = 0; Ok = $false; Msg = ''; Hash = $false; Sha = '' })
     $UpdUI.DlVer = $ver; $UpdUI.Ready = $null
     # 2.0 b36 : avancement dans le pied de page avec les autres opérations (avant : dans le bandeau du haut)
@@ -456,7 +502,7 @@ $BgJobDone['UpdDl'] = {
     Remove-BgActivity 'UpdDl'
     $st = $Sync.UpdDlState; $p = $Sync.UpdDl
     # version de repli téléchargée (version annoncée retirée du dépôt) : relance sur la version réelle
-    if ($st -and $st.Retarget -and $UpdUI.Info -and $p) { $UpdUI.Info.Tag = $p.Tag; $UpdUI.Info.Url = $p.Url; $UpdUI.Info.Size = $p.Size; $UpdUI.Info.Digest = $p.Digest }
+    if ($st -and $st.Retarget -and $UpdUI.Info -and $p) { $UpdUI.Info.Tag = $p.Tag; $UpdUI.Info.Url = $p.Url; $UpdUI.Info.Size = $p.Size; $UpdUI.Info.Digest = $p.Digest; $UpdUI.Info.Sig = $p.Sig }
     $ver = "$(if ($st -and $st.Retarget) { $st.Retarget } else { $UpdUI.DlVer })"
     if (-not $st -or -not $st.Ok) {
         # 2.0.5 : ligne dans le Journal, sans boîte ni bandeau (avant : Show-Info puis bandeau « Mettre à jour ») ; rien n'est
@@ -543,6 +589,65 @@ function Install-UpdReady {
     if (Test-UpdShown) { Show-Toast 'Redémarrage dans la nouvelle version'; $UpdUI.Go.Start() }
     else { Complete-UpdInstall }
 }
+# Script de remplacement (texte), exécuté une fois l'application fermée. $V : n = fichier téléchargé, s = exe stable, h =
+# empreinte, v = version, rf = résultat, pv = version précédente gardée, okf = témoin d'ouverture. Résultat (version|ok,
+# empreinte, verrou ou plantage) écrit dans le dossier protégé, lu au lancement suivant (Test-UpdResult).
+# 2.0.9 : version précédente gardée ; nouvelle version pas ouverte au bout de $Wait secondes (témoin absent) = arrêtée,
+# précédente remise et relancée. Avant : une version qui plantait au démarrage bloquait le poste, la recherche d'un
+# correctif n'étant jamais atteinte. Processus arrêtés : ceux de l'application lancés depuis le remplacement seulement, dans
+# cette session Windows. 2.0.10 : attente comptée en tours (une mise en veille ne compte pas), prolongée tant que
+# l'application tourne sans erreur fatale (PC lent, question « déjà ouvert » sans réponse) ; un seul remplacement à la fois
+# sur le poste, et rien n'est refait si une autre session vient d'installer cette version
+function Get-UpdHelperText([hashtable]$V, [int]$Wait) {
+    $q = { param($s) "'" + ("$s" -replace "'", "''") + "'" }
+    (@(foreach ($k in 'n', 's', 'h', 'v', 'rf', 'pv', 'okf', 'tf', 'cl') { '${0} = {1}' -f $k, (& $q $V[$k]) }) -join '; ') + "; `$wait = $Wait" + @'
+
+$mx = $null; try { $mx = [Threading.Mutex]::new($false, 'Global\Oliv_Maintenance_Remplacement'); [void]$mx.WaitOne(40000) } catch { $null = $_ }
+$done = $h -and (Test-Path -LiteralPath $s) -and ((Get-FileHash -LiteralPath $s -Algorithm SHA256).Hash -eq $h)
+$ok = -not $done -and $h -and (Test-Path -LiteralPath $n) -and ((Get-FileHash -LiteralPath $n -Algorithm SHA256).Hash -eq $h)
+$res = $(if ($done) { 'ok' } else { 'empreinte' }); $kept = $false
+if ($ok) {
+    $res = 'verrou'
+    try { Remove-Item -LiteralPath $okf, $pv -Force -ErrorAction SilentlyContinue; if (Test-Path -LiteralPath $s) { Copy-Item -LiteralPath $s -Destination $pv -Force -ErrorAction Stop; $kept = $true } } catch { $kept = $false }
+    for ($i = 0; $i -lt 60; $i++) {
+        # copie à côté, empreinte recontrôlée, puis substitution (avant : copie par-dessus l'exe stable, coupure pendant
+        # l'écriture = exe tronqué, raccourcis et ouverture de session sur un exe inutilisable)
+        $mj = $s + '.maj'
+        try {
+            Copy-Item -LiteralPath $n -Destination $mj -Force -ErrorAction Stop
+            if ((Get-FileHash -LiteralPath $mj -Algorithm SHA256).Hash -ne $h) { throw 'copie altérée' }
+            if (Test-Path -LiteralPath $s) { [IO.File]::Replace($mj, $s, [NullString]::Value) } else { [IO.File]::Move($mj, $s) }
+            $res = 'ok'; break
+        } catch { Remove-Item -LiteralPath $mj -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 500 }
+    }
+}
+try { [IO.File]::WriteAllText($rf, "$v|$res") } catch { $null = $_ }
+Remove-Item -LiteralPath $n -Force -ErrorAction SilentlyContinue
+if ($res -eq 'ok' -and $kept) { try { [IO.File]::WriteAllText($tf, "$v|$([DateTime]::UtcNow.Ticks)") } catch { $null = $_ } }
+try { $mx.ReleaseMutex() } catch { $null = $_ }
+$t0 = [DateTime]::Now; $ses = (Get-Process -Id $PID).SessionId
+$app = { @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.ProcessId -ne $PID -and $_.SessionId -eq $ses -and $_.CreationDate -ge $t0 -and "$($_.CommandLine)" -like '*_OlivMScriptPath=$env:_OLIVM_SELF*' }) }
+$crash = { (Test-Path -LiteralPath $cl) -and (Get-Item -LiteralPath $cl).LastWriteTime -ge $t0 }
+if (Test-Path -LiteralPath $s) { Start-Process -FilePath $s }
+if ($res -eq 'ok' -and $kept) {
+    for ($k = 0; -not (Test-Path -LiteralPath $okf) -and $k -lt 5 * $wait; $k++) {
+        if ($k -ge $wait -and ($k - $wait) % 10 -eq 0 -and ((& $crash) -or -not (& $app).Count)) { break }
+        Start-Sleep -Seconds 1
+    }
+    Remove-Item -LiteralPath $tf -Force -ErrorAction SilentlyContinue
+    if (-not (Test-Path -LiteralPath $okf)) {
+        foreach ($p in (& $app)) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
+        for ($i = 0; $i -lt 60; $i++) {
+            try {
+                Copy-Item -LiteralPath $pv -Destination ($s + '.maj') -Force -ErrorAction Stop
+                [IO.File]::Replace($s + '.maj', $s, [NullString]::Value)
+                [IO.File]::WriteAllText($rf, "$v|plantage"); Start-Process -FilePath $s; break
+            } catch { Start-Sleep -Milliseconds 500 }
+        }
+    }
+}
+'@
+}
 function Complete-UpdInstall {
     # décision revue juste avant la fermeture, toutes ses entrées comprises : tâche lancée, boîte ouverte ou clic pendant les
     # 3 s de l'annonce, fichier abandonné (nouvelle version publiée entre-temps) : rien n'est fermé ni écrit, nouvel essai
@@ -565,38 +670,15 @@ function Complete-UpdInstall {
     # pour l'utilisateur (dossier de l'ancien exe, modifiable sans élévation) est faite avant par l'application, par handle
     # (Start-UpdHelper, Copy-UpdUserExe) ; avant, ce script la copiait et supprimait l'ancien exe par nom, en administrateur,
     # pendant jusqu'à 30 s d'attente (jonction posée entre-temps = écriture ou suppression d'un fichier système)
-    $q = { param($s) "'" + ($s -replace "'", "''") + "'" }
-    # résultat (version attendue|ok, empreinte ou verrou) écrit dans le dossier protégé, lu au lancement suivant
-    # (Test-UpdResult) : avant, une mise à jour non appliquée relançait l'ancienne version sans aucune explication
-    $ps = "`$n = $(& $q $p.Dest); `$s = $(& $q $StableExe); `$h = $(& $q $Sync.UpdDlState.Sha); `$v = $(& $q $want); `$rf = $(& $q $UpdResultFile)" + @'
-
-$ok = $h -and (Test-Path -LiteralPath $n) -and ((Get-FileHash -LiteralPath $n -Algorithm SHA256).Hash -eq $h)
-$res = 'empreinte'
-if ($ok) {
-    $res = 'verrou'
-    for ($i = 0; $i -lt 60; $i++) {
-        # copie à côté, empreinte recontrôlée, puis substitution (avant : copie par-dessus l'exe stable, coupure pendant
-        # l'écriture = exe tronqué, raccourcis et ouverture de session sur un exe inutilisable)
-        $mj = $s + '.maj'
-        try {
-            Copy-Item -LiteralPath $n -Destination $mj -Force -ErrorAction Stop
-            if ((Get-FileHash -LiteralPath $mj -Algorithm SHA256).Hash -ne $h) { throw 'copie altérée' }
-            if (Test-Path -LiteralPath $s) { [IO.File]::Replace($mj, $s, [NullString]::Value) } else { [IO.File]::Move($mj, $s) }
-            $res = 'ok'; break
-        } catch { Remove-Item -LiteralPath $mj -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 500 }
-    }
-}
-try { [IO.File]::WriteAllText($rf, "$v|$res") } catch { $null = $_ }
-Remove-Item -LiteralPath $n -Force -ErrorAction SilentlyContinue
-if (Test-Path -LiteralPath $s) { Start-Process -FilePath $s }
-'@
+    $ps = Get-UpdHelperText @{ n = $p.Dest; s = $StableExe; h = $Sync.UpdDlState.Sha; v = $want; rf = $UpdResultFile; pv = $UpdPrevFile; okf = $UpdOkFile; tf = $UpdTryFile; cl = (Join-Path $env:ProgramData 'Oliv_Maintenance\Maintenance\Erreurs\crash.log') } 180
     # script lancé par Exit-App, une fois la fenêtre réellement fermée (Start-UpdHelper) : lancé ici, il remplaçait l'exe et
     # ouvrait une 2e instance même si la fermeture était annulée ; son PID est gardé par Exit-App (arrêt des processus enfants)
     $Sync.UpdHelper = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($ps))
-    # copie pour l'utilisateur sous le nom fixe à côté de l'ancien exe (Oliv_Maintenance_1.x.y.exe supprimé), jamais lancée :
+    # copie pour l'utilisateur sous le nom fixe à côté de l'ancien exe (Oliv_Maintenance_1.x.y.exe supprimé), jamais lancée,
+    # faite par la nouvelle version une fois ouverte (Complete-UpdOpen) :
     # un fichier d'un dossier modifiable sans élévation n'est pas exécuté en administrateur. Sans objet si l'exe lancé est
     # l'exe stable
-    $Sync.UpdUser = $(if ($p.Target -ne $StableExe) { @{ N = $p.Dest; T = $p.Target; O = $p.Old; H = $Sync.UpdDlState.Sha } } else { $null })
+    $Sync.UpdUser = $(if ($p.Target -ne $StableExe) { @{ V = $want; T = $p.Target; O = $p.Old } } else { $null })
     # 2.0.5 : relancée dans le même état (fenêtre cachée dans la zone de notification = relance cachée, sinon la fenêtre
     # surgirait la nuit sur les postes lancés à l'ouverture de session ; réduite = relance réduite, sans prendre la main) :
     # témoin lu par le démarrage suivant
@@ -641,17 +723,36 @@ function Copy-UpdUserExe([string]$New, [string]$Target, [string]$Old, [string]$S
     $dir = Split-Path -Parent $Target
     try {
         [_OlivM.SafeFs]::CopyFile($New, $Target, $dir)
-        if ($Old -and $Old -ne $Target -and $Old -ne $StableExe -and (Split-Path -Parent $Old) -eq $dir) { [void][_OlivM.SafeFs]::Remove($Old, $dir, $false) }
+        if ($Old -and $Old -ne $Target -and $Old -ne $StableExe -and (Split-Path -Parent $Old) -eq $dir) { [void][_OlivM.SafeFs]::RemoveFile($Old, $dir) }
     } catch [Management.Automation.MethodInvocationException] { throw $_.Exception.InnerException }
+}
+# Application ouverte pour de bon, appelé en fin de démarrage (99) une fois la boucle de messages active, et à la fermeture
+# (application refermée aussitôt) : témoin lu par le script de remplacement, puis copie pour l'utilisateur. Jamais après une
+# erreur fatale. Avant : témoin mis en file bien avant la fin du démarrage, écrit pendant l'affichage de l'erreur fatale
+function Complete-UpdOpen {
+    if ([AppDomain]::CurrentDomain.GetData('OlivMFatal') -or $UpdUI.Opened) { return }
+    $UpdUI.Opened = $true
+    try {
+        if (-not [IO.Directory]::Exists($UpdDlDir)) { return }
+        [IO.File]::WriteAllText($UpdOkFile, "$AppVersion")
+        if ([IO.File]::Exists($UpdTryFile)) { [IO.File]::Delete($UpdTryFile) }
+    } catch { Write-Ignored 'Mise à jour : témoin d''ouverture' $_ }
+    if (-not [IO.File]::Exists($UpdCopyFile)) { return }
+    try {
+        $u = [IO.File]::ReadAllText($UpdCopyFile) | ConvertFrom-Json; [IO.File]::Delete($UpdCopyFile)
+        # mise à jour non appliquée ou retour en arrière : fichier de l'utilisateur laissé tel quel
+        if ("$($u.V)" -eq "$AppVersion" -and $u.T -and [IO.File]::Exists($StableExe)) { Copy-UpdUserExe $StableExe "$($u.T)" "$($u.O)" (Get-FileSha256 $StableExe) }
+    } catch { Write-FileLog "Mise à jour : copie de la nouvelle version pour l'utilisateur impossible ($($_.Exception.Message))." 'WARN' }
 }
 # script de remplacement de la mise à jour prête ; PID renvoyé (gardé par Exit-App), $null si rien à lancer
 function Start-UpdHelper {
     if (-not $Sync.UpdHelper) { return $null }
     $enc = $Sync.UpdHelper; $Sync.UpdHelper = $null
-    # copie pour l'utilisateur faite ici, fenêtre fermée et avant le script (qui supprime le fichier téléchargé) ; échec :
-    # fichier journal seulement (fenêtre fermée), la mise à jour de l'exe stable continue
+    # copie pour l'utilisateur notée, faite par la nouvelle version une fois ouverte (Complete-UpdOpen). Avant : faite ici, le
+    # fichier de Téléchargements restait la version en panne après un retour en arrière
     $u = $Sync.UpdUser; $Sync.UpdUser = $null
-    if ($u) { try { Copy-UpdUserExe $u.N $u.T $u.O $u.H } catch { Write-FileLog "Mise à jour : copie de la nouvelle version dans $(Split-Path $u.T) impossible ($($_.Exception.Message))." 'WARN' } }
+    try { if ($u) { [IO.File]::WriteAllText($UpdCopyFile, (ConvertTo-Json -Compress -InputObject $u)) } elseif ([IO.File]::Exists($UpdCopyFile)) { [IO.File]::Delete($UpdCopyFile) } }
+    catch { Write-FileLog "Mise à jour : copie dans $(Split-Path $u.T) non préparée ($($_.Exception.Message))." 'WARN' }
     $p = Start-Process -FilePath (Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\powershell.exe') -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-EncodedCommand', $enc) -WindowStyle Hidden -PassThru
     $p.Id
 }
@@ -680,6 +781,8 @@ $UpdUI.Recheck.Add_Tick({
     if (-not $BgJobs.ContainsKey('UpdDl')) { try { Start-UpdCheck $false } catch { Write-Ignored 'Recherche de mise à jour' $_ } }
 })
 $UpdUI.Recheck.Start()
+$UpdUI.Retry = [Windows.Threading.DispatcherTimer]::new()
+$UpdUI.Retry.Add_Tick({ $UpdUI.Retry.Stop(); if (-not $BgJobs.ContainsKey('UpdDl')) { try { Start-UpdCheck $false } catch { Write-Ignored 'Recherche de mise à jour' $_ } } })
 # mise à jour de la session précédente non appliquée : expliquée dans le Journal une fois la fenêtre prête, avant le
 # résultat de la recherche (réseau) qui en dépend (échec récent)
 [void]$Window.Dispatcher.BeginInvoke([Action]{ try { Test-UpdResult } catch { Write-Ignored 'Résultat de la mise à jour' $_ } }, [Windows.Threading.DispatcherPriority]::ApplicationIdle)

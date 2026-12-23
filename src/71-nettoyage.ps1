@@ -34,6 +34,7 @@ $CleanArrowClick = {
     param($s, $e)
     $g = $GroupUI[[string]$s.Tag]
     $open = $g.Panel.Visibility -ne 'Visible'
+    $g.Closed = -not $open
     Set-Fold $g.Panel $open
     $s.Content = Get-FoldGlyph $open
 }
@@ -154,7 +155,9 @@ function Update-CleanEmpty {
         }
         $v = $(if ($shown) { 'Visible' } else { 'Collapsed' })
         $g.Head.Visibility = $v; if ($g.Sep) { $g.Sep.Visibility = $v }
-        if (-not $shown) { $g.Panel.Visibility = 'Collapsed' }
+        # catégorie de nouveau affichée : dépliée comme avant, sauf si l'utilisateur l'a repliée (avant : repliée pour de bon
+        # après avoir été vide, flèche « dépliée »)
+        $pv = $(if ($shown -and -not $g.Closed) { 'Visible' } else { 'Collapsed' }); if ("$($g.Panel.Visibility)" -ne $pv) { $g.Panel.Visibility = $pv }
         Update-GroupState $grp
     }
     $lk = $script:CleanEmptyLink
@@ -162,7 +165,7 @@ function Update-CleanEmpty {
         $lk.Visibility = $(if ($n) { 'Visible' } else { 'Collapsed' })
         $tot = 0; foreach ($g in $GroupUI.Values) { $tot += @($g.Items).Count }
         if ($lk.DataContext -ne "$tot|$script:CleanShowEmpty") { $lk.DataContext = "$tot|$script:CleanShowEmpty"; Set-ShowMoreContent $lk $tot ([bool]$script:CleanShowEmpty) }
-        $lk.ToolTip = '{0} {1}' -f $n, (Get-Plural $n 'emplacement vide (rien à libérer) masqué' 'emplacements vides (rien à libérer) masqués')
+        $lk.ToolTip = '{0} {1}' -f $n, $(if ($script:CleanShowEmpty) { Get-Plural $n 'emplacement vide (rien à libérer) affiché' 'emplacements vides (rien à libérer) affichés' } else { Get-Plural $n 'emplacement vide (rien à libérer) masqué' 'emplacements vides (rien à libérer) masqués' })
     }
 }
 
@@ -298,7 +301,7 @@ function Get-CleanRunState($E) {
         'wait' { @{ T = 'en attente'; B = 'MutedBrush' } }
         'run'  { @{ T = $(if ($f -gt 0) { 'en cours  ·  ' + (Format-CleanFreed $f) } else { 'en cours...' }); B = 'AccentBrush' } }
         'ok'   { @{ T = $(if ($f -gt 0) { $(if ($E.Approx) { 'environ ' } else { '' }) + (Format-CleanFreed $f) } elseif ($E.Approx) { 'fait' } else { 'déjà vide' }); B = $(if ($f -gt 0) { 'OkFgBrush' } else { 'MutedBrush' }) } }
-        'warn' { @{ T = '{0}, {1} {2} (fichiers ouverts)' -f $(if ($f -gt 0) { Format-CleanFreed $f } else { 'rien de libéré' }), $E.Left, (Get-Plural ([int]$E.Left) 'élément conservé' 'éléments conservés'); B = 'WarnFgBrush' } }
+        'warn' { @{ T = '{0}, {1} {2} ({3})' -f $(if ($f -gt 0) { Format-CleanFreed $f } else { 'rien de libéré' }), $E.Left, (Get-Plural ([int]$E.Left) 'élément conservé' 'éléments conservés'), $(if ($E.Approx) { 'refusé par Windows' } else { 'fichiers ouverts' }); B = 'WarnFgBrush' } }
         'fail' { @{ T = $(if ($E.Msg) { "échec : $($E.Msg)" } else { 'échec' }); B = 'ErrFgBrush' } }
         'stop' { @{ T = $(if ($f -gt 0) { 'interrompu  ·  ' + (Format-CleanFreed $f) } else { 'interrompu' }); B = 'WarnFgBrush' } }
         default { @{ T = 'non traité (tâche interrompue)'; B = 'MutedBrush' } }

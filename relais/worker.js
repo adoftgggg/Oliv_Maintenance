@@ -17,6 +17,10 @@ const MAX_TITRE = 150;
 const MAX_TEXTE = 30000;
 const PAR_HEURE_ET_ADRESSE = 5;
 const PAR_JOUR = 50;
+// corps d'un rapport : 30 000 caractères au plus, 4 octets par caractère, titre et JSON compris
+const MAX_CORPS_RAPPORT = 200000;
+// mots de passe faux acceptés par heure et par adresse sur /stats
+const ESSAIS_PAR_HEURE = 10;
 
 function reponse(etat, objet) {
   return new Response(JSON.stringify(objet), { status: etat, headers: { 'Content-Type': 'application/json; charset=utf-8' } });
@@ -29,7 +33,37 @@ async function compter(kv, cle, max, duree) {
   return true;
 }
 
-// Route POST /rapport : code inchangé (déplacé tel quel dans une fonction).
+// Corps lu au plus jusqu'à « max » octets : null au-delà. Taille annoncée contrôlée d'abord, puis taille réelle bloc par
+// bloc (avant : tout était lu en mémoire avant le contrôle).
+async function lireCorps(requete, max) {
+  if (parseInt(requete.headers.get('Content-Length') || '0', 10) > max) return null;
+  if (!requete.body) return new Uint8Array(0);
+  const lecteur = requete.body.getReader();
+  const blocs = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await lecteur.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > max) { await lecteur.cancel(); return null; }
+    blocs.push(value);
+  }
+  const tout = new Uint8Array(total);
+  let ici = 0;
+  for (const b of blocs) { tout.set(b, ici); ici += b.byteLength; }
+  return tout;
+}
+
+// Clé de limite d'une adresse : brouillée (jamais d'adresse en clair dans KV) et réduite au réseau en IPv6 (une adresse
+// complète change à volonté : la limite était contournable).
+async function cleAdresse(requete, env, usage) {
+  const ip = adresseEmpreinte(requete.headers.get('CF-Connecting-IP') || 'inconnue');
+  const heure = new Date().toISOString().slice(0, 13);
+  const secret = env.SEL_STATS || env.GITHUB_TOKEN || env.STATS_MOT_DE_PASSE || '';
+  return `${usage}:${(await empreinteSha256(`${secret}|${usage}|${heure}|${ip}`)).slice(0, 32)}`;
+}
+
+// Route POST /rapport
 async function traiterRapport(requete, env) {
     if (!env.GITHUB_TOKEN || !env.DEPOT) return reponse(503, { ok: false, erreur: 'relais non configuré' });
 
@@ -37,10 +71,11 @@ async function traiterRapport(requete, env) {
     // texte en UTF-8 ; sinon (envoi de Windows PowerShell 5.1 sans conversion : ISO-8859-1) chaque octet lu comme un
     // caractère ISO-8859-1, pour que les accents restent lisibles (sans dépendre des encodages proposés par TextDecoder)
     try {
-      const octets = await requete.arrayBuffer();
+      const octets = await lireCorps(requete, MAX_CORPS_RAPPORT);
+      if (!octets) return reponse(413, { ok: false, erreur: 'rapport trop volumineux' });
       let brut;
       try { brut = new TextDecoder('utf-8', { fatal: true }).decode(octets); }
-      catch { brut = Array.from(new Uint8Array(octets), (o) => String.fromCharCode(o)).join(''); }
+      catch { brut = Array.from(octets, (o) => String.fromCharCode(o)).join(''); }
       r = JSON.parse(brut);
     } catch { return reponse(400, { ok: false, erreur: 'rapport illisible' }); }
     if (!r || r.app !== 'Oliv_Maintenance' || typeof r.titre !== 'string' || typeof r.texte !== 'string') {
@@ -52,10 +87,8 @@ async function traiterRapport(requete, env) {
     if (!titre || !texte) return reponse(400, { ok: false, erreur: 'rapport vide' });
 
     if (env.LIMITES) {
-      const ip = requete.headers.get('CF-Connecting-IP') || 'inconnue';
-      const heure = new Date().toISOString().slice(0, 13);
-      const jour = heure.slice(0, 10);
-      if (!(await compter(env.LIMITES, `ip:${ip}:${heure}`, PAR_HEURE_ET_ADRESSE, 3700))) return reponse(429, { ok: false, erreur: 'trop d\'envois, réessayer dans une heure' });
+      const jour = new Date().toISOString().slice(0, 10);
+      if (!(await compter(env.LIMITES, await cleAdresse(requete, env, 'rapport'), PAR_HEURE_ET_ADRESSE, 3700))) return reponse(429, { ok: false, erreur: 'trop d\'envois, réessayer dans une heure' });
       if (!(await compter(env.LIMITES, `jour:${jour}`, PAR_JOUR, 90000))) return reponse(429, { ok: false, erreur: 'trop de rapports aujourd\'hui, réessayer demain' });
     }
 
@@ -153,18 +186,18 @@ async function traiterStat(requete, env) {
 
   let r;
   try {
-    const octets = await requete.arrayBuffer();
-    if (octets.byteLength > MAX_CORPS_STAT) return reponse(400, { ok: false, erreur: 'statistique invalide' });
+    const octets = await lireCorps(requete, MAX_CORPS_STAT);
+    if (!octets) return reponse(400, { ok: false, erreur: 'statistique invalide' });
     r = JSON.parse(new TextDecoder('utf-8').decode(octets));
   } catch { return reponse(400, { ok: false, erreur: 'statistique illisible' }); }
-  if (!r || r.app !== 'Oliv_Maintenance' || typeof r.version !== 'string' || !/^[0-9A-Za-z.-]{1,20}$/.test(r.version)) {
+  if (!r || r.app !== 'Oliv_Maintenance' || typeof r.version !== 'string' || !/^\d{1,4}\.\d{1,4}\.\d{1,4}(-beta\.\d{1,4})?$/.test(r.version)) {
     return reponse(400, { ok: false, erreur: 'statistique invalide' });
   }
 
   const jour = jourUtc(0);
   const ip = requete.headers.get('CF-Connecting-IP') || 'inconnue';
-  // empreinte brouillée par le sel secret et le jour : jamais stockée en clair, impossible à relier d'un jour à l'autre
-  // (le User-Agent, fixe, n'y entre plus : il n'ajouterait rien). IPv6 : préfixe /64 seulement (adresseEmpreinte ; avant :
+  // empreinte brouillée par le sel secret et le jour : adresse jamais stockée en clair, empreinte différente chaque jour. Le
+  // propriétaire du sel pourrait encore vérifier une adresse donnée : ce sont des données pseudonymes, pas anonymes (le User-Agent, fixe, n'y entre plus : il n'ajouterait rien). IPv6 : préfixe /64 seulement (adresseEmpreinte ; avant :
   // adresse complète, un poste redémarré dans la journée comptait deux fois)
   const empreinte = (await empreinteSha256(`${env.SEL_STATS}|${jour}|${adresseEmpreinte(ip)}`)).slice(0, 32);
   try {
@@ -295,9 +328,16 @@ async function pageStats(requete, env) {
   if (!env.DB || !env.STATS_MOT_DE_PASSE) return reponse(503, { ok: false, erreur: 'relais non configuré' });
   // espaces et retours à la ligne en début et en fin ignorés des deux côtés (souvent collés avec le secret dans Cloudflare)
   const attendu = String(env.STATS_MOT_DE_PASSE).trim();
+  // essais limités par adresse (mot de passe deviné par essais répétés) ; seuls les mots de passe faux comptent
+  const cle = env.LIMITES ? await cleAdresse(requete, env, 'stats') : '';
+  if (cle && parseInt((await env.LIMITES.get(cle)) || '0', 10) >= ESSAIS_PAR_HEURE) {
+    return new Response('Trop d\'essais, réessayer dans une heure.', { status: 429, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' } });
+  }
   let accepte = false;
   for (const fourni of motsDePasseBasic(requete)) { if (await memeTexte(fourni.trim(), attendu)) accepte = true; }
   if (!accepte) {
+    // première visite du navigateur, sans mot de passe : pas un essai
+    if (cle && requete.headers.get('Authorization')) await compter(env.LIMITES, cle, ESSAIS_PAR_HEURE, 3700);
     return new Response('Authentification requise.', {
       status: 401,
       headers: { 'WWW-Authenticate': 'Basic realm="stats"', 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' },

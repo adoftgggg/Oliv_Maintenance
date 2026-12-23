@@ -115,15 +115,10 @@ function Show-ChoiceMenu($Btn) {
     # police explicite : une fenêtre flottante n'hérite pas de la police de la fenêtre (sinon police d'icônes du bouton)
     $bd.SetValue([Windows.Documents.TextElement]::FontFamilyProperty, [Windows.Media.FontFamily]::new('Segoe UI'))
     $bd.SetValue([Windows.Documents.TextElement]::FontSizeProperty, [double]13)
-    $list = [Windows.Controls.StackPanel]::new(); $bd.Child = $list
+    $list = [Windows.Controls.StackPanel]::new(); $bd.Child = $list; $sel = $null
     foreach ($o in $r.Tweak.Options) {
         if ($o.H) { continue }
         $on = "$($o.V)" -eq "$($r.Shown)"
-        $it = [Windows.Controls.Border]::new()
-        $it.CornerRadius = [Windows.CornerRadius]::new(5)
-        $it.Padding = New-Thickness 8 6 14 6
-        $it.Cursor = [Windows.Input.Cursors]::Hand
-        $it.Background = [Windows.Media.Brushes]::Transparent; $it.Tag = @{ Row = $r; V = $o.V; Pop = $pop }
         $g = [Windows.Controls.StackPanel]::new(); $g.Orientation = 'Horizontal'
         $ck = New-Text $(if ($on) { [string][char]0xE73E } else { '' })
         $ck.FontFamily = [Windows.Media.FontFamily]::new('Segoe Fluent Icons, Segoe MDL2 Assets')
@@ -135,17 +130,16 @@ function Show-ChoiceMenu($Btn) {
         $tx.FontFamily = [Windows.Media.FontFamily]::new('Segoe UI')
         $tx.VerticalAlignment = 'Center'
         if ($on) { $tx.FontWeight = [Windows.FontWeights]::SemiBold }
-        [void]$g.Children.Add($ck); [void]$g.Children.Add($tx); $it.Child = $g
-        $it.Add_MouseEnter({ param($s, $e) $s.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'HoverBrush') })
-        $it.Add_MouseLeave({ param($s, $e) $s.Background = [Windows.Media.Brushes]::Transparent })
-        $it.Add_MouseLeftButtonUp({ param($s, $e) $t = $s.Tag; $t.Pop.IsOpen = $false; Set-RowDisplay $t.Row $t.V; Set-Staged $t.Row $t.V })
-        [void]$list.Children.Add($it)
+        [void]$g.Children.Add($ck); [void]$g.Children.Add($tx)
+        $it = New-PlainButton $g { param($s, $e) $t = $s.Tag; $t.Pop.IsOpen = $false; [void]$t.Btn.Focus(); Set-RowDisplay $t.Row $t.V; Set-Staged $t.Row $t.V } @{ Row = $r; V = $o.V; Pop = $pop; Btn = $Btn } ("$($o.L)" + $(if ($on) { ', choix en cours' } else { '' })) 'MenuPickBtn'
+        [void]$list.Children.Add($it); if ($on) { $sel = $it }
     }
     $pop.Child = $bd
     # bord droit du menu sur le bord droit de l'icône
     $bd.Measure([Windows.Size]::new([double]::PositiveInfinity, [double]::PositiveInfinity))
     $pop.HorizontalOffset = $Btn.ActualWidth - ($bd.DesiredSize.Width - 12)
     $pop.IsOpen = $true
+    Enable-MenuKey $pop $list $Btn $sel
 }
 
 $GpState = @{ Started = $false }
@@ -168,7 +162,54 @@ function Send-ShellNotify {
 # effet propre à la valeur appliquée, posé par le SetV d'un réglage (UAC réactivé après « Réduit » : redémarrage requis,
 # alors que ses autres changements sont immédiats) ; relevé par Invoke-TweakChange pour ce seul changement
 $TweakFx = @{ Effect = $null }
+# Référence des réglages (81z) écrite une seule fois par changement ou par série, avec les valeurs qui viennent d'être lues :
+# Depth > 0 pendant une série, Vals = identifiant > valeur à enregistrer. Avant : à chaque réglage d'une série, valeur relue une
+# 2e fois (plusieurs secondes pour Defender ou le pare-feu) et fichier entier relu puis réécrit
+$TweakBatch = @{ Depth = 0; Vals = @{} }
+function Save-TweakBatchReference {
+    if ($TweakBatch.Depth -gt 0 -or -not $TweakBatch.Vals.Count) { return }
+    $v = $TweakBatch.Vals; $TweakBatch.Vals = @{}
+    try { Update-TweakReference @($v.Keys) $v } catch { Write-Ignored 'Réglages de référence' $_ }
+}
+# série de réglages ({ R = ligne ; V = valeur voulue }) : valeurs relevées à l'appel (l'appliquer vide la sélection de la ligne),
+# référence écrite en fin de série. Ligne déjà passée à la valeur voulue par un réglage lié : pas réappliquée.
+# -NoReference : l'appelant enregistre la référence lui-même
+function Invoke-TweakBatch($Diff, [switch]$NoReference) {
+    $TweakBatch.Depth++
+    foreach ($d in @($Diff)) { $d.R.FromLink = $false }
+    try {
+        foreach ($d in @($Diff)) {
+            if ("$($d.R.Current)" -eq "$($d.V)" -and $d.R.FromLink) { $d.R.Staged = $null; $d.R.LastResult = 'ok'; continue }
+            Invoke-TweakChange $d.R $d.V
+        }
+    } finally {
+        $TweakBatch.Depth--
+        if ($NoReference) { $TweakBatch.Vals = @{} }
+        Save-TweakBatchReference
+    }
+}
+# réglages liés à celui qui vient de changer (champ Linked du catalogue) : relus et terminés comme un changement voulu (Journal,
+# pastille, référence). Avant : couper la mise en veille prolongée coupait aussi le démarrage rapide, sa ligne restait
+# « activé » et le lancement suivant l'annonçait « modifié hors de l'application ». Sélection en attente de la ligne gardée si
+# elle diffère encore de la nouvelle valeur
+function Update-LinkedRow($R) {
+    foreach ($id in @($R.Tweak.Linked | Where-Object { $_ })) {
+        foreach ($x in @($TweakRows | Where-Object { $_.Tweak -and "$($_.Tweak.Id)" -eq $id })) {
+            try {
+                $v = Get-TweakValue $x.Tweak
+                if ("$v" -eq "$($x.Current)") { continue }
+                $want = $x.Staged; $x.Staged = $null; $x.FxOnce = 'I'; $x.FromLink = $true
+                Complete-TweakChange $x $v $v
+                if ($null -ne $want -and "$want" -ne "$v") { $x.Staged = $want; Set-RowDisplay $x $want; Set-Badge $x 'staged' }
+            } catch { Write-Ignored "Réglage lié « $id »" $_ }
+        }
+    }
+}
 function Complete-TweakChange($R, $Want, $Now) {
+    $TweakBatch.Depth++
+    try { Complete-TweakChangeCore $R $Want $Now } finally { $TweakBatch.Depth--; Save-TweakBatchReference }
+}
+function Complete-TweakChangeCore($R, $Want, $Now) {
     $tw = $R.Tweak
     $R.Current = $Now
     $eff = $(if ($R.FxOnce -and $EffectInfo.ContainsKey("$($R.FxOnce)")) { "$($R.FxOnce)" } else { $R.Effect }); $R.FxOnce = $null
@@ -194,7 +235,8 @@ function Complete-TweakChange($R, $Want, $Now) {
         else { $R.Pending = $null; Set-Badge $R 'ok' }
     }
     # nouvelle référence des réglages (comparaison de la prochaine ouverture, 81z-surveillance-reglages.ps1)
-    try { Update-TweakReference @("$($tw.Id)") } catch { Write-Ignored 'Réglages de référence' $_ }
+    if ($null -ne $Now) { $TweakBatch.Vals["$($tw.Id)"] = $Now }
+    Update-LinkedRow $R
     # réglage porté par un service (Windows Search, télémétrie...) : liste des services à relire à sa prochaine ouverture
     if ("$($tw.Set)" -match '(?i)Service\b|sc\.exe') { $SvcUI.Fresh = $false }
     # bilan des recommandations recalculé (avant : resté sur l'ancienne valeur pour un réglage de stratégie locale, terminé
@@ -339,7 +381,6 @@ function Update-ApplyButton {
     $Ui.RunBtn.Content = $(if ($n) { "$lbl ($n)" } else { $lbl })
     # pendant une tâche : réglages appliqués tout de suite, nettoyage mis en file d'attente
     $Ui.RunBtn.IsEnabled  = $n -gt 0
-    $Ui.RunBtn.ToolTip = $(if ($Sync.Running -and $n) { 'Une tâche est en cours : nettoyage et désinstallation seront mis en file d''attente' } elseif (-not $n) { 'Aucun élément sélectionné' } else { $null })
     $Sync.SelCount = $n; $Sync.SelStaged = $nStaged; $Sync.SelClean = $nClean
     try { Update-TabBadge } catch { Write-Ignored 'Compteurs des onglets' $_ }
     Request-RecSummary
@@ -565,6 +606,7 @@ function Add-TweakCardCore([string]$Page, $LeftPanel, $RightPanel, [string[]]$Ri
             }
             if ($null -ne $r.Orig) { Set-RowDisplay $r $r.Orig }
             Restore-PendingRow $r $r.Key
+            if ($tw.Id -eq 'DnsProvider') { Add-DnsPreviousButton $r }
             [void]$c.Body.Children.Add($r.Row)
             [void]$TweakRows.Add($r); [void]$cardRows.Add($r)
         }
@@ -780,6 +822,8 @@ function Remove-StartupEntry($Entry) {
         } catch [Management.Automation.MethodInvocationException] { throw $_.Exception.InnerException }
         if (-not $rm[0]) { Remove-Item -LiteralPath $dest -Force -ErrorAction SilentlyContinue; throw 'raccourci non supprimé (ouvert, lien ou dossier remplacé)' }
         $saved = $dest
+        # dossier d'origine à côté : la restauration remet le raccourci au même endroit (Get-StartupDeleted)
+        try { Set-Content -LiteralPath "$dest.origine.txt" -Encoding UTF8 -Value (Split-Path -Parent $Entry.File) } catch { Write-Ignored 'Dossier d''origine du raccourci' $_ }
         if ($appr.Count) { Set-Content -LiteralPath "$dest.etat.reg" -Encoding Unicode -Value (@('Windows Registry Editor Version 5.00') + $appr + @('')) }
     } else {
         $k = Open-RegKey $Entry.Reg
@@ -794,11 +838,143 @@ function Remove-StartupEntry($Entry) {
     Set-RegValue $Entry.Approved $Entry.ValueName $null
     $saved
 }
+# sauvegarde .reg d'une entrée de démarrage : seules les clés Run et StartupApproved sont acceptées (fichier importé en
+# administrateur). Renvoie @{ Key (HKCU\... ou HKLM\...) ; Name ; Appr } de la 1re clé, $null si ce n'en est pas une.
+function Read-StartupReg([string[]]$Lines) {
+    $key = $null; $name = $null
+    foreach ($l in $Lines) {
+        if ($l -notmatch '^\[') { if ($key -and $null -eq $name -and $l -match '^"((?:[^"\\]|\\.)*)"=') { $name = $Matches[1] -replace '\\(.)', '$1' }; continue }
+        if ($l -notmatch '^\[(HKEY_LOCAL_MACHINE|HKEY_CURRENT_USER|HKEY_USERS\\S-[\d-]+)(\\SOFTWARE\\(?:WOW6432Node\\)?Microsoft\\Windows\\CurrentVersion\\(?:Run|Explorer\\StartupApproved\\(?:Run|Run32|StartupFolder)))\]\s*$') { return $null }
+        if (-not $key) { $h = $Matches[1]; $key = $(switch -Wildcard ($h) { 'HKEY_LOCAL_MACHINE' { 'HKLM' } 'HKEY_CURRENT_USER' { 'HKCU' } default { 'HKU\' + $h.Substring(11) } }) + $Matches[2] }
+    }
+    if (-not $key -or $null -eq $name) { return $null }
+    @{ Key = $key; Name = $name; Appr = $key -match 'StartupApproved' }
+}
+# entrée supprimée relue de sa sauvegarde (anciennes sauvegardes comprises : sans dossier d'origine, retrouvé par la clé
+# d'état, sinon dossier Démarrage de l'utilisateur) ; $null si le fichier n'en est pas une
+function Get-StartupBackup([string]$Path) {
+    $f = [IO.Path]::GetFileName($Path)
+    if ($f -match '\.(etat\.reg|origine\.txt)$') { return $null }
+    $d = [IO.File]::GetLastWriteTime($Path); $n = $f
+    if ($f -match '^(\d{8}-\d{6})(?:-\d{3})?_(.+)$') { $n = $Matches[2]; $d = [DateTime]::ParseExact($Matches[1], 'yyyyMMdd-HHmmss', [Globalization.CultureInfo]::InvariantCulture) }
+    $side = [IO.File]::Exists("$Path.etat.reg") -or [IO.File]::Exists("$Path.origine.txt")
+    if ($f -like '*.reg' -and -not $side) {
+        $r = Read-StartupReg ([IO.File]::ReadAllText($Path) -split '\r?\n'); if (-not $r -or $r.Appr) { return $null }
+        return @{ Bak = $Path; File = $null; Key = $r.Key; Name = $r.Name; Date = $d; Scope = $(if ($r.Key -like 'HKLM*') { 'Tous les utilisateurs' } else { 'Utilisateur' }) }
+    }
+    if ($n -eq $f) { return $null }
+    $user = Join-Path $UserProfilePath 'AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup'; $all = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\StartUp'
+    $to = $user
+    if ([IO.File]::Exists("$Path.origine.txt")) { if ([IO.File]::ReadAllText("$Path.origine.txt").Trim() -ieq $all) { $to = $all } }
+    elseif ([IO.File]::Exists("$Path.etat.reg")) { $r = Read-StartupReg ([IO.File]::ReadAllLines("$Path.etat.reg")); if ($r -and $r.Key -like 'HKLM*') { $to = $all } }
+    @{ Bak = $Path; File = $n; To = $to; Name = [IO.Path]::GetFileNameWithoutExtension($n); Date = $d; Scope = $(if ($to -eq $all) { 'Dossier Démarrage commun' } else { 'Dossier Démarrage' }) }
+}
+function Get-StartupDeleted {
+    $d = Get-LogPath 'Demarrage'; if (-not [IO.Directory]::Exists($d)) { return @() }
+    @(foreach ($f in [IO.Directory]::GetFiles($d)) { try { $x = Get-StartupBackup $f; if ($x) { $x } } catch { Write-Ignored 'Entrées de démarrage supprimées (copie illisible)' $_ } }) | Sort-Object { $_.Date } -Descending
+}
+function Import-StartupReg([string]$Path) {
+    if (-not (Read-StartupReg ([IO.File]::ReadAllText($Path) -split '\r?\n'))) { throw 'sauvegarde refusée : autre chose qu''une entrée de démarrage.' }
+    $eap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try { $o = & "$env:windir\System32\reg.exe" import $Path 2>&1; $c = $LASTEXITCODE } finally { $ErrorActionPreference = $eap }
+    if ($c -ne 0) { throw ('reg.exe import, code {0} : {1}' -f $c, ((@($o) | ForEach-Object { "$_" }) -join ' ').Trim()) }
+}
+# entrée remise telle qu'elle était (état activé ou désactivé compris) ; une entrée du même nom déjà là n'est jamais écrasée
+function Restore-StartupEntry($X) {
+    if (-not $Sync.AppDirSafe) { throw 'dossier de l''application non sécurisé : sauvegarde non reprise.' }
+    if ($X.File) {
+        $dst = Join-Path $X.To $X.File
+        if ([IO.File]::Exists($dst)) { throw 'une entrée du même nom est déjà au démarrage.' }
+        try { [_OlivM.SafeFs]::CopyFile($X.Bak, $dst, $X.To) } catch [Management.Automation.MethodInvocationException] { throw $_.Exception.InnerException }
+        if ([IO.File]::Exists("$($X.Bak).etat.reg")) { Import-StartupReg "$($X.Bak).etat.reg" }
+    } else {
+        if ($null -ne (Get-RegValue $X.Key $X.Name)) { throw 'une entrée du même nom est déjà au démarrage.' }
+        Import-StartupReg $X.Bak
+        if ($null -eq (Get-RegValue $X.Key $X.Name)) { throw 'entrée non retrouvée après l''écriture.' }
+    }
+    # copie gardée dans « restaurees » (jamais effacée)
+    try { $dn = Join-Path (Split-Path $X.Bak) 'restaurees'; [void][IO.Directory]::CreateDirectory($dn); foreach ($f in $X.Bak, "$($X.Bak).etat.reg", "$($X.Bak).origine.txt") { if ([IO.File]::Exists($f)) { Move-Item -LiteralPath $f -Destination $dn -Force } } } catch { Write-Ignored 'Entrée de démarrage restaurée (copie)' $_ }
+}
+# liste des entrées supprimées : une ligne par entrée, bouton « Restaurer » (comme les tâches planifiées)
+function Show-StartupDeleted {
+    $items = @(Get-StartupDeleted); if (-not $items.Count) { Update-StartupList; return }
+    $sp = [Windows.Controls.StackPanel]::new()
+    foreach ($it in $items) {
+        $g = [Windows.Controls.DockPanel]::new(); $g.Margin = New-Thickness 0 0 0 8
+        $bt = New-Button 'Restaurer'; $bt.MinWidth = 0; $bt.Padding = New-Thickness 12 0 12 0; $bt.Height = 28; $bt.Tag = $it
+        [Windows.Controls.DockPanel]::SetDock($bt, 'Right'); [void]$g.Children.Add($bt)
+        $tx = [Windows.Controls.StackPanel]::new(); $tx.VerticalAlignment = 'Center'
+        $t1 = New-Text $it.Name; $t1.FontWeight = [Windows.FontWeights]::SemiBold; $t1.TextTrimming = 'CharacterEllipsis'
+        $t2 = New-Text ('{0}  ·  supprimée le {1:dd/MM/yyyy HH:mm}' -f $it.Scope, $it.Date) 'Muted'; $t2.FontSize = 11; $t2.TextTrimming = 'CharacterEllipsis'
+        [void]$tx.Children.Add($t1); [void]$tx.Children.Add($t2); [void]$g.Children.Add($tx)
+        $bt.Add_Click({ param($s, $e)
+            $x = $s.Tag; $w = [Windows.Window]::GetWindow($s); if ($w) { $w.Close() }
+            try {
+                Restore-StartupEntry $x
+                Write-UiLog ('Démarrage - {0} [{1}] restauré.' -f $x.Name, $x.Scope) 'OK'; Add-SessionEvent 'Applications au démarrage' $x.Name 'restaurée' 'ok' 'à la prochaine session'
+                Show-Toast ('« {0} » restaurée au démarrage' -f $x.Name)
+            } catch { Write-UiLog ('Démarrage - {0} non restauré : {1}' -f $x.Name, $_.Exception.Message) 'ERROR'; Show-Info ("« {0} » non restaurée.`n`n{1}" -f $x.Name, $_.Exception.Message) 'Error' }
+            Update-StartupList })
+        [void]$sp.Children.Add($g)
+    }
+    [void](Show-Dialog ("Entrées de démarrage supprimées depuis l'application ({0}). Restaurer remet l'entrée telle qu'elle était, activée ou désactivée." -f $items.Count) 'Info' @(@{ T = 'Fermer'; V = $false; D = $true; C = $true }) $null $null 620 $sp)
+    if ($sp.Parent) { $sp.Parent.Content = $null }
+}
+# applications du Microsoft Store qui se lancent à l'ouverture de session (tâches de démarrage de leur paquet, absentes des clés
+# Run) : état lu dans SystemAppData (0 et 1 désactivée, 2 activée, 3 et 4 imposé par une stratégie), réglé dans les Paramètres
+function Get-StoreStartupApp {
+    $base = 'HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel'
+    $pk = @{}; $k = Open-RegKey "$base\Repository\Packages"
+    if ($k) { try { foreach ($n in $k.GetSubKeyNames()) { $p = $n -split '_'; if ($p.Count -ge 5) { $f = "$($p[0])_$($p[-1])"; if (-not $pk[$f] -or -not $p[-2]) { $pk[$f] = $n } } } } finally { $k.Close() } }
+    $k = Open-RegKey "$base\SystemAppData"; if (-not $k) { return @() }
+    $h = [ordered]@{}
+    try {
+        foreach ($f in $k.GetSubKeyNames()) {
+            # paquet désinstallé : reste de clé, ignoré
+            if (-not $pk[$f]) { continue }
+            $a = $k.OpenSubKey($f); if (-not $a) { continue }
+            try {
+                foreach ($t in $a.GetSubKeyNames()) {
+                    $s = $a.OpenSubKey($t); if (-not $s) { continue }
+                    try { $v = $s.GetValue('State', $null); if ($v -isnot [int] -or $s.GetValueNames() -notcontains 'UserEnabledStartupOnce') { continue } } finally { $s.Close() }
+                    if (-not $h.Contains($f)) {
+                        $dn = "$(Get-RegValue "$base\Repository\Packages\$($pk[$f])" 'DisplayName')"
+                        if ($dn -like '@*') { try { $dn = "$([_OlivM.Shell]::Indirect($dn))" } catch { $dn = '' } }
+                        if (-not $dn -or $dn -like 'ms-resource*') { $dn = (($f -split '_')[0] -split '\.')[-1] }
+                        $h[$f] = [pscustomobject]@{ Name = $dn; On = $false }
+                    }
+                    if ($v -in 2, 4) { $h[$f].On = $true }
+                }
+            } finally { $a.Close() }
+        }
+    } finally { $k.Close() }
+    @($h.Values | Sort-Object Name)
+}
+function Format-StoreStartup($Apps) {
+    $on = @($Apps | Where-Object { $_.On } | ForEach-Object { $_.Name }); $off = @($Apps | Where-Object { -not $_.On } | ForEach-Object { $_.Name })
+    @($(if ($on.Count) { '{0} : {1}' -f (Get-Plural $on.Count 'Activée' 'Activées'), ($on -join ', ') }), $(if ($off.Count) { '{0} : {1}' -f (Get-Plural $off.Count 'Désactivée' 'Désactivées'), ($off -join ', ') }) | Where-Object { $_ }) -join '  ·  '
+}
+# bas de la carte : applications du Store (réglées dans les Paramètres de Windows) et entrées supprimées à restaurer
+function Add-StartupExtra {
+    $st = @(); try { $st = @(Get-StoreStartupApp) } catch { Write-Ignored 'Applications du Store au démarrage' $_ }
+    $rows = @()
+    if ($st.Count) { $rows += , @('Applications du Microsoft Store', (Format-StoreStartup $st), 'Paramètres', { try { Start-Process 'ms-settings:startupapps'; Show-Toast 'Paramètres ouverts : bouton Actualiser ensuite' } catch { Write-UiLog "Paramètres de démarrage : $($_.Exception.Message)" 'ERROR' } }) }
+    $n = 0; try { $n = @(Get-StartupDeleted).Count } catch { Write-Ignored 'Entrées de démarrage supprimées' $_ }
+    if ($n) { $rows += , @(('Entrées supprimées ({0})' -f $n), 'Supprimées depuis l''application, copie gardée', 'Restaurer...', { Show-StartupDeleted }) }
+    foreach ($x in $rows) {
+        $b = [Windows.Controls.Border]::new(); $b.BorderThickness = New-Thickness 0 1 0 0; $b.Padding = New-Thickness 50 6 16 6; $b.MinHeight = 40; $b.SetResourceReference([Windows.Controls.Border]::BorderBrushProperty, 'LineBrush')
+        $dp = [Windows.Controls.DockPanel]::new(); $b.Child = $dp
+        $bt = New-Button $x[2]; $bt.Margin = New-Thickness 12 0 0 0; $bt.VerticalAlignment = 'Center'; $bt.Add_Click($x[3]); [Windows.Controls.DockPanel]::SetDock($bt, 'Right'); [void]$dp.Children.Add($bt)
+        $tx = [Windows.Controls.StackPanel]::new(); $tx.VerticalAlignment = 'Center'
+        $t1 = New-Text $x[0]; $t2 = New-Text $x[1] 'Muted'; $t2.TextWrapping = 'Wrap'; [void]$tx.Children.Add($t1); [void]$tx.Children.Add($t2); [void]$dp.Children.Add($tx)
+        [void]$StartupList.Children.Add($b)
+    }
+}
 $StartupDeleteClick = {
     param($s, $e)
     $r = $s.DataContext; $en = $r.Entry
     $what = $(if ($en.File) { 'Le raccourci est déplacé (sauvegarde)' } else { 'Une sauvegarde .reg est conservée' })
-    if (-not (Confirm-Action ("Supprimer « {0} » du démarrage ?`n`n{1}`n{2}`n`nLe programme n'est pas désinstallé. {3} dans {4}." -f $en.Name, $en.Scope, $en.Command, $what, (Get-LogPath 'Demarrage')))) {
+    if (-not (Confirm-Action ("Supprimer « {0} » du démarrage ?`n`n{1}`n{2}`n`nLe programme n'est pas désinstallé. {3} dans {4}, restaurable par le bouton « Entrées supprimées »." -f $en.Name, $en.Scope, $en.Command, $what, (Get-LogPath 'Demarrage')))) {
         return
     }
     try {
@@ -844,7 +1020,7 @@ function Update-StartupList {
     if ($StartupSort -eq 'Etat') { $entries = @($entries | Sort-Object @{ Expression = { $_.Enabled }; Descending = $true }, Name) }
     if ($entries.Count -eq 0) {
         $t = New-Text 'Aucune application ne se lance à l''ouverture de session.' 'Muted'; $t.Margin = New-Thickness 50 8 16 8
-        [void]$StartupList.Children.Add($t); return
+        [void]$StartupList.Children.Add($t); Add-StartupExtra; return
     }
     # 4 entrées affichées, les suivantes dans un panneau déplié par « Afficher tout (N) »
     $more = [Windows.Controls.StackPanel]::new(); $idx = 0
@@ -885,6 +1061,7 @@ function Update-StartupList {
         }
     }
     Add-FoldMore $StartupList $more $entries.Count 'Startup'
+    Add-StartupExtra
     Update-ApplyButton
     Update-PendingBar
 }
@@ -936,6 +1113,67 @@ function Get-DnsProvider {
     foreach ($k in $DnsProviders.Keys) { if ($DnsProviders[$k].V4 -contains $ips[0]) { return $k } }
     'Other'
 }
+# DNS fixés par l'utilisateur (Pi-hole, serveur interne...) avant que l'application les remplace : gardés par carte dans
+# _etat\dns-precedents.json. Les fournisseurs proposés par l'application n'y entrent jamais (Cloudflare puis Google : les
+# serveurs d'origine restent mémorisés) ; carte en automatique : rien à garder, choix « Automatique » dans la liste
+$DnsPrevFile = Join-Path (Get-LogPath 'Etat') 'dns-precedents.json'
+function Test-DnsCustom([string[]]$Ips) {
+    $known = @(foreach ($k in $DnsProviders.Keys) { @($DnsProviders[$k].V4) + @($DnsProviders[$k].V6) })
+    @($Ips | Where-Object { $_ -and $_ -notin $known }).Count -gt 0
+}
+# mémoire après un changement : cartes aux serveurs personnels ajoutées ou mises à jour, les autres inchangées
+function Merge-DnsMemory($Old, $Cur) {
+    $h = @{}; foreach ($k in @($Old.Keys)) { $h[$k] = $Old[$k] }
+    foreach ($k in @($Cur.Keys)) { if (Test-DnsCustom (@($Cur[$k].V4) + @($Cur[$k].V6))) { $h[$k] = $Cur[$k] } }
+    $h
+}
+# serveurs fixés à la main sur chaque carte, lus dans le registre (instantané)
+function Get-DnsStatic {
+    $h = @{}; $k = Open-RegKey 'HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces'; if (-not $k) { return $h }
+    try { $ids = @($k.GetSubKeyNames()) } finally { $k.Close() }
+    foreach ($i in $ids) {
+        $v = @{}; foreach ($p in 'Tcpip', 'Tcpip6') { $v[$p] = @("$(Get-RegValue "HKLM\SYSTEM\CurrentControlSet\Services\$p\Parameters\Interfaces\$i" 'NameServer')" -split '[ ,]+' | Where-Object { $_ }) }
+        if ($v.Tcpip.Count -or $v.Tcpip6.Count) { $h[$i.ToUpperInvariant()] = @{ V4 = $v.Tcpip; V6 = $v.Tcpip6 } }
+    }
+    $h
+}
+function Read-DnsMemory {
+    $h = @{}; if (-not [IO.File]::Exists($DnsPrevFile)) { return $h }
+    try { $o = [IO.File]::ReadAllText($DnsPrevFile) | ConvertFrom-Json; foreach ($p in $o.PSObject.Properties) { $h[$p.Name] = @{ V4 = @($p.Value.V4 | Where-Object { $_ }); V6 = @($p.Value.V6 | Where-Object { $_ }) } } } catch { Write-Ignored 'DNS précédents' $_ }
+    $h
+}
+function Save-DnsMemory {
+    try {
+        $old = Read-DnsMemory; $new = Merge-DnsMemory $old (Get-DnsStatic); if (-not $new.Count) { return }
+        [void][IO.Directory]::CreateDirectory((Split-Path $DnsPrevFile)); Write-FileAtomic $DnsPrevFile (ConvertTo-Json -InputObject ([pscustomobject]$new) -Depth 4)
+    } catch { Write-Ignored 'DNS précédents (enregistrement)' $_ }
+}
+# serveurs mémorisés des cartes connectées, différents de ceux en place ; vide : rien à remettre
+function Get-DnsRestorable {
+    $h = @{}; $m = Read-DnsMemory; if (-not $m.Count) { return $h }
+    $cur = Get-DnsStatic
+    foreach ($n in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+        $i = "$($n.Id)".ToUpperInvariant(); if ("$($n.OperationalStatus)" -ne 'Up' -or -not $m.ContainsKey($i)) { continue }
+        $c = $cur[$i]; $now = $(if ($c) { (@($c.V4) + @($c.V6)) -join ',' } else { '' })
+        if ($now -ne ((@($m[$i].V4) + @($m[$i].V6)) -join ',')) { $h[$i] = $m[$i] }
+    }
+    $h
+}
+# bouton sous le réglage « Serveurs DNS », visible seulement quand il y a des serveurs à remettre
+function Update-DnsPreviousButton {
+    $b = $DnsUI.PrevBtn; if (-not $b) { return }
+    $h = @{}; try { $h = Get-DnsRestorable } catch { Write-Ignored 'DNS précédents' $_ }
+    $b.Visibility = $(if ($h.Count) { 'Visible' } else { 'Collapsed' }); $b.IsEnabled = -not $BgJobs.ContainsKey('Dns')
+    if ($h.Count) { $b.ToolTip = (@($h.Values | ForEach-Object { (@($_.V4) + @($_.V6)) -join ', ' } | Select-Object -Unique) -join ' ; ') }
+}
+function Add-DnsPreviousButton($R) {
+    $sp = @($R.Row.Child.Children | Where-Object { $_ -is [Windows.Controls.StackPanel] -and [Windows.Controls.Grid]::GetColumn($_) -eq 0 })[0]; if (-not $sp) { return }
+    $b = New-Button 'Remettre mes DNS précédents'; $b.HorizontalAlignment = 'Left'; $b.Margin = New-Thickness 0 6 0 4; $b.Tag = $R
+    $b.Add_Click({ param($s, $e)
+        try { Set-DnsProvider 'Previous'; $DnsUI.Row = $s.Tag; $s.Tag.Staged = $null; Set-Badge $s.Tag 'wait'; $s.IsEnabled = $false; Update-PendingBar }
+        catch { Write-UiLog "DNS : $($_.Exception.Message)" 'ERROR'; Show-Info "DNS précédents non remis.`n`n$($_.Exception.Message)" 'Error' } })
+    [void]$sp.Children.Add($b); $DnsUI.PrevBtn = $b; Update-DnsPreviousButton
+}
 # Application en arrière-plan (cartes réseau, DoH, cache DNS : plusieurs secondes, parfois bien plus quand une carte
 # se reconfigure ; fait dans l'interface, le retour en automatique figeait la fenêtre sans message). IPv4 et IPv6 appliqués
 # séparément : IPv6 seulement sur les cartes où il est activé, erreur IPv6 sans effet sur IPv4.
@@ -951,7 +1189,7 @@ try {
     $phyIdx = @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue | ForEach-Object { [int]$_.ifIndex })
     $ad = @(Get-NetAdapter -ErrorAction Stop | Where-Object { "$($_.Status)" -eq 'Up' -and [int]$_.ifIndex -in $dnsIdx -and ([int]$_.ifIndex -in $gwIdx -or ([int]$_.ifIndex -in $phyIdx -and -not $gwIdx.Count)) })
     if (-not $ad.Count) { throw 'aucune carte réseau active avec une configuration IP.' }
-    if ($q.Key -ne 'Auto' -and $q.Build -ge 22000) {
+    if ($q.Key -notin 'Auto', 'Previous' -and $q.Build -ge 22000) {
         $Sync.DnsStep = 'chiffrement (DNS over HTTPS)'
         foreach ($ip in @($q.V4) + @($q.V6)) {
             try {
@@ -963,12 +1201,18 @@ try {
     $fail = @()
     foreach ($a in $ad) {
         $Sync.DnsStep = "carte $($a.Name)"
+        $mem = $null; if ($q.Key -eq 'Previous') { $mem = $q.Prev["$($a.InterfaceGuid)".ToUpperInvariant()]; if (-not $mem) { continue } }
         # une carte en échec n'empêche pas les autres : signalée, le changement n'échoue que si aucune carte n'a pu être réglée
         try {
         # serveurs d'avant notés dans le journal (DNS fixé à la main, Pi-hole, serveur interne : retrouvables pour revenir en arrière)
         try { $old = @((Get-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ErrorAction Stop) | ForEach-Object { $_.ServerAddresses } | Where-Object { $_ }); $r.Prev += ('{0} : {1}' -f $a.Name, $(if ($old.Count) { $old -join ', ' } else { 'aucun' })) } catch { $null = $_ }
         $v6 = $false; try { $v6 = [bool](Get-NetAdapterBinding -Name $a.Name -ComponentID ms_tcpip6 -ErrorAction Stop).Enabled } catch { $v6 = $false }
-        if ($q.Key -eq 'Auto') {
+        if ($mem) {
+            # remise à zéro d'abord : une famille sans serveur mémorisé revient en automatique
+            Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ResetServerAddresses -ErrorAction Stop
+            if (@($mem.V4).Count) { Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ServerAddresses @($mem.V4) -ErrorAction Stop }
+            if (@($mem.V6).Count -and $v6) { try { Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ServerAddresses @($mem.V6) -ErrorAction Stop } catch { $r.Warn += "IPv6 sur $($a.Name) : $($_.Exception.Message)" } }
+        } elseif ($q.Key -eq 'Auto') {
             Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ResetServerAddresses -ErrorAction Stop
         } else {
             Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ServerAddresses @($q.V4) -ErrorAction Stop
@@ -978,25 +1222,28 @@ try {
         $r.Done += $a.Name
         } catch { $fail += "$($a.Name) : $($_.Exception.Message)" }
     }
-    if (-not $r.Done.Count) { throw ($fail -join ' ; ') }
+    if (-not $r.Done.Count) { throw $(if ($fail.Count) { $fail -join ' ; ' } else { 'la carte dont les serveurs ont été mémorisés n''est pas connectée.' }) }
     foreach ($f in $fail) { $r.Warn += "carte ignorée, $f" }
     $Sync.DnsStep = 'vidage du cache DNS'
     Clear-DnsClientCache -ErrorAction SilentlyContinue
 } catch { $r.Error = $_.Exception.Message }
 $Sync.DnsRes = $r
 '@
+function Get-DnsLabel([string]$Key) { $(switch ($Key) { 'Auto' { 'automatique (box / routeur)' } 'Previous' { 'serveurs précédents' } default { $Key } }) }
 function Set-DnsProvider([string]$Key) {
     # fournisseur inconnu (ancien choix retiré, « Autre ») : erreur (avant : retour silencieux, ligne « en cours » sans fin)
-    if ($Key -ne 'Auto' -and -not $DnsProviders.Contains($Key)) { throw "serveurs DNS « $Key » inconnus de cette version." }
+    if ($Key -notin 'Auto', 'Previous' -and -not $DnsProviders.Contains($Key)) { throw "serveurs DNS « $Key » inconnus de cette version." }
     if ($BgJobs.ContainsKey('Dns')) { throw 'changement de DNS déjà en cours.' }
     # poste du domaine : les contrôleurs de domaine doivent rester ses serveurs DNS (sinon ouverture de session, stratégies
     # de groupe et partages du domaine tombent en panne)
-    if ($Key -ne 'Auto') { $dom = try { [bool](Get-CimInstance Win32_ComputerSystem -Property PartOfDomain -ErrorAction Stop).PartOfDomain } catch { $false }
+    if ($Key -notin 'Auto', 'Previous') { $dom = try { [bool](Get-CimInstance Win32_ComputerSystem -Property PartOfDomain -ErrorAction Stop).PartOfDomain } catch { $false }
         if ($dom) { throw 'poste joint à un domaine : ses serveurs DNS doivent rester ceux du domaine (DNS public refusé).' } }
+    $prev = $(if ($Key -eq 'Previous') { Get-DnsRestorable } else { Save-DnsMemory; @{} })
+    if ($Key -eq 'Previous' -and -not $prev.Count) { throw 'aucun serveur DNS mémorisé pour les cartes connectées.' }
     $p = $DnsProviders[$Key]
-    $Sync.DnsReq = @{ Key = $Key; V4 = @($p.V4); V6 = @($p.V6); Doh = $(if ($p) { $p.Doh } else { '' }); Build = $Build }; $Sync.DnsRes = $null; $Sync.DnsStep = 'cartes réseau'
+    $Sync.DnsReq = @{ Key = $Key; Prev = $prev; V4 = @($p.V4); V6 = @($p.V6); Doh = $(if ($p) { $p.Doh } else { '' }); Build = $Build }; $Sync.DnsRes = $null; $Sync.DnsStep = 'cartes réseau'
     $DnsUI.Key = $Key; $DnsUI.T0 = [DateTime]::Now
-    $lbl = $(if ($Key -eq 'Auto') { 'automatique (box / routeur)' } else { $Key })
+    $lbl = Get-DnsLabel $Key
     Set-BgActivity 'Dns' "DNS : passage en $lbl..." -1 'Application sur les cartes réseau actives'
     if (-not $DnsUI.Timer) {
         $DnsUI.Timer = [Windows.Threading.DispatcherTimer]::new(); $DnsUI.Timer.Interval = [TimeSpan]::FromMilliseconds(500)
@@ -1004,14 +1251,14 @@ function Set-DnsProvider([string]$Key) {
             if (-not $BgJobs.ContainsKey('Dns')) { $DnsUI.Timer.Stop(); return }
             $el = [int]([DateTime]::Now - $DnsUI.T0).TotalSeconds
             $slow = $(if ($el -ge 15) { '  ·  plus long que prévu : la carte réseau se reconfigure, connexion coupée quelques secondes possible' } else { '' })
-            Set-BgActivity 'Dns' ('DNS : passage en {0}  ·  {1}  ·  {2} s{3}' -f $(if ($DnsUI.Key -eq 'Auto') { 'automatique' } else { $DnsUI.Key }), $Sync.DnsStep, $el, $slow) -1 'Application sur les cartes réseau actives'
+            Set-BgActivity 'Dns' ('DNS : passage en {0}  ·  {1}  ·  {2} s{3}' -f (Get-DnsLabel $DnsUI.Key), $Sync.DnsStep, $el, $slow) -1 'Application sur les cartes réseau actives'
         })
     }
     $DnsUI.Timer.Start()
     $BgJobDone['Dns'] = $DnsJobDone
     Start-BgJob 'Dns' $DnsScript
 }
-$DnsUI = @{ Key = $null; T0 = $null; Timer = $null; Row = $null }
+$DnsUI = @{ Key = $null; T0 = $null; Timer = $null; Row = $null; PrevBtn = $null }
 # fin (enregistrée dans $BgJobDone au lancement : ce fichier est chargé avant 49-arriere-plan)
 $DnsJobDone = {
     if ($DnsUI.Timer) { $DnsUI.Timer.Stop() }
@@ -1021,7 +1268,7 @@ $DnsJobDone = {
         $m = $(if ($r) { $r.Error } else { 'opération interrompue' })
         Write-UiLog "DNS : changement impossible - $m" 'ERROR'; Show-Info "Changement des serveurs DNS impossible.`n`n$m" 'Error'
     } else {
-        Write-UiLog ('DNS : {0} sur {1}.' -f $(if ($key -eq 'Auto') { 'automatique (box / routeur)' } else { "$key ($($p.V4 -join ', '))" + $(if ($Build -ge 22000) { ', chiffré si possible' } else { '' }) }), (@($r.Done) -join ', ')) 'APP'
+        Write-UiLog ('DNS : {0} sur {1}.' -f $(if ($key -in 'Auto', 'Previous') { Get-DnsLabel $key } else { "$key ($($p.V4 -join ', '))" + $(if ($Build -ge 22000) { ', chiffré si possible' } else { '' }) }), (@($r.Done) -join ', ')) 'APP'
         foreach ($w in @($r.Warn)) { if ($w) { Write-UiLog "DNS : $w" 'WARN' } }
         if (@($r.Prev).Count) { Write-UiLog ('DNS : serveurs avant le changement - ' + (@($r.Prev) -join ' ; ')) 'INFO' }
     }
@@ -1031,7 +1278,8 @@ $DnsJobDone = {
     try { if ($ToolsUI.Built -and $ToolsUI.HostsBody) { Update-HostsCard } } catch { Write-Ignored 'Carte du fichier hosts' $_ }
     # ligne du réglage : valeur relue et état final
     # $row et non $R : PowerShell ne distingue pas la casse, $R écrasait le résultat $r (échec traité comme une réussite)
-    if ($DnsUI.Row) { $row = $DnsUI.Row; $DnsUI.Row = $null; $now = try { Get-DnsProvider } catch { $null }; if ($r -and -not $r.Error) { Complete-TweakChange $row $key $now } else { $row.Current = $now; Set-RowDisplay $row $now; Set-Badge $row 'error' }; Update-PendingBar }
+    if ($DnsUI.Row) { $row = $DnsUI.Row; $DnsUI.Row = $null; $now = try { Get-DnsProvider } catch { $null }; if ($r -and -not $r.Error) { Complete-TweakChange $row $(if ($key -eq 'Previous') { $now } else { $key }) $now } else { $row.Current = $now; Set-RowDisplay $row $now; Set-Badge $row 'error' }; Update-PendingBar }
+    Update-DnsPreviousButton
 }
 
 # ---------- Bureau à distance : règles du pare-feu (groupe « Bureau à distance », nom indépendant de la langue) activées ou
@@ -1058,28 +1306,11 @@ function Start-RdpFirewall([bool]$On) {
     Start-BgJob 'RdpFw' $RdpFwScript
 }
 
-# ---------- « Appliquer les recommandations » : sélection d'un coup des réglages selon leur pastille ($TweakRec), valeur
-# conseillée de $TweakRecValue, sur l'onglet affiché. Rien n'est écrit : les lignes passent en « à appliquer » et la
-# confirmation habituelle d'« Appliquer la sélection » liste tout.
-# 2.0 b36 : onglet affiché seulement (avant : les 3 onglets, alors que le bilan au-dessus du bouton ne compte que le sien) ;
-# plus d'option « besoins précis (rouges) » (décision d'Olivier : une ligne rouge dit de ne la changer que pour un besoin
-# précis) ; plus d'« Annuler la sélection en attente » (même action que « Annuler les changements » du pied de page)
-function Show-RecMenu($Btn, [string]$Page) {
-    Write-PerfMark 'win' 'RecMenu'; Write-PerfIdle 'win-idle' 'RecMenu'
-    if (-not $Lazy.Done) { New-DeferredPage }
-    # au-dessus du bouton : marge transparente de 12 px sous le cadre (place de l'ombre, modèle des menus) compensée, menu
-    # à 4 px du bouton (avant : il flottait 12 px au-dessus)
-    $cm = [Windows.Controls.ContextMenu]::new(); $cm.PlacementTarget = $Btn; $cm.Placement = 'Top'; $cm.VerticalOffset = 8
-    foreach ($o in @(@('Conseillé (pastilles vertes)', @('V')), @('Conseillé et selon l''usage (vertes et orange)', @('V', 'O')))) {
-        $n = @(Get-RecTarget $o[1] -Page $Page).Count; $tot = @(Get-RecTarget $o[1] -All -Page $Page).Count
-        # 0 à changer = tous les réglages de ces pastilles sont déjà à la valeur conseillée sur ce poste (dit clairement)
-        $mi = [Windows.Controls.MenuItem]::new(); $mi.Tag = @{ L = $o[1]; P = $Page }; $mi.IsEnabled = $n -gt 0
-        $mi.Header = $(if ($n) { '{0}  ·  {1} à changer sur {2}' -f $o[0], $n, $tot } else { '{0}  ·  déjà appliqué ({1} sur {1})' -f $o[0], $tot })
-        $mi.Add_Click({ param($s, $e) Select-RecLevel @($s.Tag.L) $s.Tag.P })
-        [void]$cm.Items.Add($mi)
-    }
-    $cm.IsOpen = $true
-}
+# ---------- « Appliquer les recommandations » : sélection d'un coup des réglages verts ($TweakRec) de l'onglet affiché, à leur
+# valeur conseillée ($TweakRecValue). Rien n'est écrit : les lignes passent en « à appliquer » et la confirmation habituelle
+# d'« Appliquer la sélection » liste tout. Orange (« selon l'usage ») et rouges (« besoin précis ») : choix ligne par ligne.
+# Avant : un menu proposait aussi les orange, et « Conseillé (N) » d'une carte les prenait toujours (localisation, Bureau à
+# distance, partages coupés sans que l'utilisateur l'ait voulu)
 # avertissements des réglages désactivés qui suppriment des données de l'utilisateur ($TweakDataLoss : Recall), pour les
 # confirmations (Appliquer la sélection, restauration d'un instantané, importation d'une configuration) ; Diff : { R ; V }
 function Get-TweakDataLossLine($Diff) {
@@ -1099,14 +1330,15 @@ function Get-RecTarget([string[]]$Levels, [switch]$All, [string]$Page) {
         if ($All -or "$v" -ne "$($r.Current)") { @{ Row = $r; V = $v } }
     }
 }
-function Select-RecLevel([string[]]$Levels, [string]$Page) {
-    Write-PerfMark 'rec' ($Levels -join ','); Write-PerfIdle 'rec-idle' ($Levels -join ',')
-    $t = @(Get-RecTarget $Levels -Page $Page)
-    if (-not $t.Count) { Show-Toast 'Rien à changer : ces réglages sont déjà comme conseillé'; return }
+function Select-RecPage([string]$Page) {
+    if (-not $Lazy.Done) { New-DeferredPage }
+    Write-PerfMark 'rec' $Page; Write-PerfIdle 'rec-idle' $Page
+    # lignes déjà choisies à leur valeur conseillée : pas recomptées
+    $t = @(Get-RecTarget @('V') -Page $Page | Where-Object { "$($_.Row.Staged)" -ne "$($_.V)" })
+    if (-not $t.Count) { Show-Toast 'Rien à changer : ces réglages sont déjà comme conseillé ou sélectionnés'; return }
     $script:StageBatch = $true
     try { foreach ($x in $t) { Set-RowDisplay $x.Row $x.V; Set-Staged $x.Row $x.V } } finally { $script:StageBatch = $false; Update-ApplyButton }
-    $lbl = $(if ($Levels -contains 'O') { 'vertes et orange' } else { 'vertes' })
-    Write-UiLog ('Recommandations ({0}) : {1} {2} en attente, à valider par « Appliquer la sélection ».' -f $lbl, $t.Count, (Get-Plural $t.Count 'réglage' 'réglages')) 'APP'
+    Write-UiLog ('Recommandations : {0} {1} en attente, à valider par « Appliquer la sélection ».' -f $t.Count, (Get-Plural $t.Count 'réglage' 'réglages')) 'APP'
     Show-Toast ('{0} {1} : valider par « Appliquer la sélection »' -f $t.Count, (Get-Plural $t.Count 'réglage sélectionné' 'réglages sélectionnés'))
 }
 $Ui.UndoSelBtn.Add_Click({ Clear-StagedSelection -SettingsOnly })

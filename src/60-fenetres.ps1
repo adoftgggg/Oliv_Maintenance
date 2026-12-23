@@ -97,8 +97,19 @@ function Set-TextZoom($Root, [double]$Z) {
         if ($d -is [Windows.Media.Visual]) {
             $n = [Windows.Media.VisualTreeHelper]::GetChildrenCount($d)
             for ($i = 0; $i -lt $n; $i++) { $stack.Push([Windows.Media.VisualTreeHelper]::GetChild($d, $i)) }
+            # case ou bouton ajouté à l'instant : modèle pas encore appliqué, contenu absent de l'arbre visuel (avant : libellés
+            # de Restes de logiciels et des Menaces restés à 100 %)
+            if (-not $n -and $d -is [Windows.Controls.ContentControl] -and $d.Content -is [Windows.UIElement]) { $stack.Push($d.Content) }
         }
     }
+}
+# zone entière (Set-WindowZoom) qui n'est ni un texte ni une commande (panneau du message de liste vide) : taille transmise
+# par héritage aux textes sans taille propre (avant : seul le titre du message grandissait)
+function Set-PanelTextZoom($Root, [double]$Z) {
+    if ($Root -isnot [Windows.FrameworkElement] -or $Root -is [Windows.Controls.Control] -or $Root -is [Windows.Controls.TextBlock]) { return }
+    $fs = [Windows.Documents.TextElement]::FontSizeProperty; $b = $null
+    if (-not $TextBase.TryGetValue($Root, [ref]$b)) { $b = [double]$Root.GetValue($fs); $TextBase.Add($Root, $b) }
+    $Root.SetValue($fs, [double]$b * $Z)
 }
 # zone concernée par le zoom : la liste seule (lignes et message de liste vide), ni en-têtes, ni boutons, ni tuiles
 $WinZoomRoots = @{ Logiciels = { @($SoftUI.List, $SoftUI.Hint) }; EspaceDisque = { @($TreeUI.List, $TreeUI.ListHint) }; Moniteur = { @($MonUI.List, $MonUI.Hint) }; Doublons = { @($DupUI.ListScroll, $DupUI.Hint) } }
@@ -109,7 +120,7 @@ function Set-WindowZoom($W) {
     if (-not $W -or -not $W.Content) { return }
     $own = $W -ne $Window -and $W.Uid -and $WinZoom.ContainsKey($W.Uid)
     $z = $(if ($own) { $WinZoom[$W.Uid] } else { $UiZoom })
-    if ($own) { $W.Content.LayoutTransform = $null; foreach ($r in @(& $WinZoomRoots[$W.Uid])) { Set-TextZoom $r $z } }
+    if ($own) { $W.Content.LayoutTransform = $null; foreach ($r in @(& $WinZoomRoots[$W.Uid])) { Set-PanelTextZoom $r $z; Set-TextZoom $r $z } }
     else { $W.Content.LayoutTransform = $(if ([math]::Abs($z - 1) -lt 0.01) { $null } else { [Windows.Media.ScaleTransform]::new($z, $z) }) }
     $zt = $W.FindName('ZoomTxt'); if ($zt) { $zt.Text = '{0} %' -f [int][math]::Round(100 * $z) }
     # fenêtre principale : zone de titre (déplacement de la fenêtre) à la hauteur réelle de l'en-tête

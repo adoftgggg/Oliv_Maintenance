@@ -19,7 +19,8 @@ n'a besoin d'aucun compte.
      - `DEPOT` (Text) : `adoftgggg/Oliv_Maintenance-rapports`
      - `GITHUB_TOKEN` (Secret) : la clé de l'étape 2
 4. **Limite contre le spam** (conseillé) : Storage & Databases > KV > Create namespace (`limites`), puis dans le
-   Worker : Settings > Bindings > Add > KV namespace, nom de variable `LIMITES`, choisir `limites`.
+   Worker : Settings > Bindings > Add > KV namespace, nom de variable `LIMITES`, choisir `limites`. Cette liaison limite
+   aussi les essais de mot de passe sur la page `/stats` (10 par heure et par adresse). Aucune adresse n'y est écrite en clair.
 5. **Adresse du relais** : elle est affichée sur la page du Worker, par exemple
    `https://oliv-rapports.<compte>.workers.dev`. Elle va dans `$ReportRelay`
    (`src\95b-rapport-erreur.ps1`), avec `/rapport` à la fin.

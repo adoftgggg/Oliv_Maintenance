@@ -237,7 +237,7 @@ $UsbScript = @'
 $p = $Sync.UsbParams; $st = $Sync.Usb
 function Set-UsbState([string]$Phase, [double]$Pct, [string]$Detail) { $st.Phase = $Phase; $st.Pct = $Pct; $st.Detail = $Detail }
 function Test-UsbCancel { if ($Sync.UsbCancel) { throw 'interrompu à la demande.' } }
-$img = $null
+$own = $false; $erased = $false; $iso = $null
 # langues d'interface de l'image (sources\lang.ini, section [Available UI Languages])
 function Get-IsoUiLanguage([string]$Root) {
     $li = Join-Path $Root 'sources\lang.ini'; if (-not (Test-Path -LiteralPath $li)) { return @() }
@@ -254,6 +254,34 @@ function Set-UnattendUiLanguage([string]$Xml, [string[]]$IsoLangs) {
     $cur = [regex]::Match($Xml, '<UILanguage>([^<]*)</UILanguage>').Groups[1].Value
     if ($cur -and @($l | Where-Object { $_ -ieq $cur }).Count) { return $Xml }
     $Xml -replace '<UILanguage>[^<]*</UILanguage>', ('<UILanguage>{0}</UILanguage>' -f $l[0])
+}
+# image ISO contrôlée avant tout effacement de la clé : programme d'installation et fichiers de démarrage présents et lisibles,
+# aucun fichier refusé par FAT32 (4 Go) hors install.wim (découpé), tout tient sur la clé. $null si tout va bien, sinon le motif
+# (avant : clé effacée d'abord, ISO sans rapport avec Windows ou illisible découverte ensuite)
+function Get-UsbIsoError([string]$Src, [double]$KeySize) {
+    $img = @('install.wim', 'install.esd', 'install.swm' | ForEach-Object { Join-Path $Src "sources\$_" } | Where-Object { [IO.File]::Exists($_) })[0]
+    if (-not $img) { return 'ce n''est pas une image d''installation de Windows (sources\install.wim ou install.esd absent).' }
+    $bw = Join-Path $Src 'sources\boot.wim'
+    if (-not [IO.File]::Exists($bw)) { return 'image sans programme d''installation (sources\boot.wim absent).' }
+    $boot = @('bootmgr', 'bootmgr.efi', 'efi\boot\bootx64.efi', 'efi\boot\bootaa64.efi' | Where-Object { [IO.File]::Exists((Join-Path $Src $_)) })
+    if (-not $boot.Count) { return 'image sans fichiers de démarrage : la clé ne démarrerait pas.' }
+    foreach ($f in $img, $bw) {
+        try {
+            $fs = [IO.File]::OpenRead($f)
+            try { $b = New-Object byte[] 5; $n = $fs.Read($b, 0, 5); if ($n -ne 5 -or [Text.Encoding]::ASCII.GetString($b) -ne 'MSWIM') { return "image abîmée ($([IO.Path]::GetFileName($f)) illisible)." } } finally { $fs.Dispose() }
+        } catch { return "image illisible : $($_.Exception.GetBaseException().Message)" }
+    }
+    $tot = [double]0
+    try {
+        foreach ($f in [IO.DirectoryInfo]::new($Src).EnumerateFiles('*', 'AllDirectories')) {
+            $tot += $f.Length
+            if ($f.Length -ge 4GB - 1 -and $f.Name -ine 'install.wim') { return ('{0} ({1:N1} Go) dépasse la limite de 4 Go d''une clé démarrable.' -f $f.Name, ($f.Length / 1GB)) }
+        }
+    } catch { return "image illisible : $($_.Exception.GetBaseException().Message)" }
+    # place utile : partition FAT32 (32 Go au plus), 100 Mo gardés pour ses tables et le fichier de réponses
+    $room = [math]::Min([double]$KeySize, [double]32GB) - 100MB
+    if ($tot -gt $room) { return ('image trop grande pour cette clé ({0:N1} Go pour {1:N1} Go utilisables).' -f ($tot / 1GB), ($room / 1GB)) }
+    $null
 }
 function Test-UsbIsoAttached([string]$Path) { try { [bool](Get-DiskImage -ImagePath $Path -ErrorAction Stop).Attached } catch { $false } }
 try {
@@ -314,7 +342,21 @@ try {
         }
     }
     Test-UsbCancel
-    # 3. clé : effacée, MBR, partition FAT32 active (32 Go au plus : limite du formatage FAT32 de Windows)
+    # 3. image ISO contrôlée AVANT l'effacement : lisible, hors de la clé, montée, complète et de taille compatible. Image déjà
+    # montée par l'utilisateur (ouverte dans l'Explorateur) : sa lettre est reprise et elle reste montée ; sinon démontée à la fin
+    Set-UsbState 'Vérification de l''image ISO' -1 ([IO.Path]::GetFileName($iso))
+    try { $fs = [IO.File]::Open($iso, 'Open', 'Read', 'ReadWrite'); try { if ($fs.Length -lt 100MB) { throw 'fichier incomplet' } } finally { $fs.Dispose() } } catch { throw "image ISO illisible : $($_.Exception.GetBaseException().Message)" }
+    $isoL = "$([IO.Path]::GetPathRoot($iso))".TrimEnd('\').TrimEnd(':')
+    if ($isoL.Length -eq 1 -and @(Get-Partition -DiskNumber $p.Disk -ErrorAction SilentlyContinue | Where-Object { "$($_.DriveLetter)" -eq $isoL }).Count) { throw 'l''image ISO se trouve sur la clé à effacer : la copier d''abord sur le PC.' }
+    if (-not (Test-UsbIsoAttached $iso)) { $own = $true; [void](Mount-DiskImage -ImagePath $iso -PassThru -ErrorAction Stop) }
+    # lettre attribuée parfois avec un léger retard après le montage : relue 10 s au plus
+    $letter = ''
+    for ($k = 0; $k -lt 20 -and -not $letter; $k++) { $letter = "$((Get-DiskImage -ImagePath $iso | Get-Volume -ErrorAction SilentlyContinue).DriveLetter)" -replace '[^A-Za-z]', ''; if (-not $letter) { Start-Sleep -Milliseconds 500 } }
+    if (-not $letter) { throw 'image ISO montée sans lettre de lecteur : copie impossible.' }
+    $src = "${letter}:\"
+    $bad = Get-UsbIsoError $src ([double]$p.DiskId.Z); if ($bad) { throw $bad }
+    Test-UsbCancel
+    # 4. clé : effacée, MBR, partition FAT32 active (32 Go au plus : limite du formatage FAT32 de Windows)
     Set-UsbState 'Préparation de la clé USB' -1 'Effacement et formatage (FAT32)'
     $d = Get-Disk -Number $p.Disk -ErrorAction Stop
     if ("$($d.BusType)" -ne 'USB') { throw 'le disque choisi n''est plus une clé USB : arrêt.' }
@@ -329,7 +371,7 @@ try {
     # programme sans élévation si les droits du dossier n'étaient pas sûrs : select disk 0 + clean)
     $dpIn = "select disk {0}`r`nattributes disk clear readonly noerr`r`nclean`r`nconvert mbr`r`ncreate partition primary size={1}`r`nactive`r`nformat fs=fat32 quick label=WIN{2}`r`nassign`r`nrescan`r`nexit`r`n" -f $p.Disk, $mb, $p.Win
     Set-UsbState 'Préparation de la clé USB' -1 'diskpart : effacement, MBR, partition FAT32 active'
-    $eap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    $eap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'; $erased = $true
     try { $dpo = $dpIn | & "$env:windir\System32\diskpart.exe" 2>&1; $dpc = $LASTEXITCODE } finally { $ErrorActionPreference = $eap }
     $dpTxt = ((@($dpo) | ForEach-Object { "$_".Trim() } | Where-Object { $_ } | Select-Object -Last 4) -join ' ')
     Start-Sleep -Seconds 3
@@ -342,18 +384,8 @@ try {
     if ($fs -ne 'FAT32') { throw "formatage FAT32 non effectué (système de fichiers : $(if ($fs) { $fs } else { 'aucun' }), diskpart code $dpc) : $dpTxt" }
     $dst = "$($part.DriveLetter):\"; $st.Root = $dst
     Test-UsbCancel
-    # 4. copie des fichiers de l'ISO (install.wim > 4 Go découpé par DISM)
-    Set-UsbState 'Copie des fichiers de Windows' 0 'Montage de l''image ISO'
-    # image déjà montée par l'utilisateur (« ISO déjà téléchargée » ouverte dans l'Explorateur) : sa lettre est reprise et
-    # elle reste montée à la fin ; sinon montée ici puis démontée
-    if (Test-UsbIsoAttached $iso) { Set-UsbState 'Copie des fichiers de Windows' 0 'Image ISO déjà montée : lecteur existant utilisé' }
-    else { $img = Mount-DiskImage -ImagePath $iso -PassThru -ErrorAction Stop }
-    # lettre attribuée parfois avec un léger retard après le montage : relue 10 s au plus (avant : « :\ », copie en échec
-    # après l'effacement de la clé)
-    $letter = ''
-    for ($k = 0; $k -lt 20 -and -not $letter; $k++) { $letter = "$((Get-DiskImage -ImagePath $iso | Get-Volume -ErrorAction SilentlyContinue).DriveLetter)".Trim(); if (-not $letter) { Start-Sleep -Milliseconds 500 } }
-    if (-not $letter) { throw 'image ISO montée sans lettre de lecteur : copie impossible.' }
-    $src = "${letter}:\"
+    # 5. copie des fichiers de l'ISO (install.wim > 4 Go découpé par DISM)
+    Set-UsbState 'Copie des fichiers de Windows' 0 'Lecture de l''image ISO'
     $files = @(Get-ChildItem -LiteralPath $src -Recurse -File -Force)
     $wim = @($files | Where-Object { $_.FullName -ieq (Join-Path $src 'sources\install.wim') })[0]
     $split = $wim -and $wim.Length -ge 4GB - 1MB
@@ -397,7 +429,7 @@ try {
         }
         $pr.WaitForExit(); [void]$outTask.Wait(5000); if ($pr.ExitCode -ne 0) { throw "DISM /Split-Image : code $($pr.ExitCode)." }
     }
-    # 5. démarrage BIOS (secteur de démarrage de l'ISO) et fichier de réponses
+    # 6. démarrage BIOS (secteur de démarrage de l'ISO) et fichier de réponses
     Set-UsbState 'Finalisation' 99 'Secteur de démarrage et fichier de réponses'
     # bootsect.exe de l'ISO (ISO modifiable sans élévation avant son montage) : jamais exécuté tel quel ; copié seul dans un
     # sous-dossier du dossier protégé de l'application, signature Microsoft contrôlée sur la copie, puis exécuté depuis la
@@ -425,11 +457,12 @@ try {
     $m = "$($_.Exception.Message)".Trim(); if (-not $m -and $_.ErrorDetails) { $m = "$($_.ErrorDetails.Message)".Trim() }
     if (-not $m) { $m = '{0} ({1})' -f $_.Exception.GetType().Name, $_.FullyQualifiedErrorId }
     # message et étape pour l'utilisateur ; ligne et code en cause au fichier journal seulement (Tech, BgJobDone['Usb'])
-    $st.Msg = '{0} - étape : {1}' -f $m, $st.Phase
+    $st.Msg = '{0} - étape : {1}{2}' -f $m, $st.Phase, $(if ($erased) { '' } else { '. La clé n''a pas été modifiée.' })
     if ($_.InvocationInfo) { $st.Tech = (@($st.Tech, ('ligne {0} : {1}' -f $_.InvocationInfo.ScriptLineNumber, "$($_.InvocationInfo.Line)".Trim())) | Where-Object { $_ }) -join ' ; ' }
 }
 finally {
-    if ($img) { try { Dismount-DiskImage -ImagePath $img.ImagePath -ErrorAction Stop | Out-Null } catch {} }
+    # montée ici : démontée dans tous les cas (échec, interruption, montage resté sans lettre)
+    if ($own) { try { if (Test-UsbIsoAttached $iso) { Dismount-DiskImage -ImagePath $iso -ErrorAction Stop | Out-Null } } catch { $st.Tech = (@($st.Tech, "image ISO non démontée : $($_.Exception.Message)") | Where-Object { $_ }) -join ' ; ' } }
     $st.Done = $true
 }
 '@

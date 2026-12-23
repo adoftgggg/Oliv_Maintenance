@@ -7,7 +7,7 @@ function Invoke-Task_ChkBoot {
     $rc = Invoke-Native "$env:windir\System32\fsutil.exe" @('dirty', 'set', $SysDrive)
     if ($rc -ne 0) { if (-not $Sync.Aborted) { Write-TaskLog ('CHKDSK non programmé : fsutil dirty set a échoué (code {0}).' -f $rc) 'ERROR' }; return }
     [void](Invoke-Native "$env:windir\System32\fsutil.exe" @('dirty', 'query', $SysDrive))
-    Write-TaskLog 'CHKDSK /F (autochk) s''exécutera au prochain redémarrage.' 'OK'
+    Write-TaskLog 'Vérification du disque programmée au prochain redémarrage.' 'OK'
 }
 # événements NTFS de corruption : 55, et 98 de niveau critique, erreur ou avertissement seulement (98 de niveau
 # Information « volume sain, aucune action nécessaire » écrit à chaque montage : avant, compté comme corruption)
@@ -34,13 +34,14 @@ function Invoke-Task_ChkState {
     $last = Get-WinEvent -LogName Application -FilterXPath "*[System[Provider[@Name='Wininit' or @Name='Chkdsk'] and EventID=1001]]" -MaxEvents 1 -ErrorAction SilentlyContinue
     if ($last) { Write-TaskLog ('Dernier résultat CHKDSK : {0:dd/MM/yyyy HH:mm} ({1}, Application, ID 1001).' -f $last.TimeCreated, $last.ProviderName) }
     else { Write-TaskLog 'Dernier résultat CHKDSK : aucun dans le journal Application.' }
-    if ($dirty -or $ntfs.Count) { Write-TaskLog 'Réparation recommandée : CHKDSK > Réparer (programmé au prochain démarrage).' 'WARN' }
-    else { Write-TaskLog 'Volume système sain d''après NTFS, aucune réparation nécessaire.' 'OK' }
+    if ($dirty -or $ntfs.Count) { Write-TaskLog 'Réparation recommandée : Disque > Réparer (programmé au prochain démarrage).' 'WARN' }
+    else { Write-TaskLog 'Disque système sain, aucune réparation nécessaire.' 'OK' }
 }
 function Invoke-Task_WindowsOld {
     if (-not (Test-Path -LiteralPath "$SysDrive\Windows.old")) { Write-TaskLog 'Aucun dossier Windows.old.' 'OK'; return }
     Start-CleanMgr -Id 778 -Include @('Previous Installations')
-    if (Test-Path -LiteralPath "$SysDrive\Windows.old") { Write-TaskLog 'Windows.old toujours présent après cleanmgr.' 'WARN' } else { Write-TaskLog 'Windows.old supprimé.' 'OK' }
+    if ($Sync.Aborted) { return }
+    if (Test-Path -LiteralPath "$SysDrive\Windows.old") { throw 'Windows.old toujours présent : redémarrer le PC, puis relancer le nettoyage' } else { Write-TaskLog 'Windows.old supprimé.' 'OK' }
 }
 # arrêt d'un service, 60 s au plus ; bloqué en cours d'arrêt (wuauserv après une grosse mise à jour) : son processus est
 # arrêté de force s'il n'héberge que lui (jamais un svchost partagé avec d'autres services). Renvoie vrai si arrêté.
@@ -108,6 +109,11 @@ function Invoke-Task_WuReset {
     }
     foreach ($n in 'cryptsvc', 'bits', 'wuauserv', 'usosvc') {
         try {
+            # service désactivé (0x80070422) : démarrage impossible, donc réactivé avec le mode de démarrage de Windows
+            if ("$((Get-CimInstance Win32_Service -Filter "Name='$n'" -ErrorAction SilentlyContinue).StartMode)" -eq 'Disabled') {
+                Set-Service -Name $n -StartupType $(if ($n -in 'cryptsvc', 'usosvc') { 'Automatic' } else { 'Manual' }) -ErrorAction Stop
+                Write-TaskLog "Service $n désactivé : réactivé." 'WARN'
+            }
             Start-Service -Name $n -ErrorAction Stop
             Write-TaskLog "Service $n démarré."
         } catch {
@@ -130,7 +136,7 @@ function Invoke-Task_WuReset {
         Write-TaskLog 'Composants Windows Update réinitialisés. L''historique affiché dans Paramètres repart de zéro ; lancer une recherche de mises à jour.' 'OK'
     } else {
         # avant : « réinitialisés » en OK même quand wuauserv ne s'arrêtait ni ne redémarrait
-        Write-TaskLog ('Réinitialisation incomplète ({0} étape(s) en échec, anciennes sauvegardes gardées). Redémarrer le poste puis relancer la réinitialisation ; si Windows Update ne démarre toujours pas : Réparation > DISM puis SFC.' -f $ko) 'ERROR'
+        Write-TaskLog ('Réinitialisation incomplète ({0} étape(s) en échec, anciennes sauvegardes gardées). Redémarrer le PC, puis relancer la réparation.' -f $ko) 'ERROR'
     }
 }
 # échec d'installation qui justifie un nouveau téléchargement : codes liés aux fichiers de la mise à jour seulement
@@ -141,44 +147,49 @@ function Test-WuRefetchCode([int64]$Code) {
     if ($Code -lt 0) { $Code += 4294967296 }
     ('{0:X8}' -f $Code) -in '80246007', '8024200D', '80070002'
 }
-# échec dû au magasin de composants de Windows (0x800F081F fichiers sources absents, 0x80073712 magasin endommagé, 0x80073701
-# composant manquant) : seule la réparation de l'image (DISM) peut aider, réinitialiser Windows Update n'y change rien
-function Test-WuStoreCode([int64]$Code) {
-    if ($Code -lt 0) { $Code += 4294967296 }
-    ('{0:X8}' -f $Code) -in '800F081F', '80073712', '80073701'
-}
-# correctif cumulatif déjà en place : le numéro de build de son titre « (26300.10251) » est celui de Windows ou plus ancien.
-# Windows le repropose quand des composants manquent (rapport n° 7 : réinstallation en échec alors que le poste était à jour)
-function Test-WuBuildReached([string]$Title, [string]$Build) {
-    if ($Title -notmatch '\((\d{5})\.(\d+)\)') { return $false }
-    $tb = $Matches[1]; $tr = [int]$Matches[2]
-    if ($Build -notmatch '^(\d{5})\.(\d+)$') { return $false }
-    $Matches[1] -eq $tb -and [int]$Matches[2] -ge $tr
-}
 # message du Journal après un échec d'installation et son niveau : correctif déjà en place = avertissement, pas une erreur
 function Get-WuFailText([int]$Result, [int64]$Code, [bool]$Active, [string]$Build) {
     if ($Code -lt 0) { $Code += 4294967296 }
     $hex = '{0:X8}' -f $Code
     if ($Active) {
-        return @{ Level = 'WARN'; Text = "   Correctif déjà en place sur ce poste (build $Build). Windows le repropose car il lui manque des composants (0x$hex) : Maintenance > Image (DISM) > Réparer, puis nouvel essai." }
+        return @{ Level = 'WARN'; Text = "   Correctif déjà en place sur ce poste (build $Build). Windows le repropose car il lui manque des composants (0x$hex) : bouton Réparer et réessayer du bandeau, ou Maintenance > Mises à jour en échec > Réparer." }
     }
     $why = @{ '80246007' = 'fichiers de la mise à jour absents ou incomplets'; '80240022' = 'Windows Update a refusé l''installation'; '800F0922' = 'partition système réservée pleine ou connexion coupée pendant l''installation'; '80073701' = 'composants Windows manquants'; '80073712' = 'magasin de composants Windows endommagé'; '800F081F' = 'fichiers sources des composants Windows introuvables'; '80070002' = 'fichiers introuvables' }[$hex]
-    $do = $(if (Test-WuStoreCode $Code) { 'Pour corriger : Maintenance > Image (DISM) > Réparer, puis nouvel essai.' } else { 'Toujours proposée par Windows Update : si l''échec se répète, Maintenance > Dépannage express > Windows Update bloqué > Réparer, puis nouvel essai.' })
+    # suite : celle du bandeau (Get-WuRepairKind), même conseil partout
+    $k = Get-WuRepairKind $Code $false @()
+    $do = $(if ($k.Kind -eq 'None') { $k.Tip } else { 'Pour corriger : bouton Réparer et réessayer du bandeau, ou Maintenance > Mises à jour en échec > Réparer.' })
     @{ Level = 'ERROR'; Text = ('   Installation en échec (code {0}, 0x{1}{2}). {3}' -f $Result, $hex, $(if ($why) { " : $why" } else { '' }), $do) }
 }
+# échec d'une mise à jour : bilan (avec l'identifiant et le code, repris par « Réparer et réessayer ») et message sans second
+# bandeau rouge. Avant : échec de téléchargement ou exception absents du bilan
+function Add-WuFail($U, [string]$Kb, [int64]$Code, [bool]$Active, [string]$Text, [string]$Level = 'ERROR') {
+    if ($Code -lt 0) { $Code += 4294967296 }
+    if ($Level -eq 'ERROR') { [void]$Sync.WuErrOwn.Add($Text) }
+    Write-TaskLog $Text $Level
+    [void]$Sync.WuInstalled.Add(@{ Id = "$($U.Identity.UpdateID)"; Title = "$($U.Title)"; Kb = $Kb; Ok = $false; Active = $Active; Code = $Code })
+}
 function Invoke-Task_WuInstall {
+    # valeurs de l'installation précédente effacées dès le début (retours anticipés compris : redémarrage demandé à tort)
+    $Sync.WuReboot = $false; $Sync.WuOkCount = 0; $Sync.WuGone = $false
+    $rep = "$($Sync.Params.WuRepair)"
+    if ($rep) {
+        if (@($Sync.TaskResults | Where-Object { $_.Err }).Count) { Write-TaskLog 'Réparation en échec : mise à jour non réessayée.' 'WARN'; return }
+        if (-not @($Sync.WuSel | Where-Object { $_ }).Count -and -not $Sync.Params.WuKb) { Write-TaskLog 'Aucune mise à jour à réessayer.' 'OK'; return }
+    }
     Write-TaskLog 'Mises à jour disponibles dans Windows Update (hors facultatives et préversions)...'
-    $p = Get-PendingUpdate $false
+    # après une réparation : recherche en ligne (liste locale de Windows Update vidée ou périmée)
+    $p = Get-PendingUpdate ([bool]$rep) 'Cancel'
     $s = $p.Session; $list = @($p.Updates)
-    if (-not $list.Count) { Write-TaskLog 'Aucune mise à jour disponible.' 'OK'; return }
+    if (-not $list.Count) { $Sync.WuGone = $true; Write-TaskLog 'Aucune mise à jour disponible.' 'OK'; return }
     # sélection faite dans l'Accueil (identifiants Windows Update) : les autres restent en attente
     $want = @($Sync.WuSel | Where-Object { $_ })
-    if ($want.Count) {
+    if ($want.Count -or $rep) {
         # mise à jour remplacée depuis la recherche (définitions Defender : nouvelle version toutes les quelques heures, nouvel
         # identifiant) : reprise par son KB ou par son titre sans numéro de version. Avant : « plus disponible », rien installé
         $fam = { param($t) ("$t" -replace '(?i)\(?\s*version\s*[\d.]+\s*\)?', '' -replace '\d+(\.\d+){2,}', '' -replace '\s+', ' ').Trim() }
         $old = @($Sync.WuPending.Items | Where-Object { $_ -and $want -contains "$($_.Id)" })
         $kbs = @($old | ForEach-Object { "$($_.KB)" -replace '^KB', '' } | Where-Object { $_ })
+        if ($rep -and $Sync.Params.WuKb) { $kbs = @($kbs) + ("$($Sync.Params.WuKb)" -replace '^KB', '') }
         $fams = @($old | ForEach-Object { & $fam $_.Title } | Where-Object { $_ })
         $isWant = { param($u)
             if ($want -contains "$($u.Identity.UpdateID)") { return $true }
@@ -189,6 +200,8 @@ function Invoke-Task_WuInstall {
         foreach ($u in @($list | Where-Object { $want -notcontains "$($_.Identity.UpdateID)" })) { Write-TaskLog "Remplacée depuis la recherche par une version plus récente, installée à sa place : $($u.Title)" }
         foreach ($u in $skip) { Write-TaskLog "Non sélectionnée, non installée : $($u.Title)" }
         if (-not $list.Count) {
+            $Sync.WuGone = $true
+            if ($rep) { Write-TaskLog 'La mise à jour n''est plus proposée par Windows Update : déjà installée ou remplacée.' 'OK'; return }
             Write-TaskLog 'Les mises à jour sélectionnées ne sont plus disponibles (déjà installées ou retirées par Windows Update).' 'WARN'
             return
         }
@@ -204,7 +217,7 @@ function Invoke-Task_WuInstall {
         Write-TaskLog ('[{0}/{1}] {2}' -f $i, $n, $u.Title)
         try {
             if ($u.InstallationBehavior.CanRequestUserInput) {
-                Write-TaskLog '   Ignorée : demande une interaction utilisateur.' 'WARN'
+                Add-WuFail $u $kb 0x80240020L $false '   Non installée : pose une question à l''écran, à installer depuis Paramètres > Windows Update.' 'WARN'
                 $ko++
                 continue
             }
@@ -272,15 +285,17 @@ function Invoke-Task_WuInstall {
                 }
                 $ins.EndInstall($job)
             }
-            # arrêt demandé pendant le téléchargement (ResultCode 5 = abandonné) : interruption, pas un échec
-            $dlStop = { param($R) $Sync.Cancel -or $R.ResultCode -eq 5 }
+            # arrêt demandé pendant le téléchargement : interruption, pas un échec. Abandonné par Windows (ResultCode 5) sans
+            # arrêt demandé : échec (avant : compté comme un arrêt, mises à jour suivantes sautées sans rien dire)
+            $dlStop = { [bool]$Sync.Cancel }
             # code réel de la mise à jour (GetUpdateResult) : le code global 0x80240022 dit seulement « tout a échoué »
             $codeOf = { param($R) $h = [int64]$R.HResult; try { $h2 = [int64]$R.GetUpdateResult(0).HResult; if ($h2) { $h = $h2 } } catch {}; if ($h -lt 0) { $h += 4294967296 }; $h }
             if (-not $u.IsDownloaded) {
                 $dr = & $dlRun $false
-                if (& $dlStop $dr) { Write-TaskLog '   Téléchargement interrompu : mises à jour suivantes non installées.' 'WARN'; break }
+                if (& $dlStop) { Write-TaskLog '   Téléchargement interrompu : mises à jour suivantes non installées.' 'WARN'; break }
                 if ($dr.ResultCode -notin 2, 3) {
-                    Write-TaskLog ('   Téléchargement en échec (code {0}, 0x{1:X8}).' -f $dr.ResultCode, (& $codeOf $dr)) 'ERROR'
+                    $hd = & $codeOf $dr
+                    Add-WuFail $u $kb $hd $false ('   Téléchargement en échec (code {0}, 0x{1:X8}).' -f $dr.ResultCode, $hd)
                     $ko++
                     continue
                 }
@@ -295,37 +310,43 @@ function Invoke-Task_WuInstall {
             if ($ir.ResultCode -notin 2, 3 -and -not $Sync.Cancel -and (Test-WuRefetchCode $hc)) {
                 Write-TaskLog ('   Installation en échec (0x{0:X8}) : fichiers locaux absents ou abîmés, nouveau téléchargement forcé...' -f $hc) 'WARN'
                 $dr = & $dlRun $true
-                if (& $dlStop $dr) { Write-TaskLog '   Téléchargement interrompu : mises à jour suivantes non installées.' 'WARN'; break }
+                if (& $dlStop) { Write-TaskLog '   Téléchargement interrompu : mises à jour suivantes non installées.' 'WARN'; break }
                 if ($dr.ResultCode -in 2, 3 -and $dlInfo.Tot -eq 0) {
                     Write-TaskLog '   Fichiers non retéléchargés par Windows Update (déjà présents pour lui) : pas de 2e essai.' 'WARN'
                 } elseif ($dr.ResultCode -in 2, 3) {
                     $Sync.Status = 'Mise à jour {0}/{1}  {2}  -  installation (2e essai)' -f $i, $n, $(if ($kb) { $kb } else { '' })
                     $ir = & $insRun ' (2e essai)'; $hc = & $codeOf $ir
-                } else { Write-TaskLog ('   Nouveau téléchargement en échec (code {0}, 0x{1:X8}).' -f $dr.ResultCode, (& $codeOf $dr)) 'ERROR' }
+                } else { Write-TaskLog ('   Nouveau téléchargement en échec (code {0}, 0x{1:X8}).' -f $dr.ResultCode, (& $codeOf $dr)) 'WARN' }
             }
             $active = $false
             if ($ir.ResultCode -in 2, 3) {
                 $ok++
                 Write-TaskLog '   Installée.' 'OK'
+                [void]$Sync.WuInstalled.Add(@{ Id = "$($u.Identity.UpdateID)"; Title = "$($u.Title)"; Kb = $kb; Ok = $true; Active = $false; Code = [int64]0 })
             } else {
                 $ko++
                 $build = $(try { $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction Stop; '{0}.{1}' -f $cv.CurrentBuild, $cv.UBR } catch { '' })
                 $active = (Test-WuStoreCode $hc) -and (Test-WuBuildReached $u.Title $build)
                 $ft = Get-WuFailText $ir.ResultCode $hc $active $build
-                Write-TaskLog $ft.Text $ft.Level
+                Add-WuFail $u $kb $hc $active $ft.Text $ft.Level
             }
-            [void]$Sync.WuInstalled.Add(@{ Title = "$($u.Title)"; Kb = $kb; Ok = ($ir.ResultCode -in 2, 3); Active = $active; Code = ('0x{0:X8}' -f $hc) })
             if ($ir.RebootRequired) { $reboot = $true }
-        } catch { $ko++; Write-TaskLog ('   ' + $_.Exception.Message) 'ERROR' }
+        } catch { $ko++; $ex = $_.Exception; if ($ex.InnerException) { $ex = $ex.InnerException }; Add-WuFail $u $kb ([int64]$ex.HResult) $false ('   ' + $ex.Message) }
     }
     $Sync.TaskPct = 100
     $Sync.WuReboot = $reboot; $Sync.WuOkCount = $ok
     Write-TaskLog ('Mises à jour : {0} {1}, {2} {3}{4}.' -f $ok, (Get-Plural $ok 'installée' 'installées'), $ko, (Get-Plural $ko 'en échec ou ignorée' 'en échec ou ignorées'), $(if ($reboot) { ' - redémarrage requis' } else { '' })) $(if ($ko) { 'WARN' } else { 'OK' })
 }
+# codes de retour lus (avant : redémarrage demandé même quand rien n'avait été réinitialisé)
+function Get-NetResetVerdict([int]$Dns, [int]$Winsock) {
+    if ($Winsock -ne 0) { return @{ Level = 'ERROR'; Text = "Connexion non réinitialisée (netsh winsock reset, code $Winsock) : redémarrer le PC, puis réessayer." } }
+    @{ Level = 'OK'; Text = $(if ($Dns -eq 0) { 'Connexion réinitialisée' } else { "Connexion réinitialisée, cache des adresses non vidé (code $Dns), il le sera au redémarrage" }) + ' : redémarrer le PC pour terminer.' }
+}
 function Invoke-Task_NetReset {
-    [void](Invoke-Native "$env:windir\System32\ipconfig.exe" @('/flushdns'))
-    [void](Invoke-Native "$env:windir\System32\netsh.exe" @('winsock', 'reset'))
-    Write-TaskLog 'Cache DNS vidé et catalogue Winsock réinitialisé : redémarrage nécessaire pour terminer.' 'WARN'
+    $dns = Invoke-Native "$env:windir\System32\ipconfig.exe" @('/flushdns')
+    $ws = Invoke-Native "$env:windir\System32\netsh.exe" @('winsock', 'reset')
+    if ($Sync.Aborted) { return }
+    $v = Get-NetResetVerdict $dns $ws; Write-TaskLog $v.Text $v.Level
 }
 # Dossier de la file d'impression (revue 1.20.16, X-07) : valeur du registre retenue seulement si c'est un dossier « PRINTERS »
 # hors emplacement protégé (SafeFs.Protected) ; sinon dossier par défaut. Avant : tout fichier du dossier indiqué supprimé

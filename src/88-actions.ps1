@@ -79,14 +79,14 @@ $AbortClick = {
     if (-not $Sync.Running) { return }
     $child = $Sync.ChildPid; $name = $Sync.ChildName
     if ($Sync.ChildKind -eq 'api') {
-        if (-not (Confirm-Action ("Interrompre DISM ?`n`nUne réparation interrompue peut laisser le magasin de composants incomplet : relancer DISM Réparer ensuite." + (Get-RestNote)))) {
+        if (-not (Confirm-Action ("Interrompre DISM ?`n`nUne réparation interrompue peut laisser l'image de Windows incomplète : relancer Image de Windows > Réparer ensuite." + (Get-RestNote)))) {
             return
         }
         $Sync.Aborted = $true; $Sync.Cancel = $true
         Write-UiLog 'Interruption de DISM demandée (arrêt propre du moteur DISM, quelques secondes).' 'WARN'
     }
     elseif ($child) {
-        $warn = if ($name -eq 'DISM') { "`n`nUne réparation interrompue peut laisser le magasin de composants incomplet : relancer DISM Réparer ensuite." } else { '' }
+        $warn = if ($name -eq 'DISM') { "`n`nUne réparation interrompue peut laisser l'image de Windows incomplète : relancer Image de Windows > Réparer ensuite." } else { '' }
         if (-not (Confirm-Action (('Interrompre {0} ?{1}' -f $name, $warn) + (Get-RestNote)))) { return }
         $Sync.Aborted = $true; $Sync.Cancel = $true
         & "$env:windir\System32\taskkill.exe" /PID $child /T /F 2>&1 | Out-Null

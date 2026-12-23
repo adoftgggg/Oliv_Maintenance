@@ -35,8 +35,9 @@ function Show-Page([string]$Name) {
 }
 function Show-PageCore([string]$Name) {
     Write-PerfMark 'page' $Name; Write-PerfIdle 'page-idle' $Name
-    # onglet masqué par le mode Simple (raccourci, recherche, notification, lien Détail) : passage au mode Expert
-    if (-not (Test-PageAllowed $Name $OvUI.Mode)) { Set-AppMode 'Expert' }
+    # mode Simple : la page demandée (recherche, notification, lien) s'ouvre sans changer le mode choisi par l'utilisateur ;
+    # cartes détaillées de l'Accueil montrées par un lien (Show-OvDetail) : remasquées
+    if ($OvUI.Mode -eq 'Simple') { $Ui.InfoGrid.Visibility = 'Collapsed' }
     foreach ($p in $PageNames) { $Ui["Nav$p"].Tag = $(if ($p -eq $Name) { 'on' } else { '' }) }
     $Sync.CurPage = $Name
     if ($Name -eq 'Net') { try { Add-WifiCardLate } catch { Write-Ignored 'Carte Wi-Fi ajoutée' $_ } }
@@ -45,8 +46,9 @@ function Show-PageCore([string]$Name) {
     Update-Footer
     if ($Name -eq 'Settings') { $Ui.TabIndicator.Opacity = 0; Show-PageContent $Name; return }
     $Sync.LastPage = $Name
-    # page sans onglet (Journal, ouvert par l'icône de l'en-tête) : trait masqué, comme pour les Paramètres
-    if ($Name -in $NoTabPages) { $Ui.TabIndicator.Opacity = 0; Show-PageContent $Name; return }
+    # page sans onglet affiché (Journal, ouvert par l'icône de l'en-tête ; page hors du mode Simple) : trait masqué, comme pour
+    # les Paramètres
+    if (-not (Test-NavShown $Name $OvUI.Mode)) { $Ui.TabIndicator.Opacity = 0; Show-PageContent $Name; return }
     $back = $Ui.TabIndicator.Opacity -eq 0; $Ui.TabIndicator.Opacity = 1
     $Sync.TabMoveTime = [DateTime]::Now
     # page d'abord (sa mise en page est faite avant le départ des horloges), puis le trait : les 2 effets partent ensemble

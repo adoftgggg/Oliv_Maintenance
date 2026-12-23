@@ -81,16 +81,19 @@ function Show-SoftNote($App) {
 # entrée d'historique dont on peut réinstaller la version d'avant : mise à jour réussie d'un paquet winget, versions lisibles et
 # différentes (installation depuis le catalogue : pas de version d'avant)
 function Test-SoftRollback($H) { [bool]($H -and $H.Ok -and "$($H.From)" -and "$($H.To)" -and "$($H.From)" -ne "$($H.To)" -and (Test-WingetRepoId "$($H.Id)") -and "$($H.From)" -notmatch '^(unknown|inconnu|<)') }
+# retours de version réellement faits (version relue différente de celle d'avant) : logiciels à exclure des mises à jour
+function Get-SoftRollbackDone($Soft, $Items) { @($Soft | Where-Object { $_ -and $_.Rollback -and $Items["$($_.Id)"] -and "$($Items["$($_.Id)"].State)" -eq 'ok' } | ForEach-Object { @{ Name = "$($_.Name)"; Id = "$($_.Id)"; Src = "$($_.Src)" } }) }
 function Invoke-SoftRollback($H) {
     if (-not (Test-SoftRollback $H)) { return }
     $nm = Get-SoftShortName "$($H.Name)"
     $msg = "Revenir à {0} {1} ?`n`nLa version {2} est remplacée par la {1}, installée par-dessus (winget). Possible seulement si winget propose encore cette version.`n`n{0} est exclu des mises à jour pour que la {2} ne soit pas reproposée ; à réintégrer depuis Exclus quand une version corrigée sort." -f $nm, $H.From, $H.To
     if (-not (Confirm-Action $msg)) { return }
     $app = @{ Name = "$($H.Name)"; Id = "$($H.Id)"; Src = 'winget' }
-    if (-not $SoftExcl[(Get-SoftKey $app)]) { Set-SoftExcluded @($app) $true }
     # logiciel installé par utilisateur (Discord, Slack...) : ancienne version installée sous son compte, pas dans le profil
     # de l'administrateur qui exécute l'application
-    $prm = @{ Soft = @(@{ Name = "$($H.Name)"; Id = "$($H.Id)"; Src = 'winget'; Pfn = ''; From = "$($H.To)"; To = "$($H.From)"; Ver = "$($H.From)"; Match = $false; Unknown = $false; User = ($AppUserScope.Contains("$($H.Id)") -or (Test-SoftUserScope $app)) }) }
+    # exclusion des mises à jour posée à la fin, seulement si winget a réussi (Complete-Run, Rollback) ; avant : posée ici,
+    # un retour en échec laissait le logiciel exclu
+    $prm = @{ Soft = @(@{ Rollback = $true; Name = "$($H.Name)"; Id = "$($H.Id)"; Src = 'winget'; Pfn = ''; From = "$($H.To)"; To = "$($H.From)"; Ver = "$($H.From)"; Match = $false; Unknown = $false; User = ($AppUserScope.Contains("$($H.Id)") -or (Test-SoftUserScope $app)) }) }
     [void](Request-Run @{ Kind = 'Worker'; Ids = @('SoftUpgrade'); Params = $prm; Label = ('Retour de {0} à la version {1}' -f $nm, $H.From) })
     Update-SoftStatus
 }

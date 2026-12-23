@@ -1,23 +1,23 @@
 $TaskLabels = @{
     RestorePoint = 'Création d''un point de restauration'
-    WuReset     = 'Réinitialisation des composants Windows Update'
+    WuReset     = 'Réparation de Windows Update'
     WuInstall   = 'Installation des mises à jour Windows'
-    NetReset    = 'Réinitialisation réseau (DNS, Winsock)'
-    SpoolReset  = 'Purge et redémarrage du spouleur d''impression'
+    NetReset    = 'Réparation de la connexion'
+    SpoolReset  = 'Déblocage de l''impression'
     TimeSync    = 'Synchronisation de l''heure'
-    StoreReset  = 'Vidage du cache du Microsoft Store'
-    GpForce     = 'Réapplication des stratégies de groupe (gpupdate)'
+    StoreReset  = 'Réparation du Microsoft Store'
+    GpForce     = 'Réapplication des réglages de l''entreprise'
     AadReset    = 'Réinitialisation de la connexion Microsoft 365'
-    NetCheck    = 'Diagnostic réseau'
+    NetCheck    = 'Test de la connexion'
     GpuReset    = 'Redémarrage du pilote graphique'
-    Smart       = 'Rapport de santé des disques (SMART)'
+    Smart       = 'Rapport de santé des disques'
     Optimize    = 'Optimisation du disque système'
-    DismScan    = 'Analyse de l''image Windows (DISM)'
-    DismRestore = 'Réparation de l''image Windows (DISM)'
-    SfcVerify   = 'Vérification des fichiers système (SFC)'
-    Sfc         = 'Réparation des fichiers système (SFC)'
-    ChkBoot     = 'Vérification du disque au prochain démarrage (CHKDSK)'
-    ChkState    = 'État du volume système (CHKDSK)'
+    DismScan    = 'Analyse de l''image de Windows'
+    DismRestore = 'Réparation de l''image de Windows'
+    SfcVerify   = 'Analyse des fichiers de Windows'
+    Sfc         = 'Réparation des fichiers de Windows'
+    ChkBoot     = 'Vérification du disque au prochain démarrage'
+    ChkState    = 'État du disque système'
     Clean       = 'Nettoyage'
     AppxRemove  = 'Suppression des applications préinstallées'
     SoftUpgrade = 'Mise à jour des logiciels'
@@ -26,15 +26,16 @@ $TaskLabels = @{
     CfgBackup   = 'Sauvegarde de la configuration'
     CfgRestore  = 'Restauration de la configuration'
     CfgManual   = 'Installation des logiciels hors winget et Microsoft Store'
-    CfgCopy     = 'Copie de la sauvegarde sur la clé USB'
 }
 
 # version affichée de Windows (24H2, 25H2...) : version cible proposée (bloquer le poste sur sa version actuelle)
 $WinDisplayVer = "$((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue).DisplayVersion)"
 $CDM = 'HKCU\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'
 $ADV = 'HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
+# Linked : réglages dont l'état change avec celui-ci (powercfg /hibernate : mise en veille prolongée et démarrage rapide), relus,
+# affichés et enregistrés dans la référence en même temps que lui (Update-LinkedRow)
 $Tweaks = @(
-    [pscustomobject]@{ Id='FastStartup'; Need='Hibernate'; Def=$true; Page='Perf'; Group='Performances et alimentation'; MinBuild=0; Effect='R'
+    [pscustomobject]@{ Id='FastStartup'; Need='Hibernate'; Linked=@('Hibernate'); Def=$true; Page='Perf'; Group='Performances et alimentation'; MinBuild=0; Effect='R'
         Label='Démarrage rapide'
         Desc='Accélère le démarrage en mettant le noyau en veille prolongée à l''arrêt. Désactivé : arrêt complet à chaque extinction, plus fiable pour les mises à jour et les pilotes.'
         Tip='HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power\HiberbootEnabled (+ powercfg /hibernate on si nécessaire).'
@@ -45,7 +46,7 @@ $Tweaks = @(
                   Set-RegValue 'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power' 'HiberbootEnabled' 1
               }
               else     { Set-RegValue 'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power' 'HiberbootEnabled' 0 } } }
-    [pscustomobject]@{ Id='Hibernate'; Need='Hibernate'; Def=$true; Page='Perf'; Group='Performances et alimentation'; MinBuild=0; Effect='I'
+    [pscustomobject]@{ Id='Hibernate'; Need='Hibernate'; Linked=@('FastStartup'); Def=$true; Page='Perf'; Group='Performances et alimentation'; MinBuild=0; Effect='I'
         Label='Mise en veille prolongée'
         Desc='Fichier hiberfil.sys (taille proche de la RAM). Désactiver le supprime et coupe aussi le démarrage rapide.'
         Tip='powercfg /hibernate on|off'
@@ -437,7 +438,7 @@ $Tweaks = @(
         Reg=@( @{ P='HKCU\Software\Microsoft\GameBar'; N='AutoGameModeEnabled'; T='DWord'; On=1; Off=0; D=1 }) }
     [pscustomobject]@{ Id='DnsProvider'; Def='Auto'; Page='Secu'; Group='Sécurité'; MinBuild=0; Effect='I'; Kind='Choice'
         Label='Serveurs DNS'
-        Desc='Appliqué à toutes les cartes réseau actives (Ethernet, Wi-Fi), IPv4 et IPv6. Windows 11 : requêtes chiffrées (DNS over HTTPS) quand le fournisseur le permet, repli en clair si le chiffrement échoue. Automatique = DNS donnés par la box ou le routeur.'
+        Desc='Appliqué à toutes les cartes réseau actives (Ethernet, Wi-Fi), IPv4 et IPv6. Windows 11 : requêtes chiffrées (DNS over HTTPS) quand le fournisseur le permet, repli en clair si le chiffrement échoue. Automatique = DNS donnés par la box ou le routeur. Serveurs fixés à la main : mémorisés avant le changement, bouton « Remettre mes DNS précédents ».'
         Tip='Set-DnsClientServerAddress (Reset = automatique), cache DNS vidé. Chiffrement : modèle DoH du fournisseur avec AutoUpgrade (Set / Add-DnsClientDohServerAddress). Cloudflare 1.1.1.1, Google 8.8.8.8, AdGuard 94.140.14.14 (blocage des publicités).'
         Options=@( @{ L='Automatique'; V='Auto' }, @{ L='Cloudflare'; V='Cloudflare' }, @{ L='Google'; V='Google' }, @{ L='AdGuard'; V='AdGuard' }, @{ L='Autres serveurs'; V='Other'; H=$true })
         GetV={ Get-DnsProvider }
@@ -455,7 +456,7 @@ $Tweaks = @(
         Reg=@( @{ P='HKLM\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient'; N='EnableMulticast'; T='DWord'; On=$null; Off=0; D=1 }) }
     [pscustomobject]@{ Id='NetBios'; Def=$true; Page='Secu'; Group='Sécurité'; MinBuild=0; Effect='R'
         Label='Ancienne résolution de noms (NetBIOS)'
-        Desc='Ancienne résolution de noms, même risque que LLMNR. Conseillé : désactivé (sauf vieux partages réseau accédés par nom NetBIOS).'
+        Desc='Ancienne résolution de noms, même risque que LLMNR. À désactiver si aucun vieux partage réseau n''est ouvert par son nom NetBIOS.'
         Tip='HKLM\SYSTEM\CurrentControlSet\Services\NetBT\Parameters\Interfaces\Tcpip_{carte}\NetbiosOptions : 2 désactivé, 0 selon le DHCP (défaut).'
         Get={ $k = Open-RegKey 'HKLM\SYSTEM\CurrentControlSet\Services\NetBT\Parameters\Interfaces'; $off = $true; $n = 0
               if ($k) { try { foreach ($i in $k.GetSubKeyNames()) { $n++; if ([int](Get-RegValue "HKLM\SYSTEM\CurrentControlSet\Services\NetBT\Parameters\Interfaces\$i" 'NetbiosOptions') -ne 2) { $off = $false } } } finally { $k.Close() } }
@@ -469,7 +470,7 @@ $Tweaks = @(
         Reg=@( @{ P='HKLM\SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest'; N='UseLogonCredential'; T='DWord'; On=1; Off=0; D=0 }) }
     [pscustomobject]@{ Id='AutoRun'; Page='Secu'; Group='Sécurité'; MinBuild=0; Effect='E'
         Label='Exécution automatique des supports (AutoRun)'
-        Desc='Lancement automatique depuis clés USB, CD et lecteurs réseau, vecteur classique de virus. Conseillé : désactivé.'
+        Desc='Lancement automatique depuis clés USB, CD et lecteurs réseau, vecteur classique de virus. Conseillé : désactivé. La fenêtre qui propose quoi faire à l''insertion d''une clé USB ou d''un DVD ne s''affiche plus non plus : ouvrir le lecteur depuis l''Explorateur.'
         Tip='HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer\NoDriveTypeAutoRun = 255 (tous les lecteurs).'
         Reg=@( @{ P='HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer'; N='NoDriveTypeAutoRun'; T='DWord'; On=$null; Off=255; D=145 }) }
     [pscustomobject]@{ Id='UacLevel'; Def='Default'; Page='Secu'; Group='Sécurité'; MinBuild=0; Effect='I'; Kind='Choice'
@@ -502,7 +503,7 @@ $Tweaks = @(
         Set={ param($on) Set-MpPreference -PUAProtection $(if ($on) { 'Enabled' } else { 'Disabled' }) -ErrorAction Stop } }
     [pscustomobject]@{ Id='DefNet'; Need='Defender'; Def=$false; Page='Secu'; Group='Sécurité'; MinBuild=0; Effect='I'
         Label='Defender : protection réseau'
-        Desc='Bloque l''accès aux sites d''hameçonnage et de logiciels malveillants depuis toutes les applications, pas seulement Edge. Conseillé : activé.'
+        Desc='Bloque l''accès aux sites d''hameçonnage et de logiciels malveillants depuis toutes les applications, pas seulement Edge. Peut bloquer un site légitime mal classé.'
         Tip='Set-MpPreference -EnableNetworkProtection Enabled / Disabled.'
         Get={ [int](Get-MpPreference -ErrorAction Stop).EnableNetworkProtection -eq 1 }
         Set={ param($on) Set-MpPreference -EnableNetworkProtection $(if ($on) { 'Enabled' } else { 'Disabled' }) -ErrorAction Stop } }
@@ -514,17 +515,17 @@ $Tweaks = @(
         Set={ param($on) Set-MpPreference -EnableControlledFolderAccess $(if ($on) { 'Enabled' } else { 'Disabled' }) -ErrorAction Stop } }
     [pscustomobject]@{ Id='Wsh'; Page='Secu'; Group='Sécurité'; MinBuild=0; Effect='I'
         Label='Windows Script Host (scripts .vbs, .js)'
-        Desc='Exécute les scripts VBScript et JScript, vecteur fréquent de pièces jointes piégées. Conseillé : désactivé, sauf logiciel ou script d''entreprise qui en dépend.'
+        Desc='Exécute les scripts VBScript et JScript, vecteur fréquent de pièces jointes piégées. À désactiver seulement si aucun logiciel ni script n''en dépend.'
         Tip='HKLM\SOFTWARE\Microsoft\Windows Script Host\Settings\Enabled : 0 désactivé, absent / 1 activé.'
         Reg=@( @{ P='HKLM\SOFTWARE\Microsoft\Windows Script Host\Settings'; N='Enabled'; T='DWord'; On=$null; Off=0; D=1 }) }
     [pscustomobject]@{ Id='PsLog'; Def=$false; Page='Secu'; Group='Sécurité'; MinBuild=0; Effect='I'
         Label='Journal des scripts PowerShell'
-        Desc='Enregistre le contenu de chaque script PowerShell exécuté dans l''Observateur d''événements (Microsoft-Windows-PowerShell/Operational, événement 4104) : trace utile après une infection.'
+        Desc='Enregistre le contenu de chaque script PowerShell exécuté dans l''Observateur d''événements (Microsoft-Windows-PowerShell/Operational, événement 4104) : trace utile après une infection. Les mots de passe écrits dans un script y figurent en clair.'
         Tip='HKLM\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ScriptBlockLogging\EnableScriptBlockLogging = 1.'
         Reg=@( @{ P='HKLM\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ScriptBlockLogging'; N='EnableScriptBlockLogging'; T='DWord'; On=1; Off=$null; D=0 }) }
     [pscustomobject]@{ Id='LsaPpl'; Page='Secu'; Group='Sécurité'; MinBuild=0; Effect='R'
         Label='Protection des identifiants (LSA)'
-        Desc='Empêche les programmes de lire les secrets d''ouverture de session (outils du type Mimikatz). Peut bloquer d''anciens pilotes de lecteurs de cartes ou de sécurité. Windows 11 22H2 et suivants : recommandé, activée sans verrou UEFI. Windows 10 : activée avec verrou UEFI, la désactiver demande ensuite l''outil Microsoft LSA Protected Process Opt-out, à réserver à un besoin précis.'
+        Desc='Empêche les programmes de lire les secrets d''ouverture de session (outils du type Mimikatz). Peut bloquer d''anciens pilotes de lecteurs de cartes ou de sécurité. Windows 11 22H2 et suivants : activée sans verrou UEFI, désactivable ici. Windows 10 : activée avec verrou UEFI, la désactiver demande ensuite l''outil Microsoft LSA Protected Process Opt-out, à réserver à un besoin précis.'
         Tip='HKLM\SYSTEM\CurrentControlSet\Control\Lsa\RunAsPPL : 2 activé sans verrou UEFI (pris en compte à partir de Windows 11 22H2 seulement, posé par l''outil), 1 activé avec verrou UEFI (Windows 10), 0 / absent désactivé.'
         # 2 n'est pris en compte qu'à partir de Windows 11 22H2 (Microsoft) : lu « désactivé » avant
         Get={ $v = [int](Get-RegValue 'HKLM\SYSTEM\CurrentControlSet\Control\Lsa' 'RunAsPPL'); $v -eq 1 -or ($v -eq 2 -and $Build -ge 22621) }
@@ -536,7 +537,7 @@ $Tweaks = @(
         DefGet={ $false } }
     [pscustomobject]@{ Id='Rdp'; Need='NotHome'; Def=$false; Page='Secu'; Group='Sécurité'; MinBuild=0; Effect='I'
         Label='Bureau à distance (connexions entrantes)'
-        Desc='Permet de prendre la main sur ce PC depuis un autre. Conseillé : désactivé si inutilisé (cible fréquente d''attaques).'
+        Desc='Permet de prendre la main sur ce PC depuis un autre. À désactiver si personne ne s''en sert (cible fréquente d''attaques).'
         Tip='HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server\fDenyTSConnections : 1 désactivé, 0 activé (stratégie HKLM\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services prioritaire) ; règles du pare-feu « Bureau à distance » (groupe @FirewallAPI.dll,-28752) activées / désactivées avec lui, comme dans Paramètres.'
         # stratégie présente : c'est elle que Windows applique (écart signalé à la relecture). Avant : pare-feu jamais ouvert,
         # connexion refusée alors que la ligne affichait « activé »
@@ -548,13 +549,13 @@ $Tweaks = @(
         PostSet={ Start-RdpFirewall ("$(Get-RegValue 'HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server' 'fDenyTSConnections')" -eq '0') } }
     [pscustomobject]@{ Id='SmbSign'; Need='OldSmb'; Def=$false; Page='Secu'; Group='Sécurité'; MinBuild=0; Effect='R'
         Label='Partages de fichiers signés (signature SMB)'
-        Desc='Chaque échange de partage de fichiers est signé : empêche l''interception et la modification en route (attaque par relais). Exigée par défaut depuis Windows 11 24H2. Conseillé : activé ; d''anciens NAS ou accès invité peuvent ne plus répondre.'
+        Desc='Chaque échange de partage de fichiers est signé : empêche l''interception et la modification en route (attaque par relais). Exigée par défaut depuis Windows 11 24H2. À activer si tous les appareils du réseau l''acceptent : d''anciens NAS ou accès invité peuvent ne plus répondre.'
         Tip='HKLM\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters et LanmanServer\Parameters : RequireSecuritySignature = 1 / 0.'
         Reg=@( @{ P='HKLM\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters'; N='RequireSecuritySignature'; T='DWord'; On=1; Off=0; D=0 }
                @{ P='HKLM\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters'; N='RequireSecuritySignature'; T='DWord'; On=1; Off=0; D=0 }) }
     [pscustomobject]@{ Id='AdminShares'; Page='Secu'; Group='Sécurité'; MinBuild=0; Effect='R'
         Label='Partages administratifs (C$, ADMIN$)'
-        Desc='Accès réseau à tout le disque pour un compte administrateur. Inutiles sur un PC personnel. Conseillé : désactivé.'
+        Desc='Accès réseau à tout le disque pour un compte administrateur. À désactiver sur un PC personnel que personne n''administre à distance (sauvegarde ou outil réseau compris).'
         Tip='HKLM\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters\AutoShareWks = 0 (désactivé) / absent (défaut).'
         Reg=@( @{ P='HKLM\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters'; N='AutoShareWks'; T='DWord'; On=$null; Off=0; D=1 }) }
     [pscustomobject]@{ Id='WuPolicy'; Need='NotHome'; Def='Default'; Page='Perf'; Group='Windows Update'; MinBuild=0; Effect='I'; Kind='Choice'
@@ -603,13 +604,14 @@ $TweakRec = @{
     HibernateMenu = 'O'; TrackDocs = 'O'; TaskbarAlign = 'O'; SearchMode = 'O'; TaskView = 'O'; Widgets = 'O'; MousePrecision = 'O'; ClipHistory = 'O'
     LaunchTo = 'O'; Hidden = 'O'; ClassicMenu = 'O'; NotepadAI = 'O'; PaintAI = 'O'; EdgeSidebar = 'O'; WindowsCopilot = 'O'; ExplorerPreload = 'O'; Location = 'O'
     TrackProgs = 'O'; Recall = 'O'; LockCamera = 'O'; OnlineSpeech = 'O'; SettingsHome = 'O'; GameModeWin = 'O'; DnsProvider = 'O'; NetBios = 'O'
-    DefNet = 'O'; PsLog = 'O'; Rdp = 'O'; SmbSign = 'O'; AdminShares = 'O'; LsaPpl = 'O'
+    DefNet = 'O'; Rdp = 'O'; SmbSign = 'O'; AdminShares = 'O'; LsaPpl = 'O'
     # rouge : besoin précis seulement
-    Firewall = 'R'; DefCfa = 'R'; Wsh = 'R'; UacLevel = 'R'; CameraOSD = 'R'; WuPolicy = 'R'; TargetRelease = 'R'; ErrorReports = 'R'
+    Firewall = 'R'; DefCfa = 'R'; Wsh = 'R'; UacLevel = 'R'; CameraOSD = 'R'; WuPolicy = 'R'; TargetRelease = 'R'; ErrorReports = 'R'; PsLog = 'R'
 }
 
-# valeur appliquée par « Appliquer les recommandations » (bilan de l'onglet), pastilles vertes et orange seulement (2.0 b36 :
-# plus de valeur pour les rouges, à ne changer que pour un besoin précis) : $true / $false = fonction activée / désactivée,
+# valeur conseillée : pastilles vertes, appliquées par « Appliquer les recommandations » et « Conseillé (N) » ; pastilles orange,
+# valeur « à envisager » seulement écrite sur la ligne, jamais appliquée d'un coup (une fonction utilisée peut disparaître :
+# localisation, Bureau à distance, partages). Rouges : pas de valeur (besoin précis) : $true / $false = fonction activée / désactivée,
 # sinon valeur du choix. Réglage de pure préférence (alignement, plan d'alimentation, DNS, Vue des tâches, menu clic droit,
 # fichiers récents...) : absent, jamais modifié. Rapports d'erreurs (« à laisser actif ») : absent aussi.
 # Réglage qui supprime des données de l'utilisateur ($TweakDataLoss : Recall, dont la désactivation efface les captures
@@ -622,10 +624,10 @@ $TweakRecValue = @{
     Telemetry = $false; AppTelemetry = $false; CEIP = $false; ActivityHistory = $false; Inking = $false; InkPerso = $false; Tailored = $false; AdId = $false
     SettingsSuggest = $false; SuggestNotif = $false; LockTips = $false; Tips = $false; Welcome = $false; Scoobe = $false; Smb1 = $false; Llmnr = $false
     WDigest = $false; AutoRun = $false; DefPua = $true
-    # O
+    # O (affichée sur la ligne, choix de l'utilisateur)
     BackgroundApps = $false; DeliveryOpt = $false; FastStartup = $false; Widgets = $false; NotepadAI = $false; WindowsCopilot = $false
     PaintAI = $false; EdgeSidebar = $false; Location = $false; TrackProgs = $false; LockCamera = $false; OnlineSpeech = $false; SettingsHome = $false
-    NetBios = $false; DefNet = $true; PsLog = $true; Rdp = $false; SmbSign = $true; AdminShares = $false; LsaPpl = $true
+    NetBios = $false; DefNet = $true; Rdp = $false; SmbSign = $true; AdminShares = $false; LsaPpl = $true
 }
 # selon la version de Windows : protection LSA sous Windows 10 (avant la build 22621) : RunAsPPL = 2 (sans verrou UEFI) n'y est
 # pas pris en compte (Microsoft), l'activer pose le verrou UEFI, retiré seulement par l'outil Microsoft au démarrage : pastille

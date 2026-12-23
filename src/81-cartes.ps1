@@ -402,7 +402,7 @@ function Update-CardPickerList {
     # colonnes : Accueil puis les onglets de la barre, dans l'ordre de la barre
     $pages = [ordered]@{ Info = 'Accueil' }; foreach ($k in $TabLabels.Keys) { $pages[$k] = $(if ($CardPages.Contains($k)) { $CardPages[$k] } else { $TabLabels[$k] }) }
     foreach ($p in $pages.Keys) {
-        $col = [Windows.Controls.StackPanel]::new(); $col.Width = 240; $col.Margin = New-Thickness 0 0 12 14
+        $col = [Windows.Controls.StackPanel]::new(); $col.Width = 290; $col.Margin = New-Thickness 0 0 12 14
         # en-tête : case de l'onglet (Accueil toujours affiché)
         $hd = [Windows.Controls.StackPanel]::new()
         $tc = New-HoverCheck $hd '' $null $null

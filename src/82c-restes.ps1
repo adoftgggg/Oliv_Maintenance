@@ -30,8 +30,17 @@ function Get-LeftExePath([string]$Cmd) {
 }
 # fichier absent pour de bon : « introuvable » seulement (accès refusé = présent : programme d'un agent aux droits
 # restreints, lu « absent » à tort par File.Exists)
+# lecteur débranché, amovible ou réseau (partage injoignable, lecteur connecté dans la session seulement) : rien ne prouve que le
+# programme n'existe plus, jamais « absent »
 function Test-LeftGone([string]$P) {
+    try { $r = [IO.Path]::GetPathRoot($P); if (-not $r -or $r.StartsWith('\\')) { return $false }; $dv = [IO.DriveInfo]::new($r); if ("$($dv.DriveType)" -ne 'Fixed' -or -not $dv.IsReady) { return $false } } catch { return $false }
     try { [void][IO.File]::GetAttributes($P); $false } catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { $true } catch { $false }
+}
+# programmes lancés par les actions d'une tâche ('' : action en usage ou impossible à juger) : le premier si tous sont absents,
+# sinon '' (avant : une seule action au programme absent suffisait à proposer la tâche entière)
+function Get-LeftOrphanExe($Exes) {
+    foreach ($e in @($Exes)) { if (-not $e -or -not (Test-LeftGone $e)) { return '' } }
+    "$(@($Exes)[0])"
 }
 $skipName = '^(?i)(microsoft.*|windows.*|common files|internet explorer|modifiablewindowsapps|windowsapps|reference assemblies|msbuild|dotnet|uninstall information|package cache|packages|packagemanagement|temp|tmp|programs|comms|connecteddevicesplatform|d3dscache|crashdumps|peerdistrepub|publishers|regid\..*|usoprivate|usoshared|ssh|softwaredistribution|oliv_maintenance|application data|desktop|documents|start menu|templates|favorites|virtualstore|history|placeholdertilelogofolder|temporary internet files|diagnostics|nuget|npm|npm-cache|pip|yarn|node-gyp|chocolatey|scoop|intel|amd|ati|nvidia.*|realtek|synaptics|elan|dolby|dts|waves|conexant|qualcomm|broadcom|killer.*|rivet.*|dell|hp|hewlett-packard|lenovo|asus|acer|msi|huawei|thunderbolt.*|wsl|docker|sysinternals|identities|ms-playwright|common|shared|\..*)$'
 # programmes de Microsoft (Defender, Office, Edge, OneDrive, Teams...) : un programme absent y est remplacé par une version neuve
@@ -111,14 +120,15 @@ try {
         foreach ($sf in @($f.GetFolders(0))) { if ("$($sf.Path)" -notlike '\Microsoft*') { $st.Push($sf) } }
         foreach ($t in @($f.GetTasks(1))) {
             try {
-                foreach ($a in @($t.Definition.Actions)) {
-                    if ([int]$a.Type -ne 0) { continue }
+                $ex = @(foreach ($a in @($t.Definition.Actions)) {
+                    if ([int]$a.Type -ne 0) { ''; continue }
                     $raw = "$($a.Path)".Trim('"') -replace '(?i)%USERPROFILE%', $prof -replace '(?i)%LOCALAPPDATA%', "$prof\AppData\Local" -replace '(?i)%APPDATA%', "$prof\AppData\Roaming"
                     $e = [Environment]::ExpandEnvironmentVariables($raw)
-                    if (-not $e -or -not [IO.Path]::IsPathRooted($e)) { continue }
-                    if (-not (Test-LeftGone $e)) { & $addP $e $true }
-                    elseif (-not $e.ToLowerInvariant().StartsWith($win) -and $e -notmatch $msPath) { $orphTask.Add(@{ Folder = "$($f.Path)"; Name = "$($t.Name)"; Exe = $e }) }
-                }
+                    if (-not $e -or -not [IO.Path]::IsPathRooted($e)) { ''; continue }
+                    if (-not (Test-LeftGone $e)) { & $addP $e $true; '' }
+                    elseif ($e.ToLowerInvariant().StartsWith($win) -or $e -match $msPath) { '' } else { $e }
+                })
+                $oe = Get-LeftOrphanExe $ex; if ($oe) { $orphTask.Add(@{ Folder = "$($f.Path)"; Name = "$($t.Name)"; Exe = $oe }) }
             } catch { $null = $_ }
         }
     }
@@ -294,6 +304,14 @@ foreach ($it in $q.Items) {
     } catch { $q.Fail.Add(('{0} : {1}' -f $it.Label, $_.Exception.Message)) }
 }
 '@
+# dossier d'un profil (AppData compris) ou de ProgramData : réglages, sauvegardes de jeu, bases, documents du logiciel ; jamais
+# coché d'avance, « peut contenir vos données » écrit à côté du nom (avant : tout coché, profils et données compris)
+function Test-LeftUserData([string]$Kind, [string]$Path) {
+    if ($Kind -ne 'Dir') { return $false }
+    $p = $Path.TrimEnd('\') + '\'
+    foreach ($r in "$UserProfilePath", $env:ProgramData, "$env:SystemDrive\Users") { if ($r -and $p.StartsWith($r.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { return $true } }
+    $p -match '(?i)\\AppData\\'
+}
 $LeftKinds = [ordered]@{ Dir = 'Dossiers'; Svc = 'Services'; Task = 'Tâches planifiées'; Reg = 'Registre' }
 # fenêtre ; $Targets : logiciels qui viennent d'être désinstallés (recherche ciblée lancée tout de suite), sinon recherche générale
 function Show-LeftFinder($Targets) {
@@ -423,8 +441,10 @@ function Show-LeftItem {
             $t1 = New-Text $i.Label; $t1.FontWeight = [Windows.FontWeights]::SemiBold; $t1.TextTrimming = 'CharacterEllipsis'
             $t2 = New-Text ('{0}  ·  {1}' -f $(if ($i.Kind -eq 'Dir' -or $i.Kind -eq 'Reg') { $i.Path } else { $i.Where }), $i.Why) 'Muted'; $t2.FontSize = 11; $t2.TextTrimming = 'CharacterEllipsis'; $t2.ToolTip = $t2.Text
             [void]$sp.Children.Add($t1); [void]$sp.Children.Add($t2)
-            $cb = New-CheckBox $sp $true $null $i
-            $LeftUI.Sel[$i.Path] = $i
+            $data = Test-LeftUserData $i.Kind $i.Path
+            if ($data) { $rn = [Windows.Documents.Run]::new('  ·  peut contenir vos données'); $rn.FontWeight = [Windows.FontWeights]::Normal; $rn.SetResourceReference([Windows.Documents.TextElement]::ForegroundProperty, 'WarnFgBrush'); $t1.Inlines.Add($rn) }
+            $cb = New-CheckBox $sp (-not $data) $null $i
+            if (-not $data) { $LeftUI.Sel[$i.Path] = $i }
             $cb.Add_Click({ param($s, $e) if ($s.IsChecked) { $LeftUI.Sel[$s.Tag.Path] = $s.Tag } else { $LeftUI.Sel.Remove($s.Tag.Path) }; Update-LeftStatus })
             [void]$dp.Children.Add($cb); [void]$l.Children.Add($row)
         }
@@ -440,15 +460,15 @@ function Update-LeftStatus {
     $s = [double]0; foreach ($v in $LeftUI.Sel.Values) { $s += [double]$v.Size }
     $n = @($LeftUI.Items).Count
     if (-not $n) { $LeftUI.Status.Text = $(if ($null -eq $LeftUI.Items) { '' } else { 'Recherche terminée : aucun reste' }); $LeftUI.Del.IsEnabled = $false; return }
-    $LeftUI.Status.Text = '{0} {1}  ·  {2} {3}  ·  {4} à libérer' -f $n, (Get-Plural $n 'élément' 'éléments'), $LeftUI.Sel.Count, (Get-Plural $LeftUI.Sel.Count 'coché' 'cochés'), (Format-SizeUi $s)
+    $LeftUI.Status.Text = '{0} {1}  ·  {2} {3}  ·  {4}' -f $n, (Get-Plural $n 'élément' 'éléments'), $LeftUI.Sel.Count, (Get-Plural $LeftUI.Sel.Count 'coché' 'cochés'), (Format-SizeUi $s)
     $LeftUI.Del.IsEnabled = $LeftUI.Sel.Count -gt 0 -and -not $LeftUI.Job -and -not $BgJobs.ContainsKey('LeftDel')
 }
 function Remove-LeftSelection {
     if (-not $LeftUI.Sel.Count -or $BgJobs.ContainsKey('LeftDel')) { return }
     $items = @($LeftUI.Sel.Values)
-    $lines = @($items | ForEach-Object { '{0}  ·  {1}' -f $LeftKinds[$_.Kind], $(if ($_.Kind -eq 'Dir' -or $_.Kind -eq 'Reg') { $_.Path } else { $_.Label }) })
+    $lines = @($items | ForEach-Object { '{0}  ·  {1}' -f $LeftKinds[$_.Kind], $(if ($_.Kind -eq 'Dir' -or $_.Kind -eq 'Reg') { $_.Path } else { $_.Label }) + $(if (Test-LeftUserData $_.Kind $_.Path) { '  ·  peut contenir vos données' } else { '' }) })
     $bak = Join-Path (Get-LogPath 'Etat') 'restes-sauvegardes'
-    $foot = 'Dossiers mis à la corbeille. Services et clés du registre sauvegardés avant (.reg dans {0}) ; tâches planifiées restaurables depuis Services et tâches > Tâches supprimées.' -f $bak
+    $foot = 'Dossiers mis à la corbeille (espace rendu une fois la corbeille vidée). Services et clés du registre sauvegardés avant (.reg dans {0}) ; tâches planifiées restaurables depuis Services et tâches > Tâches supprimées.' -f $bak
     if (-not (Confirm-List ('Supprimer {0} {1} ?' -f $items.Count, (Get-Plural $items.Count 'reste' 'restes')) $lines $foot 'Supprimer' 'WarnBtn')) { return }
     $Sync.LeftDel = [hashtable]::Synchronized(@{ Items = $items; Bak = $bak; TaskBak = (Get-LogPath 'TachesSuppr') })
     $LeftUI.Del.IsEnabled = $false; $LeftUI.Status.Text = 'Suppression en cours...'; $LeftUI.Prog.Visibility = 'Visible'
@@ -458,9 +478,9 @@ $BgJobDone['LeftDel'] = {
     $q = $Sync.LeftDel; if (-not $q) { return }
     Request-CleanRemeasure
     $nf = @($q.Fail).Count
-    Write-UiLog ('Restes de logiciels : {0} {1} ({2} libérés){3}.' -f $q.Ok, (Get-Plural $q.Ok 'supprimé' 'supprimés'), (Format-SizeUi $q.Freed), $(if ($nf) { ", $nf refusés : " + (@($q.Fail) -join ' ; ') } else { '' })) $(if ($nf) { 'WARN' } else { 'OK' })
+    Write-UiLog ('Restes de logiciels : {0} {1}{2}{3}.' -f $q.Ok, (Get-Plural $q.Ok 'supprimé' 'supprimés'), $(if ($q.Freed) { ' ({0})' -f (Format-FreedText $q.Freed $true) } else { '' }), $(if ($nf) { ", $nf refusés : " + (@($q.Fail) -join ' ; ') } else { '' })) $(if ($nf) { 'WARN' } else { 'OK' })
     Add-SessionEvent 'Logiciels' 'Restes de logiciels' ('{0} {1}, {2}' -f $q.Ok, (Get-Plural $q.Ok 'élément supprimé' 'éléments supprimés'), (Format-SizeUi $q.Freed)) 'ok'
-    Show-Toast ('Restes supprimés : {0} libérés' -f (Format-SizeUi $q.Freed)) (-not $nf)
+    Show-Toast $(if ($q.Freed) { 'Restes supprimés : {0}' -f (Format-FreedText $q.Freed $true) } else { '{0} {1}' -f $q.Ok, (Get-Plural $q.Ok 'reste supprimé' 'restes supprimés') }) (-not $nf)
     if ($nf) { Show-Info ("Certains restes n'ont pas pu être supprimés :`n`n" + (@($q.Fail) -join "`n")) 'Warn' }
     try { Update-TskRestoreButton; Reset-SvcTskList } catch { Write-Ignored 'Services et tâches après les restes' $_ }
     if ($LeftUI.Win) {

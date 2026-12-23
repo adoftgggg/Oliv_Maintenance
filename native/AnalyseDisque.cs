@@ -172,7 +172,7 @@ public static class DirSize {
         Stack<string> st = new Stack<string>(); st.Push(path.TrimEnd('\\'));
         while (st.Count > 0) {
             string d = st.Pop(); FindData f;
-            IntPtr h = FindFirstFileExW(d + "\\*", 1, out f, 0, IntPtr.Zero, 2);
+            IntPtr h = FindFirstFileExW(DirScan.LongPath(d) + "\\*", 1, out f, 0, IntPtr.Zero, 2);
             if (h == new IntPtr(-1)) continue;
             try {
                 do {

@@ -13,7 +13,7 @@ function Get-RestNote {
 # des modifications en attente de redémarrage, puis relance. Aucun réglage Windows n'est annulé.
 # conservés aussi : ce qui sert à ANNULER un changement fait au poste (sinon impossible à défaire après réinitialisation) -
 # copie d'origine du fichier hosts, liste des services désactivés par l'outil, redémarrage programmé
-$ResetKeep = @($PendingFile, $VersionFile, $HostsBackup, $SvcStateFile, $RebootFile)
+$ResetKeep = @($PendingFile, $VersionFile, $HostsBackup, $SvcStateFile, $RebootFile, $DnsPrevFile)
 # fichier gardé à la réinitialisation : $ResetKeep et la version précédente de chacun (.bak de l'écriture atomique), et les
 # versions sauvegardées du fichier hosts (_etat\hosts-sauvegardes : seule copie d'un contenu personnalisé après « Restaurer
 # l'original » ; avant, effacées sans que la confirmation le dise)

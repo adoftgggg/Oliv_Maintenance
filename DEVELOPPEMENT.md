@@ -16,7 +16,9 @@ native\*.cs          code natif (C# 5) : compilé en une DLL embarquée dans le 
                      native\Droits.cs (droits du dossier de l'application) est aussi compilé avec le lanceur,
                      native\Fichiers.cs : suppressions et copies par handle dans les dossiers modifiables
 tests\Run-Tests.ps1  tests unitaires (sans dépendance, Pester non requis)
-tools\               certificat interne de signature de code (création, installation sur les postes)
+tools\               certificat interne de signature de code (création, installation sur les postes) ; clé de signature
+                     des versions publiées (Signature-Publication.ps1)
+relais\              relais Cloudflare des rapports d'erreur et des statistiques (mise en place : relais\LISEZMOI.md)
 dist\                livrable généré (non versionné)
 ```
 
@@ -54,7 +56,9 @@ Contrôles faits à chaque construction :
   bloquante si le module est installé : verbes approuvés, noms au singulier, casse des commandes, pas d'alias, chaînes
   constantes entre apostrophes, comparaisons à `$null` du bon côté… Activation (PowerShell, utilisateur standard,
   accès à PowerShell Gallery) : `Install-Module PSScriptAnalyzer -Scope CurrentUser`, puis vérifier avec
-  `Get-Module -ListAvailable PSScriptAnalyzer`. `-SkipLint` pour s'en passer ponctuellement.
+  `Get-Module -ListAvailable PSScriptAnalyzer`. `-SkipLint` pour s'en passer ponctuellement. Analyse faite dans 1 à 4
+  processus selon la mémoire libre ; un script inchangé depuis une analyse sans constat (même contenu, mêmes règles, mêmes
+  versions) n'est pas analysé de nouveau (`dist\obj\analyse.txt`). `-FullLint` refait tout : à utiliser avant de publier.
 
 ## Lanceur Oliv_Maintenance_<version>.exe
 
@@ -90,6 +94,26 @@ poste. Si la correction échoue : le lanceur refuse de démarrer, l'application 
 
 Vérification (CMD, sans droits administrateur) : `icacls C:\ProgramData\Oliv_Maintenance` doit afficher uniquement
 `BUILTIN\Administrateurs:(OI)(CI)(F)`, `AUTORITE NT\Système:(OI)(CI)(F)` et `BUILTIN\Utilisateurs:(OI)(CI)(RX)`.
+
+## Mise à jour de l'application et versions publiées
+
+La mise à jour est obligatoire : `94-mise-a-jour.ps1` lit la dernière version publiée, télécharge l'exe, le contrôle, puis
+remplace l'ancien. Contrôles, dans l'ordre : taille, empreinte SHA-256, **signature de publication**, signature Authenticode
+de l'éditeur si l'exe en place est signé. Un seul échec : rien n'est remplacé. L'ancien exe est gardé (`precedent.exe`)
+jusqu'à ce que la nouvelle version ait affiché sa fenêtre ; sinon il est remis en place et cette version n'est plus proposée
+pendant 72 heures. PC redémarré pendant la surveillance : `essai.txt` (version et heure du remplacement) reste sans
+`ouverte.txt`, et le lanceur remet l'ancien exe au lancement suivant, plus de 20 minutes après. Le fichier de l'utilisateur
+(Bureau, clé USB) n'est remplacé qu'une fois la nouvelle version ouverte (`copie.json`).
+
+Signature de publication (`tools\Signature-Publication.ps1`, RSA 3072) : elle porte sur le numéro de version et l'empreinte de
+l'exe. La clé publique est dans `$UpdKeys` ; la clé privée reste sur le poste de publication
+(`%LOCALAPPDATA%\Oliv_Publication\cle.bin`, chiffrée pour le compte Windows), jamais dans le projet ni sur GitHub. **Sans elle,
+plus aucune mise à jour n'est acceptée par les postes** : en garder une copie sur une clé USB (`-Sauvegarder`). Changer de clé :
+publier d'abord une version signée par l'ancienne et contenant les deux clés publiques.
+
+Notes d'une version : une ligne « taille … octets · SHA-256 : … » et une ligne « Signature : … », écrites par le script de
+publication. La version est créée en dernier, une fois l'exe en ligne retéléchargé et comparé. Avant l'envoi, le script vérifie
+la signature avec la clé publique (`$UpdKeys`) des sources publiées : une autre clé arrête la publication.
 
 ## Tests
 

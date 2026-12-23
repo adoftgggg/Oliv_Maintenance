@@ -20,6 +20,12 @@ function Compare-Ver([string]$A, [string]$B) {
 . ([scriptblock]::Create($VerLib))
 $SoftScript = @'
 $ProgressPreference = 'SilentlyContinue'
+# un des chemins est sur un lecteur ou un partage absent en ce moment (disque externe débranché, lecteur réseau) : impossible
+# de savoir si le logiciel a disparu, son entrée n'est jamais dite orpheline (avant : proposée à la suppression)
+function Test-DriveAway([string[]]$Path) {
+    foreach ($p in $Path) { if ("$p" -match '^([A-Za-z]:)' -or "$p" -match '^(\\\\[^\\]+\\[^\\]+)') { if (-not (Test-Path -LiteralPath ($Matches[1] + '\'))) { return $true } } }
+    $false
+}
 # lignes à ajouter pour les applications préinstallées de l'utilisateur ciblé (H-09) : paquets du catalogue ($Catalog : nom du
 # paquet -> libellé), non retirables exclus, absents de la liste winget (même nom de famille, ou même nom de paquet en Id)
 function Get-SoftUserAppxRow($Pkgs, $Apps, $Catalog) {
@@ -219,6 +225,7 @@ try {
             try { $us = "$($k.GetValue('UninstallString'))"; $loc = "$($k.GetValue('InstallLocation'))".Trim().Trim('"') } finally { $k.Close() }
             $exe = $(if ($us -match '^\s*"([^"]+)"') { $Matches[1] } elseif ($us -match '^\s*(\S+\.exe)') { $Matches[1] } else { '' })
             $exe = [Environment]::ExpandEnvironmentVariables($exe); $loc = [Environment]::ExpandEnvironmentVariables($loc)
+            if (Test-DriveAway @($exe, $loc)) { continue }
             $locGone = $loc -and -not (Test-Path -LiteralPath $loc)
             $orphan = $(if ($us -match '(?i)msiexec') { $locGone } elseif ($exe) { -not (Test-Path -LiteralPath $exe) -and ($locGone -or -not $loc) } else { $locGone })
             if ($orphan) { $a.Orphan = $true; $a.RegKey = '{0}\{1}' -f $(if ($pp[1] -eq 'User') { 'HKCU' } else { 'HKLM' }), $sub }
@@ -304,6 +311,12 @@ try {
             $e = $_.Exception; while ($e.InnerException) { $e = $e.InnerException }; $r.StoreError = $e.Message
             if (-not $Sync.WgCancel) { $Sync.StoreFailAt = [DateTime]::Now }
         }
+    }
+    # un même identifiant winget pour 2 entrées de Windows : une seule ligne, celle qui a une mise à jour (avant : ligne perdue)
+    $byId = @{}
+    foreach ($a in @($apps | Where-Object { $_ -and -not $_.Drop -and $_.Id })) {
+        $k = '{0}|{1}' -f $a.Src, $a.Id; $o = $byId[$k]
+        if (-not $o) { $byId[$k] = $a } elseif ($a.To -and -not $o.To) { $o.Drop = $true; $byId[$k] = $a } else { $a.Drop = $true }
     }
     $r.Apps = @($apps | Where-Object { -not $_.Drop } | Sort-Object { $_.Name })
     # entrées écartées (doublons d'un paquet déjà géré) : mémorisées pour que l'actualisation de la liste ne les fasse pas réapparaître
@@ -529,7 +542,7 @@ $SoftXaml = @'
   <Grid Margin="16,14,16,12">
     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
     <DockPanel Margin="0,0,0,10">
-      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+      <WrapPanel DockPanel.Dock="Right">
         <!-- Mes applications : filtre des applications préinstallées par Windows (bloatwares), bouton bascule -->
         <Button x:Name="FBloat" Style="{DynamicResource ActionBtn}" Height="32" Padding="12,0" Margin="0,0,10,0" Visibility="Collapsed"
                 ToolTip="Afficher seulement les applications préinstallées par Windows (Actualités, Clipchamp, Copilot...) ; nouveau clic : tout afficher"/>
@@ -546,7 +559,7 @@ $SoftXaml = @'
         </Border>
         <Button x:Name="Stop" Content="Annuler la recherche" Style="{DynamicResource WarnBtn}" Height="32" Margin="6,0,0,0" Visibility="Collapsed"/>
         <Button x:Name="Go" Content="Rechercher" Style="{DynamicResource PrimaryBtn}" Height="32" MinWidth="110" Margin="6,0,0,0"/>
-      </StackPanel>
+      </WrapPanel>
       <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
         <Button x:Name="FUpd" Style="{DynamicResource ActionBtn}" Height="32" Padding="12,0" Margin="0,0,6,0"/>
         <Button x:Name="FAll" Style="{DynamicResource ActionBtn}" Height="32" Padding="12,0" Margin="0,0,6,0" Visibility="Collapsed"/>

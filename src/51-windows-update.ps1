@@ -1,6 +1,48 @@
+# Choix de la réparation après un échec Windows Update : même code dans l'interface (bandeau, carte « Mises à jour en échec »)
+# et dans les tâches ($WuLib), comme $VerLib
+$WuFixLib = @'
+# échec dû au magasin de composants de Windows (0x800F081F fichiers sources absents, 0x80073712 magasin endommagé, 0x80073701
+# composant manquant) : seule la réparation de l'image (DISM) peut aider, réinitialiser Windows Update n'y change rien
+function Test-WuStoreCode([int64]$Code) {
+    if ($Code -lt 0) { $Code += 4294967296 }
+    ('{0:X8}' -f $Code) -in '800F081F', '80073712', '80073701'
+}
+# correctif cumulatif déjà en place : le numéro de build de son titre « (26300.10251) » est celui de Windows ou plus ancien.
+# Windows le repropose quand des composants manquent (rapport n° 7 : réinstallation en échec alors que le poste était à jour)
+function Test-WuBuildReached([string]$Title, [string]$Build) {
+    if ($Title -notmatch '\((\d{5})\.(\d+)\)') { return $false }
+    $tb = $Matches[1]; $tr = [int]$Matches[2]
+    if ($Build -notmatch '^(\d{5})\.(\d+)$') { return $false }
+    $Matches[1] -eq $tb -and [int]$Matches[2] -ge $tr
+}
+# réparation à proposer. $Tried : réparations déjà faites pour cette mise à jour (Reset, Image). Kind = Reset (réinitialiser
+# Windows Update), Image (réparer l'image Windows), None (réparation inutile, conseil), Final (tout a été essayé)
+function Get-WuRepairKind([int64]$Code, [bool]$Active, [string[]]$Tried) {
+    if ($Code -lt 0) { $Code += 4294967296 }
+    $tip = @{
+        '80070070' = 'Espace disque insuffisant : libérer de la place (Maintenance > Nettoyage), puis réessayer.'
+        '80240016' = 'Une autre installation est en cours, ou un redémarrage est en attente : redémarrer le PC, puis réessayer.'
+        '80240020' = 'Cette mise à jour pose une question à l''écran : l''installer depuis Paramètres > Windows Update.'
+        '80072F8F' = 'Connexion sécurisée refusée : vérifier la date et l''heure du PC, puis réessayer.'
+        '80070005' = 'Accès refusé par Windows : redémarrer le PC, puis réessayer ; si l''échec se répète, vérifier l''antivirus.'
+    }
+    # réinitialiser Windows Update n'y changerait rien : redémarrage en attente, réseau, serveur de Microsoft
+    foreach ($c in '80242016', '80242014', '80070BC9', '80070BCA') { $tip[$c] = 'Un redémarrage est en attente : redémarrer le PC, puis réessayer.' }
+    foreach ($c in '8024402C', '80072EE7', '80072EFD', '80072EFE', '80072EE2', '8024401C') { $tip[$c] = 'Serveur de mises à jour injoignable : vérifier la connexion Internet, puis réessayer.' }
+    foreach ($c in '80244022', '8024401F', '80244021', '80244023') { $tip[$c] = 'Serveur de mises à jour indisponible pour le moment : réessayer plus tard.' }
+    $tip = $tip['{0:X8}' -f $Code]
+    if ($tip) { return @{ Kind = 'None'; Tip = $tip } }
+    if ($Tried -contains 'Image') { return @{ Kind = 'Final'; Tip = 'Les réparations possibles ont été faites : réinstaller Windows en gardant fichiers et logiciels (Paramètres > Système > Récupération).' } }
+    if ($Active -or (Test-WuStoreCode $Code) -or $Tried -contains 'Reset') { return @{ Kind = 'Image'; Tip = 'Des fichiers de Windows sont abîmés ou manquants : l''application peut les réparer, puis réessayer.' } }
+    @{ Kind = 'Reset'; Tip = 'L''application peut remettre Windows Update en état, puis réessayer.' }
+}
+'@
+. ([scriptblock]::Create($WuFixLib))
+# erreurs déjà dites par le bandeau « Réparer et réessayer » : pas de second bandeau rouge (Receive-LogQueue)
+$Sync.WuErrOwn = [Collections.ArrayList]::Synchronized([Collections.ArrayList]::new())
 # Bibliothèque Windows Update partagée par le diagnostic, la recherche et l'installation (runspaces séparés) ; accords
 # ($PluralLib) : 32-interface-base.ps1
-$WuLib = $PluralLib + @'
+$WuLib = $PluralLib + "`n" + $WuFixLib + "`n" + @'
 # Avancement réel d'une recherche en arrière-plan, lu par l'interface : étape courante / nombre d'étapes, libellé, et
 # fraction de l'étape (Sub, 0-100) quand elle est mesurable (nombre d'éléments analysés...) ; -1 = étape en cours, durée inconnue
 function Set-JobStep([string]$Key, [int]$Step, [int]$Steps, [string]$Label, [double]$Sub = -1) {
@@ -15,7 +57,7 @@ function Invoke-WuSearch($Searcher, [string]$Criteria, [string]$CancelKey = 'WuC
         $job = $Searcher.BeginSearch($Criteria, [_OlivM.WuSearchCb]::new(), $null)
     } catch { $job = $null }
     if (-not $job) { return $Searcher.Search($Criteria) }
-    $asked = $false; $t0 = [DateTime]::Now; $chk = [DateTime]::Now; $key = $(if ($CancelKey -eq 'WuCancel') { 'Wu' } else { 'Oem' }); $base = $null
+    $asked = $false; $t0 = [DateTime]::Now; $chk = [DateTime]::Now; $key = $(if ($CancelKey -eq 'OemCancelled') { 'Oem' } else { 'Wu' }); $base = $null
     while (-not $job.IsCompleted) {
         if ($Sync[$CancelKey] -and -not $asked) { try { $job.RequestAbort() } catch {}; $asked = $true }
         # recherche longue (plus de 30 s) : Windows Update ne répond qu'une fois libre ; cause affichée si l'agent est occupé
@@ -54,8 +96,10 @@ function Find-Winget {
     $null
 }
 function Get-KB([string]$Title) { if ($Title -match '(KB\d{6,8})') { $Matches[1] } else { '' } }
-# mises à jour en attente hors facultatives (BrowseOnly=1) et préversions (titre) ; Online = $false : cache local uniquement
-function Get-PendingUpdate([bool]$Online) {
+# mises à jour en attente hors facultatives (BrowseOnly=1) et préversions (titre) ; Online = $false : cache local uniquement.
+# $CancelKey : arrêt suivi, WuCancel pour la recherche, Cancel pour une installation (avant : WuCancel partout, « Installer »
+# juste après l'annulation d'une recherche échouait avec « recherche annulée »)
+function Get-PendingUpdate([bool]$Online, [string]$CancelKey = 'WuCancel') {
     $s = New-Object -ComObject Microsoft.Update.Session
     $s.ClientApplicationID = 'Oliv_Maintenance'
     # 1. service retenu par Windows (ServerSelection = ssDefault) : serveur WSUS si la stratégie UseWUServer est active,
@@ -83,11 +127,11 @@ function Get-PendingUpdate([bool]$Online) {
     # étapes : 1 recherche par service (Windows Update ou WSUS, Microsoft Update), puis analyse des résultats de chaque service
     $steps = 2 * $targets.Count; $k = 0
     foreach ($t in $targets) {
-        if ($Sync.WuCancel) { throw 'recherche annulée' }
+        if ($Sync[$CancelKey]) { throw 'recherche annulée' }
         $k++; Set-JobStep 'Wu' $k $steps $(if ($Online) { "recherche sur $($t.Name)" } else { "lecture locale ($($t.Name))" })
         $q = $s.CreateUpdateSearcher(); $q.Online = $Online; $q.ServerSelection = $t.Sel; if ($t.Id) { $q.ServiceID = $t.Id }
-        try { $r = Invoke-WuSearch $q "IsInstalled=0 and IsHidden=0 and Type='Software' and BrowseOnly=0" } catch {
-            if ($Sync.WuCancel) { throw }
+        try { $r = Invoke-WuSearch $q "IsInstalled=0 and IsHidden=0 and Type='Software' and BrowseOnly=0" $CancelKey } catch {
+            if ($Sync[$CancelKey]) { throw }
             $err += "$($t.Name) : $($_.Exception.Message)"
             $k++
             continue
@@ -155,6 +199,110 @@ $res.Stamp = [DateTime]::Now
 if (-not $Sync.WuCancel) { $Sync.WuPending = $res }
 $Sync.WuSearching = $false
 '@
+# mise à jour en échec à réparer : dernier échec de la session, sinon mise à jour en attente déjà en place, sinon échec de
+# l'historique (lu par le diagnostic) ; $null si aucune
+function Get-WuRepairTarget($Last, $Items, [string]$Build, $Hist) {
+    if ($Last) { return $Last }
+    foreach ($x in @($Items)) { if ($x -and (Test-WuBuildReached "$($x.Title)" $Build)) { return @{ Id = "$($x.Id)"; Kb = "$($x.KB)"; Title = "$($x.Title)"; Code = [int64]0; Active = $true } } }
+    if ($Hist -and $Hist.Kb) {
+        $x = @($Items | Where-Object { $_ -and "$($_.KB)" -eq "$($Hist.Kb)" })[0]
+        return @{ Id = $(if ($x) { "$($x.Id)" } else { '' }); Kb = "$($Hist.Kb)"; Title = "$($Hist.Title)"; Code = [int64]$Hist.Code; Active = $false }
+    }
+    $null
+}
+# ligne « Dernière mise à jour en échec » du diagnostic (« 12/12/2026 - KB5143579 - 0x800F081F », titre en 1re ligne d'infobulle)
+function ConvertFrom-WuFailLine([string]$Value, [string]$Tip) {
+    if ($Value -notmatch '(KB\d{6,8})') { return $null }
+    $h = @{ Kb = $Matches[1]; Title = ($Tip -split "`n")[0]; Code = [int64]0 }
+    if ($Value -match '0x([0-9A-Fa-f]{8})') { $h.Code = [Convert]::ToInt64($Matches[1], 16) }
+    $h
+}
+# tâches à lancer et sélection : sans mise à jour connue, réparation seule (une sélection vide installerait tout)
+function Get-WuRepairRun([string]$Kind, $Target) {
+    $r = @{ Ids = @($(if ($Kind -eq 'Image') { 'DismRestore' } else { 'WuReset' })); Sel = @(); Kb = '' }
+    if ($Target -and ($Target.Id -or $Target.Kb)) { $r.Ids += 'WuInstall'; $r.Sel = @(@($Target.Id) | Where-Object { $_ }); $r.Kb = "$($Target.Kb)" }
+    $r
+}
+$WuTried = @{}
+function Get-WuTriedKey($T) { $(if ($T.Kb) { "$($T.Kb)" } else { "$($T.Id)" }) }
+function Get-WuTarget {
+    $l = @($InfoUI.WuHist | Where-Object { $_ -and "$($_.K)" -eq 'Dernière mise à jour en échec' })[0]
+    $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue
+    Get-WuRepairTarget $Sync.WuLastFail $Sync.WuPending.Items ('{0}.{1}' -f $cv.CurrentBuild, $cv.UBR) $(if ($l) { ConvertFrom-WuFailLine "$($l.V)" "$($l.T)" })
+}
+# carte « Mises à jour en échec » et bandeau : même chemin, même confirmation
+function Start-WuRepair {
+    $t = Get-WuTarget; $k = Get-WuRepairKind $(if ($t) { $t.Code } else { 0 }) ([bool]($t -and $t.Active)) @($(if ($t) { $WuTried[(Get-WuTriedKey $t)] }))
+    if ($k.Kind -in 'None', 'Final') { Show-Info $k.Tip; return }
+    $run = Get-WuRepairRun $k.Kind $t; $nm = $(if (-not $t) { '' } elseif ($t.Kb) { "$($t.Kb)" } else { "$($t.Title)" })
+    $msg = $(if ($nm) { "Réparer Windows Update, puis réessayer d'installer $nm ?" } else { 'Réparer Windows Update ?' }) + "`n`n" +
+        $(if ($k.Kind -eq 'Image') { 'Les fichiers de Windows abîmés ou manquants sont remplacés par des fichiers sains de Microsoft (connexion Internet nécessaire).' } else { 'Windows Update est remis à zéro : ses téléchargements sont refaits et l''historique affiché dans Paramètres repart de zéro. Les mises à jour déjà installées ne changent pas.' }) +
+        "`n`nDurée : 10 à 20 minutes, le PC reste utilisable. Un redémarrage peut être nécessaire à la fin."
+    if (-not (Confirm-Action $msg)) { return }
+    $prm = @{ WuRepair = $k.Kind; WuKb = $run.Kb; WuKey = $(if ($t) { Get-WuTriedKey $t } else { '' }) }
+    if (Request-Run @{ Kind = 'Worker'; Ids = $run.Ids; Params = $prm; WuSel = $run.Sel; Label = 'Réparation de Windows Update' }) { $Sync.WuLastFail = $t; Hide-WuFailBanner }
+}
+$WuFailUI = @{ Row = $null }
+function Hide-WuFailBanner { if ($WuFailUI.Row) { [void]$Ui.BgList.Children.Remove($WuFailUI.Row); $WuFailUI.Row = $null; Update-BgBarVisibility } }
+function Show-WuFailBanner($F) {
+    Hide-WuFailBanner
+    if (-not $Ui.BgList -or -not $F) { return }
+    $k = Get-WuRepairKind $F.Code ([bool]$F.Active) @($WuTried[(Get-WuTriedKey $F)])
+    $nr = New-NoticeRow $(if ($F.Active) { 'Warn' } else { 'Err' }) 0xE783 { Hide-WuFailBanner } 'Fermer'
+    if ($k.Kind -in 'Reset', 'Image') { [void](Add-NoticeButton $nr 'Réparer et réessayer' { Start-WuRepair } 'PrimaryBtn') }
+    $WuFailUI.Msg = '{0} : échec (0x{1:X8}) - {2}' -f $F.Title, $(if ([int64]$F.Code -lt 0) { [int64]$F.Code + 4294967296 } else { [int64]$F.Code }), $k.Tip
+    [void](Add-NoticeButton $nr 'Signaler' { Show-ErrorReport "$($WuFailUI.Msg)" } 'ActionBtn' 'Envoyer un rapport de cette erreur pour qu''elle soit corrigée')
+    $nr.Title.Text = $(if ([int]$F.N -gt 1) { "$($F.N) mises à jour non installées, dont {0}" } elseif ($F.Active) { 'Mise à jour {0} déjà en place, reproposée par Windows' } else { 'Mise à jour {0} non installée' }) -f $(if ($F.Kb) { $F.Kb } else { $F.Title })
+    $nr.Sub.Text = $k.Tip; $nr.Row.ToolTip = $WuFailUI.Msg
+    $Ui.BgList.Children.Insert(0, $nr.Row); $WuFailUI.Row = $nr.Row
+    $Ui.BgBar.Visibility = 'Visible'
+}
+# fin d'une exécution avec Windows Update : échec à mémoriser ou réussite. $Installed : bilan par mise à jour ; $Results : bilan
+# par tâche ; $Repair : Reset, Image ou vide ; $Gone : mise à jour plus proposée par Windows. Tried : la réparation a réussi
+# (le nouvel essai, s'il y en avait un, a eu lieu aussi)
+# échec montré quand il y en a plusieurs : le dernier que l'application peut réparer, sinon le dernier (N : leur nombre)
+function Select-WuFail($Fails) {
+    $l = @($Fails); if (-not $l.Count) { return $null }
+    $p = @($l | Where-Object { (Get-WuRepairKind $_.Code ([bool]$_.Active) @()).Kind -in 'Reset', 'Image' })
+    $x = $(if ($p.Count) { $p[-1] } else { $l[-1] }); $x.N = $l.Count; $x
+}
+function Get-WuRunResult($Installed, $Results, [string]$Repair, $Last, [bool]$Gone = $false) {
+    $f = @($Installed | Where-Object { $_ -and -not $_.Ok }); $r = @{ Fail = $null; Tried = ''; Done = $false }
+    if (@($Results | Where-Object { $_ -and $_.Cancel }).Count) { $r.Fail = $(if ($f.Count) { Select-WuFail $f } else { $Last }); return $r }
+    $inst = @($Results | Where-Object { $_ -and $_.Id -eq 'WuInstall' })[0]
+    if ($Repair) {
+        # recherche impossible au nouvel essai (connexion...) : la réparation pourra être refaite
+        # réparation elle-même en échec : pas comptée comme faite (avant : « réinstaller Windows » conseillé après une simple
+        # coupure de la connexion pendant la réparation de l'image)
+        $did = @($Results | Where-Object { $_ -and $_.Id -in 'WuReset', 'DismRestore' })[0]
+        if ($did -and -not $did.Err -and (-not $inst -or -not $inst.Err -or $f.Count)) { $r.Tried = $Repair }
+        # mise à jour ni installée, ni en échec, ni retirée par Windows : pas réparée
+        $none = $inst -and -not $Gone -and -not @($Installed | Where-Object { $_ -and $_.Ok }).Count
+        $ko = @($Results | Where-Object { $_ -and $_.Err }).Count -gt 0
+        if ($f.Count) { $r.Fail = Select-WuFail $f } elseif ($ko -or $none) { $r.Fail = $Last } else { $r.Done = $true }
+        return $r
+    }
+    if ($f.Count) { $r.Fail = Select-WuFail $f }
+    elseif ($Last -and @($Installed | Where-Object { $_ -and $_.Ok -and ($_.Id -eq $Last.Id -or ($Last.Kb -and $_.Kb -eq $Last.Kb)) }).Count) { $r.Done = $true }
+    else { $r.Fail = $Last; $r.Keep = $true }
+    $r
+}
+function Complete-WuRun {
+    $rep = "$($Sync.Params.WuRepair)"
+    $r = Get-WuRunResult $Sync.WuInstalled $Sync.TaskResults $rep $Sync.WuLastFail ([bool]$Sync.WuGone)
+    if ($r.Tried -and $Sync.Params.WuKey) { $WuTried["$($Sync.Params.WuKey)"] = @($WuTried["$($Sync.Params.WuKey)"]) + $r.Tried }
+    # mise à jour installée ou réparée : réparations oubliées (avant : au prochain échec, « réinstaller Windows » d'emblée)
+    if ($r.Done -and $Sync.Params.WuKey) { $WuTried.Remove("$($Sync.Params.WuKey)") }
+    foreach ($x in @($Sync.WuInstalled | Where-Object { $_ -and $_.Ok })) { $WuTried.Remove((Get-WuTriedKey $x)) }
+    $Sync.WuLastFail = $r.Fail
+    # échec d'une installation plus ancienne, sans rapport avec celle-ci : bandeau laissé comme il est
+    if ($r.Keep) { return }
+    if ($r.Fail) { Show-WuFailBanner $r.Fail } else { Hide-WuFailBanner }
+    # réparation seule (aucune mise à jour connue) en échec : bandeau d'erreur habituel
+    $e = @($Sync.TaskResults | Where-Object { $_ -and $_.Err })[0]
+    if ($rep -and -not $r.Fail -and -not $r.Done -and $e) { Show-ErrorBanner "Réparation de Windows Update : $($e.Last)" }
+    if ($r.Done -and $rep) { Show-Toast 'Windows Update réparé' }
+}
 # fichier des durées de recherche (ancienne estimation au temps, v0.99.23 à v0.99.31) : retiré
 try { Remove-Item -LiteralPath (Join-Path (Get-LogPath 'Etat') 'durees-recherche.json') -Force -ErrorAction SilentlyContinue } catch {}
 # 2.0 b36 : avancement de la recherche dans le pied de page, avec les autres opérations (avant : barre dans la carte et
@@ -643,7 +791,10 @@ function Show-WuPending {
         else { Add-StateLine $InfoUI.WuPanel 'Recherche en cours : avancement en bas de la fenêtre' 'MutedBrush'; Update-WuProgress }
         $InfoUI.WuBtn.IsEnabled = $false; $InfoUI.WuAge.Text = ''; return
     }
-    foreach ($it in @($InfoUI.WuHist)) { if ($it) { $hv = Add-KV $InfoUI.WuPanel ("$($it.K)" -replace '^Dernière mise à jour ', 'Dernière ') $it.V $it.B; if ($it.T) { $hv.ToolTip = $it.T } } }
+    foreach ($it in @($InfoUI.WuHist)) { if ($it) { $hv = Add-KV $InfoUI.WuPanel ("$($it.K)" -replace '^Dernière mise à jour ', 'Dernière ') $it.V $it.B; if ($it.T) { $hv.ToolTip = $it.T }; Add-IgnoreMenu $hv $it } }
+    # suspension en cours : signalée par la tuile de la vue d'ensemble, à ignorer ici si elle est voulue
+    $wz = Get-WuPauseItem
+    if ($wz) { Add-IgnoreMenu (Add-KV $InfoUI.WuPanel $wz.K $wz.V $wz.B) $wz }
     if ($w.Error) { Add-StateLine $InfoUI.WuPanel ('Lecture impossible : ' + (Format-ErrorText "$($w.Error)")) 'ErrFgBrush'; $InfoUI.WuBtn.IsEnabled = $false; return }
     $rb = @($w.Reboot | Where-Object { $_ })
     if ($rb.Count) {
@@ -702,6 +853,12 @@ function Show-WuPending {
 # Reprendre : méthode non documentée par Microsoft, état relu ensuite pour vérification)
 $WuPauseKey = 'HKLM\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings'
 $WuPauseNames = 'PauseUpdatesStartTime', 'PauseUpdatesExpiryTime', 'PauseFeatureUpdatesStartTime', 'PauseFeatureUpdatesEndTime', 'PauseQualityUpdatesStartTime', 'PauseQualityUpdatesEndTime'
+function Get-WuPauseItem {
+    $e = Get-WuPauseEnd; if (-not $e) { return }
+    $it = @{ K = 'Mises à jour suspendues'; V = 'jusqu''au {0:dd/MM/yyyy}' -f $e; B = 'WarnFgBrush'; End = $e }
+    Set-DiagIgnoreList @($it) (Get-DiagIgnore)
+    $it
+}
 function Get-WuPauseEnd {
     $v = "$(Get-RegValue $WuPauseKey 'PauseUpdatesExpiryTime')"; if (-not $v) { return $null }
     try { $t = [DateTime]::Parse($v, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal).ToLocalTime() } catch { return $null }

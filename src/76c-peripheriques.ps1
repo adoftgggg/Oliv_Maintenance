@@ -64,12 +64,21 @@ try {
     $r.Radio = [bool](@($all | Where-Object { "$($_.Class)" -eq 'Bluetooth' -and $_.Present -and $_.InstanceId -notmatch '^(BTHENUM|BTHLE|BTHLEDEVICE|BTH|SWD)\\' }).Count)
     foreach ($d in @($all | Where-Object { $_.InstanceId -match '^(BTHENUM|BTHLE)\\DEV_([0-9A-F]{12})' })) {
         $mac = ([regex]::Match($d.InstanceId, 'DEV_([0-9A-F]{12})')).Groups[1].Value
-        if ($seen.ContainsKey($mac)) { continue }; $seen[$mac] = 1
         $bat = $null; $con = $null
         try { $p = Get-PnpDeviceProperty -InstanceId $d.InstanceId -KeyName '{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2' -ErrorAction Stop; if ($null -ne $p.Data -and "$($p.Data)" -ne '') { $bat = [int]$p.Data } } catch { $null = $_ }
         try { $p = Get-PnpDeviceProperty -InstanceId $d.InstanceId -KeyName '{83DA6326-97A6-4088-9453-A1923F573B29} 15' -ErrorAction Stop; if ($null -ne $p.Data) { $con = [bool]$p.Data } } catch { $null = $_ }
         $ct = ''; try { $ct = "$((Get-PnpDeviceProperty -InstanceId $d.InstanceId -KeyName '{8c7ed206-3f8a-4827-b3ab-ae9e1faefc6c} 2' -ErrorAction Stop).Data)" } catch { $null = $_ }
-        $r.Items += @{ Name = "$($d.FriendlyName)"; Mac = $mac; Le = $d.InstanceId -like 'BTHLE*'; Bat = $bat; Con = $con; Ok = "$($d.Status)" -eq 'OK'; Class = "$($d.Class)"; Ct = $ct }
+        # même adresse en Bluetooth classique et basse consommation : un seul élément, complété (avant : le 2e était sauté avec sa
+        # batterie et sa connexion)
+        $s = $seen[$mac]
+        if ($s) { if ($null -eq $s.Bat) { $s.Bat = $bat }; if ($con -eq $true -or $null -eq $s.Con) { $s.Con = $con }; if ("$($d.Status)" -eq 'OK') { $s.Ok = $true }; if (-not $s.Ct) { $s.Ct = $ct }; continue }
+        $r.Items += $seen[$mac] = @{ Name = "$($d.FriendlyName)"; Mac = $mac; Le = $d.InstanceId -like 'BTHLE*'; Bat = $bat; Con = $con; Ok = "$($d.Status)" -eq 'OK'; Class = "$($d.Class)"; Ct = $ct }
+    }
+    # casques : batterie donnée par le service mains libres (BTHENUM\{0000111E...), pas par l'appareil lui-même
+    foreach ($s in @($r.Items | Where-Object { $null -eq $_.Bat -and $_.Con -ne $false })) {
+        foreach ($d in @($all | Where-Object { $_.InstanceId -like 'BTHENUM\{0000111E*' -and $_.InstanceId -like "*$($s.Mac)*" } | Select-Object -First 1)) {
+            try { $p = Get-PnpDeviceProperty -InstanceId $d.InstanceId -KeyName '{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2' -ErrorAction Stop; if ($null -ne $p.Data -and "$($p.Data)" -ne '') { $s.Bat = [int]$p.Data } } catch { $null = $_ }
+        }
     }
 } catch { $r.Error = $_.Exception.Message }
 $Sync.Bt = $r
@@ -176,7 +185,9 @@ try {
             $hits = @(& $find $true | Where-Object { $id = "$($_.Id)".ToLower(); @($macs | Where-Object { $id.EndsWith($_) }).Count })
             # aucune association restante (déjà oubliée, ou nœud Windows resté après l'oubli) : rien à faire, liste relue
             if (-not $hits.Count) { $q.Ok = $true; $q.Msg = 'déjà oublié' }
-            foreach ($d in $hits) { $r = & $await ($d.Pairing.UnpairAsync()) ([Windows.Devices.Enumeration.DeviceUnpairingResult]); $q.Msg = "$($r.Status)"; if ("$($r.Status)" -in 'Unpaired', 'AlreadyUnpaired') { $q.Ok = $true } }
+            # toutes les associations de l'appareil retirées (avant : une seule réussite suffisait à le dire oublié)
+            $q.Ok = $true
+            foreach ($d in $hits) { $r = & $await ($d.Pairing.UnpairAsync()) ([Windows.Devices.Enumeration.DeviceUnpairingResult]); if ("$($r.Status)" -notin 'Unpaired', 'AlreadyUnpaired') { $q.Ok = $false; $q.Msg = "$($r.Status)" } }
         }
     }
 } catch { $q.Msg = $_.Exception.Message }

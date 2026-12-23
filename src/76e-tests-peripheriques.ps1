@@ -315,9 +315,10 @@ function Show-CamTest {
     $h = New-TT 'Caméras'; $h.FontWeight = [Windows.FontWeights]::SemiBold; $h.Margin = New-Thickness 0 0 0 4; [void]$b.Children.Add($h)
     if (-not $cams.Count) { [void]$b.Children.Add((New-TT 'Aucune caméra détectée (débranchée, désactivée dans le BIOS ou interrupteur physique).' 'Warn')) }
     foreach ($c in $cams) { $x = New-TT ('{0}  ·  {1}' -f $c.FriendlyName, $(if ($c.Status -eq 'OK') { 'fonctionne' } elseif ($c.Status -eq 'Error') { 'désactivée ou en erreur' } else { "$($c.Status)" })) $(if ($c.Status -eq 'OK') { '' } else { 'Warn' }); [void]$b.Children.Add($x) }
-    $cs = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam'
+    # compte de la session (l'application peut tourner sous un autre compte administrateur)
+    $cs = "Registry::HKEY_USERS\$UserSid\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam"
     $allow = "$((Get-ItemProperty -LiteralPath $cs -Name Value -ErrorAction SilentlyContinue).Value)"
-    $allowM = "$((Get-ItemProperty -LiteralPath ($cs -replace '^HKCU', 'HKLM') -Name Value -ErrorAction SilentlyContinue).Value)"
+    $allowM = "$((Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam' -Name Value -ErrorAction SilentlyContinue).Value)"
     $h = New-TT 'Autorisation Windows'; $h.FontWeight = [Windows.FontWeights]::SemiBold; $h.Margin = New-Thickness 0 12 0 4; [void]$b.Children.Add($h)
     $ok = $allow -ne 'Deny' -and $allowM -ne 'Deny'
     [void]$b.Children.Add((New-TT $(if ($ok) { 'Accès à la caméra autorisé pour les applications.' } else { 'Accès à la caméra refusé dans Confidentialité : aucune application ne peut l''utiliser.' }) $(if ($ok) { '' } else { 'Warn' })))
@@ -330,7 +331,7 @@ function Show-CamTest {
     }
     $h = New-TT 'Dernières utilisations'; $h.FontWeight = [Windows.FontWeights]::SemiBold; $h.Margin = New-Thickness 0 12 0 4; [void]$b.Children.Add($h)
     if (-not $use.Count) { [void]$b.Children.Add((New-TT 'Aucune utilisation enregistrée.' 'Muted')) }
-    foreach ($u in @($use | Sort-Object At -Descending | Select-Object -First 6)) { [void]$b.Children.Add((New-TT ('{0}  ·  {1:dd/MM/yyyy HH:mm}{2}' -f $u.N, $u.At, $(if ($u.Live) { '  ·  en cours' } else { '' })) $(if ($u.Live) { 'Warn' } else { 'Muted' }))) }
+    foreach ($u in @($use | Sort-Object { $_.At } -Descending | Select-Object -First 6)) { [void]$b.Children.Add((New-TT ('{0}  ·  {1:dd/MM/yyyy HH:mm}{2}' -f $u.N, $u.At, $(if ($u.Live) { '  ·  en cours' } else { '' })) $(if ($u.Live) { 'Warn' } else { 'Muted' }))) }
     $bt = New-Button 'Ouvrir l''application Caméra' 'ActionBtn'; $bt.Margin = New-Thickness 0 14 0 0; $bt.HorizontalAlignment = 'Left'; $bt.Height = 32; $bt.Padding = New-Thickness 14 0 14 0
     $bt.Add_Click({ try { Start-Process 'microsoft.windows.camera:' } catch { Show-Info 'Application Caméra absente : la réinstaller depuis le Microsoft Store.' 'Warn' } })
     [void]$b.Children.Add($bt)

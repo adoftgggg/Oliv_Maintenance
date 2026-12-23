@@ -9,6 +9,7 @@
 //   NetMon : débit TCP par processus (statistiques étendues des connexions TCP IPv4 / IPv6, GetPerTcpConnectionEStats,
 //     collecte activée sur chaque connexion établie) ; UDP non mesuré (pas de statistiques par connexion dans Windows).
 //   DiskMon : activité du disque (compteur « % Idle Time » de PhysicalDisk(_Total), nom anglais : indépendant de la langue).
+//   NetIf : octets reçus et envoyés, vitesse des cartes réseau matérielles seulement (GetIfTable2).
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -224,17 +225,20 @@ public static class NetMon {
                 Array.Clear(rod, 0, ROD_SIZE);
                 int rc = af == 2 ? GetPerTcpConnectionEStats(row, ESTATS_DATA, IntPtr.Zero, 0, 0, IntPtr.Zero, 0, 0, rod, 0, ROD_SIZE)
                                  : GetPerTcp6ConnectionEStats(row, ESTATS_DATA, IntPtr.Zero, 0, 0, IntPtr.Zero, 0, 0, rod, 0, ROD_SIZE);
-                if (rc != 0 || !prev.ContainsKey(key)) {
+                // octets sans valeur (mémoire non initialisée) tant que la collecte n'est pas active : jamais lus (avant : débits de
+                // plusieurs millions de Mbit/s)
+                bool on = IsCollecting(af, row);
+                if (!on || !prev.ContainsKey(key)) {
                     // collecte activée à la première rencontre de la connexion (TCP_ESTATS_DATA_RW_v0.EnableCollection),
                     // seulement si elle est désactivée : une collecte déjà activée par un autre outil n'est ni mémorisée ni
                     // coupée par Reset (revue 1.20.16, I-12)
-                    if (!enabled.Contains(key) && !IsCollecting(af, row)) {
+                    if (!on && !enabled.Contains(key) && !prev.ContainsKey(key)) {
                         byte[] rw = new byte[] { 1 };
-                        if (af == 2) SetPerTcpConnectionEStats(row, ESTATS_DATA, rw, 0, 1, 0); else SetPerTcp6ConnectionEStats(row, ESTATS_DATA, rw, 0, 1, 0);
-                        enabled.Add(key);
+                        int sc = af == 2 ? SetPerTcpConnectionEStats(row, ESTATS_DATA, rw, 0, 1, 0) : SetPerTcp6ConnectionEStats(row, ESTATS_DATA, rw, 0, 1, 0);
+                        if (sc == 0) enabled.Add(key);
                     }
-                    if (rc != 0) { cur[key] = ulong.MaxValue; continue; }
                 }
+                if (rc != 0 || !on) { cur[key] = ulong.MaxValue; continue; }
                 // TCP_ESTATS_DATA_ROD_v0 : DataBytesOut (0), DataSegsOut (8), DataBytesIn (16)
                 ulong total = BitConverter.ToUInt64(rod, 0) + BitConverter.ToUInt64(rod, 16);
                 ulong before;
@@ -246,6 +250,37 @@ public static class NetMon {
         } finally { Marshal.FreeHGlobal(buf); }
         return true;
     }
+}
+// Trafic des cartes réseau matérielles. Une carte virtuelle (VPN, commutateur Hyper-V, pont, WSL) fait passer le même trafic
+// que la carte réelle qui la porte : la compter aussi doublait le débit. Les cartes débranchées gardent leurs octets dans la
+// somme (pas de saut du débit quand une carte se connecte), leur vitesse n'est pas comptée.
+public static class NetIf {
+    [DllImport("iphlpapi.dll")] static extern int GetIfTable2(out IntPtr table);
+    [DllImport("iphlpapi.dll")] static extern void FreeMibTable(IntPtr table);
+    const int ROW = 1352; // MIB_IF_ROW2
+    // { octets reçus, octets envoyés, somme des vitesses en bit/s } ; null si aucune carte matérielle ou en échec
+    public static double[] Physical() {
+        IntPtr t = IntPtr.Zero;
+        try {
+            if (GetIfTable2(out t) != 0 || t == IntPtr.Zero) return null;
+            int n = Marshal.ReadInt32(t), found = 0; double rx = 0, tx = 0, sp = 0;
+            for (int i = 0; i < n; i++) {
+                IntPtr r = new IntPtr(t.ToInt64() + 8 + (long)i * ROW);
+                if (!Counted(Marshal.ReadInt32(r, 1128), Marshal.ReadByte(r, 1152))) continue;
+                found++;
+                rx += (ulong)Marshal.ReadInt64(r, 1208); tx += (ulong)Marshal.ReadInt64(r, 1280);
+                if (Marshal.ReadInt32(r, 1156) != 1) continue;
+                ulong a = (ulong)Marshal.ReadInt64(r, 1192), b = (ulong)Marshal.ReadInt64(r, 1200);
+                if (a == ulong.MaxValue) a = 0; if (b == ulong.MaxValue) b = 0;
+                sp += Math.Max(a, b);
+            }
+            return found == 0 ? null : new double[] { rx, tx, sp };
+        }
+        catch (EntryPointNotFoundException) { return null; }
+        finally { if (t != IntPtr.Zero) FreeMibTable(t); }
+    }
+    // indicateurs : 1 = carte matérielle, 2 = filtre posé sur une carte (même trafic) ; types 24 bouclage, 131 tunnel
+    public static bool Counted(int type, byte flags) { return (flags & 1) != 0 && (flags & 2) == 0 && type != 24 && type != 131; }
 }
 public static class DiskMon {
     [DllImport("pdh.dll", CharSet = CharSet.Unicode)] static extern int PdhOpenQuery(string src, IntPtr user, out IntPtr query);

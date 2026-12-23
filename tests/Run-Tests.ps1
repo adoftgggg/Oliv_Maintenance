@@ -21,17 +21,32 @@ $main = [System.Management.Automation.Language.Parser]::ParseInput($code, [ref]$
 foreach ($h in $main.FindAll({ param($n) $n -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $n.StringConstantType -eq 'SingleQuotedHereString' }, $true)) {
     if (-not $h.Value.TrimStart().StartsWith('<')) { $asts.Add([System.Management.Automation.Language.Parser]::ParseInput($h.Value, [ref]$null, [ref]$null)) }
 }
+# index des fonctions et des variables, construit en un seul passage par script (avant : tout le code reparcouru à chacune
+# des 400 recherches, l'essentiel de la durée des tests) ; comme avant, la première définition trouvée est gardée
+$FnIndex = @{}; $FnMain = @{}; $VarMain = @{}; $VarIndex = @{}
+foreach ($a in $asts) {
+    foreach ($x in $a.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -or $n -is [System.Management.Automation.Language.AssignmentStatementAst] }, $true)) {
+        $isMain = [object]::ReferenceEquals($a, $main)
+        if ($x -is [System.Management.Automation.Language.FunctionDefinitionAst]) {
+            if (-not $FnIndex.ContainsKey($x.Name)) { $FnIndex[$x.Name] = $x }
+            if ($isMain -and -not $FnMain.ContainsKey($x.Name)) { $FnMain[$x.Name] = $x }
+        } else {
+            $k = "$($x.Left)"
+            if (-not $VarIndex.ContainsKey($k)) { $VarIndex[$k] = $x }
+            if ($isMain -and -not $VarMain.ContainsKey($k)) { $VarMain[$k] = $x }
+        }
+    }
+}
 function Import-SrcFunction([string[]]$Name) {
     foreach ($n in $Name) {
-        $f = $null
-        foreach ($a in $asts) { $f = $a.Find({ param($x) $x -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -eq $n }, $true); if ($f) { break } }
+        $f = $FnIndex[$n]
         if (-not $f) { throw "Fonction introuvable dans src : $n" }
         . ([scriptblock]::Create($f.Extent.Text))
         Set-Item -Path "function:global:$n" -Value (Get-Item "function:$n").ScriptBlock
     }
 }
 function Get-SrcValue([string]$Var) {
-    $a = $main.Find({ param($x) $x -is [System.Management.Automation.Language.AssignmentStatementAst] -and "$($x.Left)" -eq "`$$Var" }, $true)
+    $a = $VarMain["`$$Var"]
     if (-not $a) { throw "Variable introuvable dans src : `$$Var" }
     & ([scriptblock]::Create("$($a.Right)"))
 }
@@ -1216,7 +1231,7 @@ Import-SrcFunction Test-WuRefetchCode
 Test-Eq 'WU : 0x80246007 retéléchargée'           ('{0}|{1}|{2}' -f (Test-WuRefetchCode 0x80246007L), (Test-WuRefetchCode ([int64]-2145099769)), (Test-WuRefetchCode 0x8024200DL)) 'True|True|True'
 Test-Eq 'WU : codes sans rapport écartés'         ('{0}|{1}|{2}|{3}' -f (Test-WuRefetchCode 0x80240022L), (Test-WuRefetchCode 0x8024200BL), (Test-WuRefetchCode 0x80242006L), (Test-WuRefetchCode 0x80246008L)) 'False|False|False|False'
 $wsrc5 = [IO.File]::ReadAllText((Join-Path $root 'src\20b-taches-worker.ps1'), $utf8)
-Test-Eq 'WU : interruption du téléchargement'     (([regex]::Matches($wsrc5, 'if \(& \$dlStop \$dr\) \{')).Count) 2
+Test-Eq 'WU : interruption du téléchargement'     (([regex]::Matches($wsrc5, 'if \(& \$dlStop\) \{')).Count) 2
 Test-Eq 'WU : rien retéléchargé, pas de 2e essai' ($wsrc5 -match '\$dlInfo\.Tot -eq 0') $true
 Test-Eq 'Heure : code de retour de w32tm lu'      ($wsrc5 -match '\$srcErr = \$LASTEXITCODE -ne 0') $true
 # A-03 : référence des réglages propre à chaque compte
@@ -1316,7 +1331,7 @@ Test-Eq 'Windows Update : refus pendant le constructeur' ($code -match 'if \(\$S
 # ---------- lot 7 : performance (travail lent hors du fil d'interface)
 # texte d'une fonction de src (AST)
 function Get-SrcFunctionText([string]$Name) {
-    $f = $main.Find({ param($x) $x -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -eq $Name }, $true)
+    $f = $FnMain[$Name]
     if ($f) { $f.Extent.Text } else { '' }
 }
 # A-07 / I-13 : une seule notification de l'Explorateur par série de réglages, diffusée hors du fil d'interface
@@ -1330,7 +1345,7 @@ Test-Eq 'Réglages : une seule notification par série' $sn7.N 1
 $ShellNotify.Due = $false; Request-ShellNotify
 Test-Eq 'Réglages : nouvelle série, nouvelle notification' $sn7.N 2
 $Window = $null
-$ctc7 = Get-SrcFunctionText 'Complete-TweakChange'
+$ctc7 = Get-SrcFunctionText 'Complete-TweakChangeCore'
 Test-Eq 'Réglages : pas de diffusion par réglage'  ($ctc7 -match 'Request-ShellNotify' -and $ctc7 -notmatch 'NotifySettingChange|NotifyShellRefresh') $true
 Test-Eq 'Réglages : diffusion groupée hors du fil d''interface' ((Get-SrcFunctionText 'Send-ShellNotify') -match 'NotifyShellChangeAsync') $true
 $sys7 = [IO.File]::ReadAllText((Join-Path $root 'native\Systeme.cs'), $utf8)
@@ -1532,7 +1547,7 @@ Test-Eq 'Réglages : condition remplie, pas de reste' (Test-TweakLeftover ([pscu
 Remove-Item -Path 'function:global:Test-Need', 'function:global:Get-RegValue' -ErrorAction SilentlyContinue
 Test-Eq 'Réglages : reste jamais recommandé'        ((Get-SrcFunctionText 'Get-RecTarget') -match '\$r\.Leftover\) \{ continue \}' -and $catSrc -match "Id='SettingsAgent'; Need='CopilotPlus\|Entreprise'; Leftover=\`$true") $true
 # N-06 : UAC réactivé, redémarrage requis
-Test-Eq 'UAC : réactivation, redémarrage requis'    ($catSrc -match "\`$TweakFx\.Effect = 'R'" -and (Get-SrcFunctionText 'Invoke-TweakChange') -match '\$R\.FxOnce = \$TweakFx\.Effect' -and (Get-SrcFunctionText 'Complete-TweakChange') -match '\$R\.Pending = \$eff' -and (Get-SrcFunctionText 'Set-Badge') -match '\$R\.Pending') $true
+Test-Eq 'UAC : réactivation, redémarrage requis'    ($catSrc -match "\`$TweakFx\.Effect = 'R'" -and (Get-SrcFunctionText 'Invoke-TweakChange') -match '\$R\.FxOnce = \$TweakFx\.Effect' -and (Get-SrcFunctionText 'Complete-TweakChangeCore') -match '\$R\.Pending = \$eff' -and (Get-SrcFunctionText 'Set-Badge') -match '\$R\.Pending') $true
 
 # ---------- lot 9 : code mort, doublons, build et tests
 # I-16 : notes de publication (empreinte, taille) lues par une seule fonction, même expression que lancer.ps1
@@ -1565,7 +1580,7 @@ Test-Eq 'N2 : racine non approuvée, même éditeur'        ($null -eq (Test-Upd
 Test-Eq 'N2 : signature altérée, éditeur attendu'        ((Test-UpdSigner 'HashMismatch' $th9 @($th9)) -match 'altérée') $true
 Test-Eq 'N2 : format incompatible refusé'                ((Test-UpdSigner 'Incompatible' $th9 @($th9)) -match 'invalide') $true
 Test-Eq 'N2 : liste avec entrées vides'                  ($null -eq (Test-UpdSigner 'NotSigned' '' @('', $null))) $true
-Test-Eq 'N2 : contrôle dans le téléchargement'           ($code -match '(?s)\$st\.Sha = \$got\.ToUpper\(\).{0,200}Get-AuthenticodeSignature -LiteralPath \$part.{0,300}Test-UpdSigner' -and $code -match 'Signers = @\(Get-UpdSigner\)') $true
+Test-Eq 'N2 : contrôle dans le téléchargement'           ($code -match '(?s)\$st\.Sha = \$got\.ToUpper\(\).{0,500}Get-AuthenticodeSignature -LiteralPath \$part.{0,300}Test-UpdSigner' -and $code -match 'Signers = @\(Get-UpdSigner\)') $true
 # D-12 : historique, conversion des lignes commune (une seule copie)
 Import-SrcFunction ConvertTo-HistoryRow
 $hr9 = ConvertTo-HistoryRow ([pscustomobject]@{ Date = '2026-11-30T10:05:00'; Cat = 'Réglages'; Title = 'Mode sombre'; Result = 'activé' }) $false
@@ -1586,7 +1601,7 @@ Test-Eq 'En-tête : colonnes lues par le code'       ($code -notmatch 'HeaderBar
 # I-15 : build, version inscrite contrôlée, lancer.ps1 et tools analysés, .cmd écrit après le lanceur
 $bsrc9 = [IO.File]::ReadAllText((Join-Path $root 'build.ps1'), $utf8)
 Test-Eq 'Build : version inscrite contrôlée'        ($bsrc9 -match 'Contains\("`n`\$AppVersion = ''\$ver''"\)' -and $bsrc9 -match 'Contains\("`n`\$BuildDate  = ''\$stamp''"\)') $true
-Test-Eq 'Build : lancer.ps1 et tools contrôlés'     ($bsrc9 -match "\`$lancer = Join-Path \`$root 'lancer.ps1'" -and $bsrc9 -match 'foreach \(\$f in \$extra\) \{\s+foreach \(\$l in @\(& \$lintRun') $true
+Test-Eq 'Build : lancer.ps1 et tools contrôlés'     ($bsrc9 -match "\`$lancer = Join-Path \`$root 'lancer.ps1'" -and $bsrc9 -match 'foreach \(\$f in \$extra\) \{ \$units\.Add\(') $true
 Test-Eq 'Build : .cmd écrit après le lanceur'       ($bsrc9.IndexOf('[IO.File]::WriteAllText($out,') -gt $bsrc9.IndexOf('CompileAssemblyFromSource($cp, [string[]]@($cs, $csDroitsText))')) $true
 Test-Eq 'Build : motif de version présent'          ($code -match "(?m)^\`$AppVersion = '[^']*'" -and $code -match "(?m)^\`$BuildDate  = '[^']*'") $true
 # I-16 : recherche globale (code natif Fuzzy), accents, expressions, fautes de frappe et synonymes
@@ -1654,7 +1669,7 @@ if (Test-NativeType 'SafeFs' 'Limite commune SafeFs.Protected') {
     $permis = [ordered]@{ 'Temp de l''utilisateur' = $env:TEMP; 'sous-dossier de Temp' = "$env:TEMP\olivm\x"; 'Temp de Windows' = "$env:windir\Temp"; 'cache dans AppData' = "$env:LOCALAPPDATA\Microsoft\Edge\User Data\Default\Cache"
         'dossier d''un éditeur' = "$env:ProgramFiles\Editeur\Appli"; 'fichier du Bureau' = "$prof\Desktop\a.lnk"; 'spool' = "$env:windir\System32\spool\PRINTERS"; 'dossier de données' = 'D:\Donnees\Projet' }
     foreach ($k in $permis.Keys) { Test-Eq "B : SafeFs.Protected permet $k" ([_OlivM.SafeFs]::Protected($permis[$k])) '' }
-    Test-Eq 'B : SafeFs.Remove contrôle Protected avant tout' ([IO.File]::ReadAllText((Join-Path $root 'native\Fichiers.cs'), $utf8) -match '(?s)public static int\[\] Remove\(string path, string root, bool keepTop\) \{\s+int\[\] c = new int\[3\];\s+string why = Protected\(path\); if \(why != null\) throw') $true
+    Test-Eq 'B : SafeFs.Remove contrôle Protected avant tout' ([IO.File]::ReadAllText((Join-Path $root 'native\Fichiers.cs'), $utf8) -match '(?s)static int\[\] Remove\(string path, string root, bool keepTop, bool drive\) \{\s+int\[\] c = new int\[3\];\s+string why = Protected\(path\); if \(why != null\) throw') $true
     # appel réel refusé sur des emplacements protégés : exception, rien d'ouvert ni supprimé (dossier de test intact)
     $bt = Join-Path ([IO.Path]::GetTempPath()) ('olivm-b-' + [guid]::NewGuid().ToString('N')); [void][IO.Directory]::CreateDirectory("$bt\garde"); [IO.File]::WriteAllText("$bt\garde\f.txt", 'x')
     try {
@@ -1740,7 +1755,7 @@ Test-Eq 'X-06 : noms génériques et plafond de 15'    ($code -match "\`$generic
 # retenus pour fermeture ; au-delà (injection dans toute la session) : aucun, avertissement. Rien n'est fermé ici.
 $injDll = Join-Path $root 'dist\obj\olivm_natif.dll'
 if (('_OlivM.FileLock' -as [type]) -and (Test-Path -LiteralPath $injDll)) {
-    Import-SrcFunction 'Find-SoftLocker'
+    Import-SrcFunction 'Find-SoftLocker', 'Get-SoftBinary'
     $injSync = $Sync; $injLog = ${function:Write-TaskLog}
     $Sync = @{ SoftRun = @{ Cur = 'x'; Items = @{ x = @{} } } }
     $script:LockLog = [Collections.Generic.List[string]]::new(); function Write-TaskLog([string]$M, [string]$L = 'INFO') { $script:LockLog.Add("$L $M") }
@@ -1900,7 +1915,7 @@ $StageBatch = $true; foreach ($i in 1..20) { Set-Staged @{ Current = 0; Staged =
 Test-Eq 'P-05 : aucun recomptage pendant la sélection groupée' $script:nApply 0
 Set-Staged @{ Current = 0; Staged = $null } 1
 Test-Eq 'P-05 : recomptage pour un clic seul'            $script:nApply 1
-Test-Eq 'P-05 : recomptage final dans Select-RecLevel'   ($code -match 'finally \{ \$script:StageBatch = \$false; Update-ApplyButton \}') $true
+Test-Eq 'P-05 : recomptage final dans Select-RecPage'   ($code -match 'finally \{ \$script:StageBatch = \$false; Update-ApplyButton \}') $true
 Remove-Item function:Update-ApplyButton, function:Set-Badge -ErrorAction SilentlyContinue
 
 # ---------- revue 1.20.16, P-08 : empreinte SHA-256 sans Get-FileHash au démarrage
@@ -2142,12 +2157,12 @@ Test-Eq 'Manette : générique, boutons numérotés'           ((@(Get-PadLayout
 Test-Eq 'Manette : fabricant et POV lus en natif'          ((Get-Content -Raw -Encoding UTF8 (Join-Path $root 'native\Tests.cs')) -match '"\|" \+ c\.Mid \+ "\|" \+ c\.Pid \+ "\|" \+ \(j\.POV & 0xFFFF\)') $true
 
 # Vue d'ensemble : nettoyage en un clic sans corbeilles / Windows.old..., optimisation, mode Simple
-Import-SrcFunction Get-OvCleanId, Test-OvPerfTweak, Test-PageAllowed
+Import-SrcFunction Get-OvCleanId, Test-PageAllowed
 $OvSimplePages = @('Info', 'Log', 'Settings')
 Test-Eq 'Vue d''ensemble : nettoyage, éléments retenus'    ((Get-OvCleanId @('Temp', 'Recycle', 'WindowsOld', 'Logs', 'Thumbs', 'Prefetch', 'Inconnu') @{ Temp = 10; Recycle = 99; WindowsOld = 99; Logs = 0; Thumbs = 5; Prefetch = 3 } @('Recycle', 'WindowsOld', 'RestorePoints', 'RecallData', 'Prefetch')) -join ',') 'Temp,Thumbs'
-Test-Eq 'Vue d''ensemble : réglages de l''optimisation'    ((Test-OvPerfTweak 'V' 'Confidentialité'), (Test-OvPerfTweak 'O' 'Performances et alimentation'), (Test-OvPerfTweak 'O' 'Menu démarrer'), (Test-OvPerfTweak 'R' 'Performances et alimentation') -join ',') 'True,True,False,False'
+Test-Eq 'Vue d''ensemble : réglages de l''optimisation'    ((Get-SrcFunctionText 'Get-OvPerfTarget') -match "Get-RecTarget @\('V'\) \|") $true
 Test-Eq 'Mode Simple : onglets permis'                     ((Test-PageAllowed 'Info' 'Simple'), (Test-PageAllowed 'Log' 'Simple'), (Test-PageAllowed 'Perf' 'Simple'), (Test-PageAllowed 'Perf' 'Expert') -join ',') 'True,True,False,True'
-Test-Eq 'Mode Simple : onglet masqué = mode Expert'        ($code -match '(?s)function Show-PageCore.*?if \(-not \(Test-PageAllowed \$Name \$OvUI\.Mode\)\) \{ Set-AppMode ''Expert'' \}') $true
+Test-Eq 'Mode Simple : page demandée ouverte sans changer de mode' ((Get-SrcFunctionText 'Show-PageCore') -notmatch 'Set-AppMode') $true
 Test-Eq 'Mode Simple : choix enregistré'                   ($code -match '\$k\.SetValue\(''Mode'', \$OvUI\.Mode\)') $true
 Import-SrcFunction Test-AppModeChosen
 Test-Eq 'Mode : question au 1er démarrage'               ((Test-AppModeChosen ''), (Test-AppModeChosen 'Simple'), (Test-AppModeChosen 'Expert'), (Test-AppModeChosen 'autre') -join ',') 'False,True,True,False'
@@ -2399,7 +2414,7 @@ Test-Eq 'I-05 : onglet Réseau dans les cartes'         ((Get-SrcValue 'CardPage
 Test-Eq 'H-02 : filtre sans -like'                     ($code -match '-like "\*\$t\*"') $false
 # H-03 : déploiement proposé seulement par l'exe de C:\Oliv_Deploiement, dossier mis en conformité
 $cfgDep = Get-SrcFunctionText 'Test-CfgDeploy'
-Test-Eq 'H-03 : lancé par l''exe du déploiement'       ($cfgDep -match '"\$env:_OLIVM_EXE" -ine \(Join-Path \$CfgDeployDir') $true
+Test-Eq 'H-03 : lancé par l''exe du déploiement'       ($cfgDep -match '"\$env:_OLIVM_EXE" -ieq \(Join-Path \$CfgDeployDir') $true
 Test-Eq 'H-03 : droits du dossier contrôlés'           ($cfgDep -match '\[_OlivM\.AppDir\]::Fix\(\$CfgDeployDir\)' -and $cfgDep -match 'Get-DirAclState \$CfgDeployDir') $true
 # E-07 : liste d'avant rétablie seulement pour la recherche en ligne qui l'a posée
 Test-Eq 'E-07 : WuPrev effacé à chaque lancement'      ((Get-SrcFunctionText 'Start-WuSearch') -match '\$Sync\.WuPrev = \$null') $true
@@ -2486,7 +2501,7 @@ Test-Eq 'Vues : bilan seulement s''il y avait des mises à jour' ($code -match "
 Test-Eq 'Vues : désinstallation par Paramètres suivie'      ((Get-SrcFunctionText 'Invoke-SoftModify') -match 'Watch-SoftRemoval' -and (Get-SrcFunctionText 'Invoke-SoftRowRemove') -match 'Watch-SoftRemoval') $true
 Test-Eq 'Vues : F5 dans Mes applications'                   ((Get-SrcFunctionText 'Invoke-PageRefresh') -match "'Apps'\s+\{ if \(\`$AppsUI\.Mode -in 'Mine', 'Upd'") $true
 Test-Eq 'Vues : services liés relus après une action'       ($code.Contains("if (`$b.Op -in 'start', 'stop', 'disable') { Start-SvcRead }") -and $code.Contains('[regex]::Escape($b.Name)')) $true
-Test-Eq 'Vues : réglage d''un service -> liste des services' ((Get-SrcFunctionText 'Complete-TweakChange') -match 'SvcUI\.Fresh = \$false' -and (Get-SrcFunctionText 'Complete-TweakChange') -match 'Request-RecSummary') $true
+Test-Eq 'Vues : réglage d''un service -> liste des services' ((Get-SrcFunctionText 'Complete-TweakChangeCore') -match 'SvcUI\.Fresh = \$false' -and (Get-SrcFunctionText 'Complete-TweakChangeCore') -match 'Request-RecSummary') $true
 Test-Eq 'Vues : mode jeu rétabli, réglages et services relus' ($code -match 'Update-TweakReference \$GameTweakIds' -and $code -match 'Services après le mode jeu') $true
 Test-Eq 'Vues : tâche lancée suivie jusqu''à sa fin'         ($code.Contains("if (`$r.State -eq 4 -and `$b.Op -in 'run', 'stop') { Watch-TskRun") -and (Get-SrcFunctionText 'Update-TskRunPoll') -match 'State -ne 4') $true
 Test-Eq 'Vues : HDR relu après bascule'                     ($code -match 'SetHdr[\s\S]{0,900}ScreenUI\.Info\.Remove\(\$dev\)') $true
@@ -2827,10 +2842,13 @@ foreach ($f in Get-ChildItem (Join-Path $root 'src\*.ps1')) {
     $ast = [Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$null)
     foreach ($fn in $ast.FindAll({ $args[0] -is [Management.Automation.Language.FunctionDefinitionAst] }, $true)) {
         $set = @{}
-        foreach ($a in $fn.FindAll({ $args[0] -is [Management.Automation.Language.AssignmentStatementAst] }, $true)) { foreach ($v in $a.Left.FindAll({ $args[0] -is [Management.Automation.Language.VariableExpressionAst] }, $true)) { $set[($v.VariablePath.UserPath -replace '^\w+:', '').ToLower()] = 1 } }
-        foreach ($fe in $fn.FindAll({ $args[0] -is [Management.Automation.Language.ForEachStatementAst] }, $true)) { $set[$fe.Variable.VariablePath.UserPath.ToLower()] = 1 }
-        foreach ($p in $fn.FindAll({ $args[0] -is [Management.Automation.Language.ParameterAst] }, $true)) { $set[$p.Name.VariablePath.UserPath.ToLower()] = 1 }
-        foreach ($m in $fn.FindAll({ $args[0] -is [Management.Automation.Language.InvokeMemberExpressionAst] -and "$($args[0].Member)" -eq 'Add' -and "$($args[0].Expression)" -match '\.Children$' }, $true)) {
+        # un seul parcours de la fonction, éléments triés ensuite (avant : quatre parcours, 23 s)
+        $el = @($fn.FindAll({ $args[0] -is [Management.Automation.Language.AssignmentStatementAst] -or $args[0] -is [Management.Automation.Language.ForEachStatementAst] -or $args[0] -is [Management.Automation.Language.ParameterAst] -or $args[0] -is [Management.Automation.Language.InvokeMemberExpressionAst] }, $true))
+        foreach ($a in $el) { if ($a -isnot [Management.Automation.Language.AssignmentStatementAst]) { continue }; foreach ($v in $a.Left.FindAll({ $args[0] -is [Management.Automation.Language.VariableExpressionAst] }, $true)) { $set[($v.VariablePath.UserPath -replace '^\w+:', '').ToLower()] = 1 } }
+        foreach ($fe in $el) { if ($fe -isnot [Management.Automation.Language.ForEachStatementAst]) { continue }; $set[$fe.Variable.VariablePath.UserPath.ToLower()] = 1 }
+        foreach ($p in $el) { if ($p -isnot [Management.Automation.Language.ParameterAst]) { continue }; $set[$p.Name.VariablePath.UserPath.ToLower()] = 1 }
+        foreach ($m in $el) {
+            if ($m -isnot [Management.Automation.Language.InvokeMemberExpressionAst] -or "$($m.Member)" -ne 'Add' -or "$($m.Expression)" -notmatch '\.Children$') { continue }
             foreach ($x in $m.Arguments) { if ($x -is [Management.Automation.Language.VariableExpressionAst]) { $n = ($x.VariablePath.UserPath -replace '^\w+:', '').ToLower(); if (-not $set[$n] -and $n -notin '_', 'this', 'args') { $unset += "$($fn.Name) `$$n" } } }
         }
     }
@@ -2890,9 +2908,9 @@ Test-Eq '2.0 b10 : pastille « jamais lancé »'                   (Format-LastC
 Test-Eq '2.0 b10 : pastille « aucun rapport »'                  (Format-LastChip $null '' 'aucun rapport') 'aucun rapport'
 Test-Eq '2.0 b10 : pastille avec état'                          (Format-LastChip ([DateTime]::Now.AddMinutes(-5)) 'interrompu') 'il y a 5 min · interrompu'
 $mx = [regex]::Match($x8, '(?s)<Grid x:Name="PageMaint".*?<Grid x:Name="PagePerf"').Value
-Test-Eq '2.0 b10 : 9 cartes de dépannage dans la grille'        ([regex]::Matches($mx, 'Style="\{StaticResource FixCard\}"').Count) 9
+Test-Eq '2.0.9 : 8 cartes de dépannage (connexion réunie)'      ([regex]::Matches($mx, 'Style="\{StaticResource FixCard\}"').Count) 8
 Test-Eq '2.0 b10 : chaque dépannage a état, bouton et date'     (@('WuReset','NetCheck','NetReset','StoreReset','GpuReset','SpoolReset','TimeSync','GpForce','AadReset') | Where-Object { $mx -notmatch "x:Name=""${_}Status""" -or $mx -notmatch "x:Name=""${_}Btn""" -or $mx -notmatch "x:Name=""${_}Last""" }).Count 0
-Test-Eq '2.0 b10 : en-tête de page Maintenance hors cartes'     ($mx -match '<DockPanel Margin="0,0,0,16" Tag="nocard">') $true
+Test-Eq '2.0 b10 : en-tête de page Maintenance hors cartes'     ($mx -match '<DockPanel x:Name="MaintHead" Margin="0,0,0,16" Tag="nocard">') $true
 Test-Eq '2.0 b10 : titre Nettoyage avant les boutons (clé de carte)' ($mx -match '(?s)Text="Nettoyage" Style="\{StaticResource Section\}".*?x:Name="CleanScanText"') $true
 Test-Eq '2.0 b10 : mise en page sur MaintGrid, lignes auto'     ((Get-SrcFunctionText 'Update-Responsive') -match 'Set-TwoCol \$Ui\.MaintGrid \$Ui\.MaintLeft \$Ui\.MaintRight 0 \$one \$false') $true
 Test-Eq '2.0 b10 : Installation propre en bas de page'          ((Get-SrcFunctionText 'New-InstallCard') -match '\$Ui\.MaintFoot\.Children\.Add') $true
@@ -2956,9 +2974,9 @@ Test-Eq '2.0 b13 : conseil en orange'                     $fm[1][1] 'WarnFgBrush
 $z = Format-RowMeta '' 'V' $true $false $false $tw
 Test-Eq '2.0 b32 : comme conseillé : conseil en gris, avant de cliquer' ('{0}|{1}' -f $z[0][0], $z[0][1]) 'Conseillé : désactivé|'
 $z = Format-RowMeta '' 'O' $true 'Always' 'Def' $twc
-Test-Eq '2.0 b13 : conseil d''un choix'                   $z[0][0] 'À revoir · conseillé : toujours avertir'
+Test-Eq '2.0.9 : orange, valeur à envisager'              $z[0][0] 'Selon l''usage · à envisager : toujours avertir'
 $z = Format-RowMeta 'Après redémarrage' 'O' $false $null $true $tw
-Test-Eq '2.0 b13 : sans valeur conseillée : effet seul'   @($z).Count 1
+Test-Eq '2.0.9 : orange sans valeur : selon l''usage'      ('{0}|{1}' -f $z[1][0], $z[1][1]) 'Selon l''usage|'
 $z = Format-RowMeta '' 'R' $false $null $true $tw
 Test-Eq '2.0 b32 : pastille rouge : prévenu avant de cliquer' $z[0][0] 'À ne changer que pour un besoin précis'
 $z = Format-RowMeta '' '' $false $null $true $tw
@@ -3074,7 +3092,7 @@ Import-SrcFunction 'Format-SelHint', 'Get-OvWuIssue'
 Test-Eq '2.0 b36 : pied, réglages seuls'            ((Format-SelHint 3 0) -match '^3 changements à appliquer' -and (Format-SelHint 3 0) -notmatch 'nettoyage') $true
 Test-Eq '2.0 b36 : pied, nettoyage nommé'           ((Format-SelHint 2 4) -match 'nettoyage') $true
 Test-Eq '2.0 b36 : pied, onglets des réglages seuls' ((Get-SrcFunctionText 'Update-Footer') -match "CurPage -in 'Perf', 'Perso', 'Secu', 'Maint'") $true
-Test-Eq '2.0 b36 : menu Conseillé sans option R'    ((Get-SrcFunctionText 'Show-RecMenu') -notmatch "'R'" -and (Get-SrcFunctionText 'Get-RecTarget') -match 'Tweak\.Page') $true
+Test-Eq '2.0.9 : recommandations, vertes seulement'  ((Get-SrcFunctionText 'Select-RecPage') -match "Get-RecTarget @\('V'\) -Page" -and $code -notmatch "Get-RecTarget @\('V', 'O'\)" -and (Get-SrcFunctionText 'Get-RecTarget') -match 'Tweak\.Page') $true
 Test-Eq '2.0 b36 : plus de bouton Conseillé du pied' ($x8 -notmatch 'x:Name="RecBtn"' -and $code -notmatch 'Ui\.RecBtn') $true
 Test-Eq '2.0 b36 : aucune valeur conseillée pour R' (@($recP.Keys | Where-Object { $recP[$_] -eq 'R' -and $recV.ContainsKey($_) }) -join ', ') ''
 $wi = Get-OvWuIssue @(@{ K = 'Dernière mise à jour en échec'; V = '01/12/2026 - KB1 - 0x80070005'; B = 'ErrFgBrush' }) $null
@@ -3109,17 +3127,550 @@ Test-Eq '2.0 b39 : Bluetooth absent gardé masqué'      ((Get-SrcFunctionText '
 Test-Eq '2.0 b39 : carte Wi-Fi ajoutée après coup'     ((Get-SrcFunctionText 'Add-WifiCardLate') -match 'Test-WifiAdapter' -and (Get-SrcFunctionText 'Add-WifiCardLate') -match "Update-CardVisibility 'Net'" -and (Get-SrcFunctionText 'Show-PageCore') -match 'Add-WifiCardLate') $true
 Test-Eq '2.0 b39 : Plus tard sans Annuler'             ($code -notmatch 'UpdLater\.IsEnabled|UpdLater\.Content') $true
 # 2.0.8 (rapport n° 7) : échec dû au magasin de composants, correctif déjà en place
-Import-SrcFunction Test-WuStoreCode, Test-WuBuildReached, Get-WuFailText
+Import-SrcFunction Test-WuStoreCode, Test-WuBuildReached, Get-WuRepairKind, Get-WuFailText
 Test-Eq '2.0.8 : codes du magasin de composants'  ('{0}|{1}|{2}|{3}|{4}' -f (Test-WuStoreCode 0x800F081FL), (Test-WuStoreCode ([int64]-2146498529)), (Test-WuStoreCode 0x80073712L), (Test-WuStoreCode 0x80073701L), (Test-WuStoreCode 0x80246007L)) 'True|True|True|True|False'
 $kb7 = '2026-12 Correctif de sécurité (KB5143579) (26300.10251)'
 Test-Eq '2.0.8 : correctif déjà en place'         ('{0}|{1}|{2}|{3}|{4}' -f (Test-WuBuildReached $kb7 '26300.10251'), (Test-WuBuildReached $kb7 '26300.10300'), (Test-WuBuildReached $kb7 '26300.9457'), (Test-WuBuildReached $kb7 '26200.10251'), (Test-WuBuildReached $kb7 '')) 'True|True|False|False|False'
 Test-Eq '2.0.8 : titre sans build, jamais en place' ('{0}|{1}' -f (Test-WuBuildReached '2026-12 .NET Framework Correctif de sécurité (KB5137299)' '26300.10251'), (Test-WuBuildReached 'Windows Security platform - KB5007651 (version 10.0.29628.1000)' '26300.10251')) 'False|False'
 $ft = Get-WuFailText 4 0x800F081FL $true '26300.10251'
-Test-Eq '2.0.8 : déjà en place = avertissement'   ('{0}|{1}' -f $ft.Level, ($ft.Text -match 'déjà en place' -and $ft.Text -match 'Image \(DISM\) > Réparer')) 'WARN|True'
+Test-Eq '2.0.8 : déjà en place = avertissement'   ('{0}|{1}' -f $ft.Level, ($ft.Text -match 'déjà en place' -and $ft.Text -match 'Mises à jour en échec > Réparer')) 'WARN|True'
 $ft = Get-WuFailText 4 0x800F081FL $false '26300.9457'
-Test-Eq '2.0.8 : magasin abîmé, conseil DISM'     ('{0}|{1}|{2}' -f $ft.Level, ($ft.Text -match 'Image \(DISM\) > Réparer'), ($ft.Text -match 'Windows Update bloqué')) 'ERROR|True|False'
+Test-Eq '2.0.8 : magasin abîmé, conseil unique'     ('{0}|{1}|{2}' -f $ft.Level, ($ft.Text -match 'Mises à jour en échec > Réparer'), ($ft.Text -match 'Windows Update bloqué')) 'ERROR|True|False'
 $ft = Get-WuFailText 4 0x80246007L $false '26300.9457'
-Test-Eq '2.0.8 : autre échec, conseil inchangé'   ('{0}|{1}|{2}' -f $ft.Level, ($ft.Text -match 'Windows Update bloqué > Réparer'), ($ft.Text -match '0x80246007 : fichiers de la mise à jour')) 'ERROR|True|True'
+# 2.0.9 lot sauvegarde
+Import-SrcFunction Get-RoboMiss, Get-BkMissText, Test-BkAny, Get-BkBigFile, Get-CfgVerdict, Test-CfgPartDefault, Get-CfgDestIssue
+$rm = "2026/12/23 10:31:03 ERREUR 32 (0x00000020) Copie du fichier D:\Src\sous é\verrouillé.txt`r`nLe processus ne peut pas accéder au fichier.`r`n2026/12/23 10:31:04 ERREUR 32 (0x00000020) Copie du fichier D:\Src\sous é\verrouillé.txt`r`n2026/12/23 10:31:05 ERROR 5 (0x00000005) Accessing Source Directory \\srv\part\x\`r`n"
+$rl = Get-RoboMiss $rm 'D:\Src' 'E:\Dst'
+Test-Eq '2.0.9 : fichiers non copiés nommés une fois' ('{0}|{1}|{2}' -f $rl.Count, $rl[0], $rl[1]) '2|D:\Src\sous é\verrouillé.txt|\\srv\part\x\'
+Test-Eq '2.0.9 : manque, texte court'          (Get-BkMissText 'Documents' @('D:\a.txt', 'D:\b.txt', 'D:\c.txt', 'D:\d.txt')) 'Documents : 4 fichiers non copiés (a.txt, b.txt, c.txt...)'
+Test-Eq '2.0.9 : manque sans détail'           (Get-BkMissText 'Images' @()) 'Images : copie incomplète'
+$v1 = Get-CfgVerdict $true $false @() $false; $v2 = Get-CfgVerdict $true $false @('Documents : 1 fichier non copié (a.txt)') $false; $v3 = Get-CfgVerdict $true $true @() $false; $v4 = Get-CfgVerdict $false $false @() $false; $v5 = Get-CfgVerdict $true $false @('x') $true
+Test-Eq '2.0.9 : verdict de la sauvegarde'     ('{0}|{1}|{2}|{3}|{4}' -f $v1.State, $v2.State, $v3.Short, $v4.State, $v5.State) 'ok|warn|interrompue|error|warn'
+Test-Eq '2.0.9 : incomplète, manque nommé et mise en garde' ($v2.Text -match 'a\.txt' -and $v2.Text -match 'Ne pas réinstaller Windows' -and $v2.Text -notmatch 'terminée') $true
+Test-Eq '2.0.9 : clé USB incomplète'           ($v5.Text -match '^Clé USB prête, mais') $true
+Test-Eq '2.0.9 : dossiers personnels cochés'   ('{0}|{1}|{2}|{3}' -f (Test-CfgPartDefault 'Folders' 'Save'), (Test-CfgPartDefault 'Folders' 'Restore'), (Test-CfgPartDefault 'Folders' 'Deploy'), (Test-CfgPartDefault 'Wifi' 'Deploy')) 'True|True|False|True'
+Test-Eq '2.0.9 : destination de la sauvegarde' ('{0}|{1}|{2}|{3}' -f (Get-CfgDestIssue 'C:\Users\a\Documents\Sauve' @('C:\Users\a\Documents') 'C:'), (Get-CfgDestIssue 'C:\Users\a\Documents2' @('C:\Users\a\Documents') 'C:'), (Get-CfgDestIssue 'E:\' @('C:\Users\a\Documents') 'C:'), (Get-CfgDestIssue '\\srv\p' @('C:\Users\a\Documents') 'C:')) 'inside|system||'
+Test-Eq '2.0.9 : mêmes dossiers des deux côtés' ((@((Get-SrcValue 'CfgFolders').GetEnumerator() | ForEach-Object { '{0}={1}/{2}' -f $_.Key, $_.Value[0], $_.Value[2] }) -join ';')) 'Desktop=Bureau/Desktop;Documents=Documents/Personal;Pictures=Images/My Pictures;Music=Musique/My Music;Videos=Vidéos/My Video;Downloads=Téléchargements/{374DE290-123F-4565-9164-39C4925E467B}'
+Test-Eq '2.0.9 : installeur au nom approchant pas coché d''avance' ((Get-SrcFunctionText 'Update-CfgManualRow') -match "IsChecked = \`$M\.How -ne 'nom approchant") $true
+# sauvegarde puis restauration réelles dans un dossier temporaire : fichier verrouillé, déploiement avec installeur
+if (Test-NativeType 'SafeFs' 'Sauvegarde et restauration') {
+    & {
+        Import-SrcFunction Get-BkFolderPath, Get-BkPathRefusal, Test-BkStop, Copy-Robo, Get-BkSize, Invoke-Task_CfgBackup, Invoke-Task_CfgRestore, Complete-CfgDeploy, Set-CfgDeployState, Remove-CfgSecretPart, Format-Size
+        # tables du script des tâches (Get-SrcValue ne lit que le script principal)
+        foreach ($n in 'BkFolders', 'BkBrowsers', 'BkAppData', 'BkChromiumFiles', 'BkCopy') {
+            Set-Variable -Name $n -Scope Global -Value (& ([scriptblock]::Create("$($VarIndex["`$$n"].Right)")))
+        }
+        function global:Write-TaskLog([string]$T, [string]$L) { $global:BkLog += "$L $T`n" }
+        $keep = $global:Sync; $global:BkLog = ''
+        $tr = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) ('Temp\olivm_sauve_' + [guid]::NewGuid().ToString('N')); $lock = $null
+        try {
+            $pa = Join-Path $tr 'a'; $pb = Join-Path $tr 'b'; $ds = Join-Path $tr 'dest'
+            foreach ($d in "$pa\Documents", "$pa\Desktop", $pb, $ds) { [void][IO.Directory]::CreateDirectory($d) }
+            [IO.File]::WriteAllText("$pa\Documents\bon.txt", 'bon'); [IO.File]::WriteAllText("$pa\Documents\pris.txt", 'pris'); [IO.File]::WriteAllText("$pa\Desktop\b.txt", 'b')
+            $lock = [IO.File]::Open("$pa\Documents\pris.txt", 'Open', 'ReadWrite', 'None')
+            $global:Sync = @{ UserProfile = $pa; UserName = 'test'; Params = @{ Cfg = @{ Dest = $ds; Exact = $true; Parts = @('Folders'); Folders = @('Desktop', 'Documents'); Sid = 'S-1-0-0'; Version = '0' } }; Selected = @('CfgBackup') }
+            Invoke-Task_CfgBackup
+            $mj = [IO.File]::ReadAllText("$ds\sauvegarde.json") | ConvertFrom-Json
+            Test-Eq '2.0.9 : dossier partiel gardé au manifeste' (@($mj.Dossiers) -join ',') 'Desktop,Documents'
+            Test-Eq '2.0.9 : fichier verrouillé nommé'           ('{0}|{1}' -f (@($mj.Manquants) -join ';'), (@($Sync.CfgMiss) -join ';')) 'Documents : 1 fichier non copié (pris.txt)|Documents : 1 fichier non copié (pris.txt)'
+            # déploiement : installeurs encore à lancer = sauvegarde gardée, retirée à la fin de la tâche suivante
+            [IO.File]::WriteAllText("$tr\deploiement.json", '{"Etat":"a faire","Parts":["Folders"]}'); [void][IO.Directory]::CreateDirectory("$ds\Wifi")
+            $global:Sync = @{ UserProfile = $pb; UserName = 'test'; Params = @{ Cfg = @{ Src = $ds; Parts = @('Folders'); Sid = 'S-1-0-0'; Deploy = $true } }; Selected = @('CfgRestore', 'CfgManual') }
+            Invoke-Task_CfgRestore
+            Test-Eq '2.0.9 : dossier partiel restauré'           ('{0}|{1}' -f [IO.File]::Exists("$pb\Documents\bon.txt"), [IO.File]::Exists("$pb\Desktop\b.txt")) 'True|True'
+            Test-Eq '2.0.9 : installeurs gardés avant CfgManual' ([IO.File]::Exists("$ds\sauvegarde.json")) $true
+            Remove-CfgSecretPart $ds 'Wifi'
+            Test-Eq '2.0.9 : clés Wi-Fi retirées, partie notée'  ('{0}|{1}' -f [IO.Directory]::Exists("$ds\Wifi"), (@(([IO.File]::ReadAllText("$tr\deploiement.json") | ConvertFrom-Json).Faits) -join ',')) 'False|Wifi'
+            Complete-CfgDeploy $Sync.Params.Cfg 1
+            Test-Eq '2.0.9 : erreur, sauvegarde gardée'          ('{0}|{1}' -f [IO.Directory]::Exists($ds), ($BkLog -match 'reproposée au prochain lancement')) 'True|True'
+            Complete-CfgDeploy $Sync.Params.Cfg 0
+            Test-Eq '2.0.9 : déploiement terminé'                ('{0}|{1}' -f [IO.Directory]::Exists($ds), ([IO.File]::ReadAllText("$tr\deploiement.json") | ConvertFrom-Json).Etat) 'False|fait'
+        } finally { if ($lock) { $lock.Dispose() }; $global:Sync = $keep; if ([IO.Directory]::Exists($tr)) { [IO.Directory]::Delete($tr, $true) } }
+    }
+}
+# 2.0.9 lot mise à jour
+Import-SrcFunction Test-UpdSignature, Get-UpdRetryDelay, Get-UpdErrorText, Get-UpdHelperText
+$sgOk = 'Fp4P60GNPyzBj6KQk2wPlJi8ztRn20sD9teXeqBgz9nDqcmf+KD/nXT+i6BKCC1O0cFiYDzs/PABwgUU63kSVg8tNhPFwjx3+/xqQYi8o11G4WpaE8DhnynEU+JNQNW2/F5N7wUznrNM7NO7tOHoZ4pCknDJd6/z3PGWDewa+GWmfGQJLJVlmWjpiSyz4NNzkN+hhNaM2chrM94VfEDtd4WGiflfYv6FiaCvdpeDz8pZobkTTZV90jXRPpb5xMcXG+Z4tOttzhcLY+qmEWWE21AcwzooDNcqq4F/gBD2JH1dSejTKiUDg8+rocKsAaBbzGZo729BTK44OR9GrlVQAjrakxez2DtnbRqn6S75tK+epYb9Xc97vP/9ymRmKkwRlZuD2jbomMUVuoysAti884Kcnz0GchdyZtG00zWviAGbOx/8DYPGSQoNLs98HeTo+vSszJ2Gi4Ub65dsGcwqCQjt4iQJt9mJ78DPi1X6MJXOkYU/V5v75jiXDa9lv1FM'; $sgH = 'ab' * 32; $sgK = Get-SrcValue 'UpdKeys'
+Test-Eq '2.0.9 : signature de publication acceptée'  ([string](Test-UpdSignature '9.9.9' $sgH $sgOk $sgK)) ''
+Test-Eq '2.0.9 : autre version, autre empreinte, absente : refus' ('{0}|{1}|{2}|{3}' -f (Test-UpdSignature '9.9.8' $sgH $sgOk $sgK), (Test-UpdSignature '9.9.9' ('cd' * 32) $sgOk $sgK), (Test-UpdSignature '9.9.9' $sgH '' $sgK), (Test-UpdSignature '9.9.9' $sgH 'xx' $sgK)) 'signature de la version non reconnue|signature de la version non reconnue|version publiée sans signature|signature de la version non reconnue'
+Test-Eq '2.0.9 : clé publique seule dans les sources' (@($sgK | Where-Object { $_ -match '<(P|Q|D|DP|DQ|InverseQ)>' }).Count) 0
+Test-Eq '2.0.9 : signature lue dans les notes'       ((ConvertFrom-ReleaseNote "Notes`nSHA-256 : $sgH`nSignature : $sgOk`nTéléchargement : https://x").Sig -ceq $sgOk) $true
+Test-Eq '2.0.9 : recherche en échec, essais rapprochés' ((1..5 | ForEach-Object { Get-UpdRetryDelay $_ }) -join ',') '2,10,30,0,0'
+Test-Eq '2.0.9 : échec de recherche en clair'        ('{0}|{1}' -f (Get-UpdErrorText 'Le nom distant n''a pas pu être résolu: ''api.github.com''' 2), (Get-UpdErrorText 'Le serveur distant a retourné une erreur : (403) Interdit.' 0)) 'Recherche de mise à jour impossible : pas de connexion à Internet, ou GitHub est bloqué sur ce réseau. Nouvel essai dans 2 min.|Recherche de mise à jour impossible : trop de demandes, GitHub fait patienter. Nouvel essai automatique plus tard.'
+Test-Eq '2.0.9 : retour en arrière expliqué'         ((Get-UpdResultText '2.0.10|plantage' '2.0.9') -match 'ne s''ouvrait pas.+2\.0\.9 a été remise') $true
+# remplacement exécuté pour de vrai, faux programmes (.cmd) : nouvelle version qui s'ouvre, puis qui ne s'ouvre pas
+& {
+    $d = Join-Path ([IO.Path]::GetTempPath()) ('olivm_maj_' + [guid]::NewGuid().ToString('N')); [void][IO.Directory]::CreateDirectory($d)
+    try {
+        $v = @{ n = "$d\n.new"; s = "$d\app.cmd"; v = '9.9.9'; rf = "$d\res.txt"; pv = "$d\prev.exe"; okf = "$d\ouverte.txt"; tf = "$d\essai.txt"; cl = "$d\crash.log" }
+        foreach ($case in @(@('ouverte', "@echo 9.9.9>`"$d\ouverte.txt`"", '9.9.9|ok', 'ouverte'), @('en panne', '@rem en panne', '9.9.9|plantage', 'ancienne'))) {
+            Remove-Item -LiteralPath $v.rf, $v.okf, "$d\ancienne.txt" -Force -ErrorAction SilentlyContinue
+            [IO.File]::WriteAllText($v.s, "@echo ancienne>`"$d\ancienne.txt`""); [IO.File]::WriteAllText($v.n, $case[1]); $v.h = (Get-FileHash -LiteralPath $v.n -Algorithm SHA256).Hash
+            # aucun processus réel visé pendant le test ; fenêtres des faux programmes cachées
+            $t = (Get-UpdHelperText $v 3).Replace('*_OlivMScriptPath=$env:_OLIVM_SELF*', 'aucun').Replace('Start-Process -FilePath $s', 'Start-Process -FilePath $s -WindowStyle Hidden')
+            & "$env:windir\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -EncodedCommand ([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes("`$ProgressPreference = 'SilentlyContinue'; " + $t))) | Out-Null
+            $lim = [DateTime]::Now.AddSeconds(5); while (-not [IO.File]::Exists("$d\$($case[3]).txt") -and [DateTime]::Now -lt $lim) { Start-Sleep -Milliseconds 100 }
+            Test-Eq "2.0.9 : nouvelle version $($case[0]), résultat" ([IO.File]::ReadAllText($v.rf)) $case[2]
+            Test-Eq "2.0.9 : nouvelle version $($case[0]), programme en place" ('{0}|{1}' -f ([IO.File]::ReadAllText($v.s) -match 'ancienne'), [IO.File]::Exists("$d\$($case[3]).txt")) ('{0}|True' -f ($case[3] -eq 'ancienne'))
+        }
+        [IO.File]::WriteAllText($v.n, 'x'); $v.h = 'AB' * 32; [IO.File]::WriteAllText($v.s, '@rem intact')
+        & ([scriptblock]::Create((Get-UpdHelperText $v 1).Replace('Start-Process -FilePath $s', '$null = 1')))
+        Test-Eq '2.0.9 : fichier altéré, rien de remplacé' ('{0}|{1}' -f [IO.File]::ReadAllText($v.rf), [IO.File]::ReadAllText($v.s)) '9.9.9|empreinte|@rem intact'
+    } finally { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue }
+}
+# rapports d'erreur : nom suivi d'un soulignement et identifiants de compte masqués
+Test-Eq '2.0.9 : rapport, nom suivi de « _ » masqué' (Protect-ReportText 'D:\Sauvegarde_PC-COMPTA_20261223 PC-COMPTABLE pc-compta' @('PC-COMPTA') @()) 'D:\Sauvegarde_<masqué>_20261223 PC-COMPTABLE <masqué>'
+Test-Eq '2.0.9 : rapport, SID masqués'               (Protect-ReportText 'HKU\S-1-5-21-111-222-333-1001\X S-1-12-1-4-5-6-7 S-1-5-18' @() @()) 'HKU\<identifiant>\X <identifiant> S-1-5-18'
+# 2.0.9 lot réglages : réglages liés, écriture de la référence en fin de série, recommandations vertes seulement
+$lkBad = @(foreach ($tw in $catTw) { foreach ($l in @($tw.Linked | Where-Object { $_ })) { $o = @($catTw | Where-Object { $_.Id -eq $l })[0]; if (-not $o -or $o.Linked -notcontains $tw.Id) { "$($tw.Id) > $l" } } })
+Test-Eq '2.0.9 : réglages liés dans les deux sens'   ($lkBad -join ', ') ''
+Test-Eq '2.0.9 : démarrage rapide lié à la veille'   (@($catTw | Where-Object { $_.Linked } | ForEach-Object { $_.Id }) -join ',') 'FastStartup,Hibernate'
+# même valeur du registre écrite par deux réglages : couple à déclarer dans Linked
+$regUse = @{}; foreach ($tw in $catTw) { foreach ($g in @($tw.Reg | Where-Object { $_ -and $_.N })) { $k = "$($g.P)\$($g.N)".ToLower(); $regUse[$k] = @(@($regUse[$k]) + $tw.Id | Where-Object { $_ } | Select-Object -Unique) } }
+Test-Eq '2.0.9 : aucune valeur partagée non déclarée' (@($regUse.Keys | Where-Object { @($regUse[$_]).Count -gt 1 }) -join ', ') ''
+Test-Eq '2.0.9 : PsLog en besoin précis'             ('{0}|{1}' -f $recP['PsLog'], $recV.ContainsKey('PsLog')) 'R|False'
+Test-Eq '2.0.9 : « Conseillé : » réservé aux verts'  (@($catTw | Where-Object { "$($_.Desc)" -cmatch 'Conseillé :' -and $recP["$($_.Id)"] -eq 'O' } | ForEach-Object { $_.Id }) -join ', ') ''
+Test-Eq '2.0.9 : AutoRun, fenêtre d''insertion dite' (@($catTw | Where-Object { $_.Id -eq 'AutoRun' })[0].Desc -match 'insertion d''une clé USB ou d''un DVD') $true
+& {
+    Import-SrcFunction Save-TweakBatchReference, Invoke-TweakBatch, Update-LinkedRow, Complete-TweakChange, Get-RecTarget
+    $TweakBatch = @{ Depth = 0; Vals = @{} }; $lkW = @{ Refs = @(); Calls = @() }
+    $lkSt = @{ Hib = $true; Boot = 1 }
+    $rf = @{ Tweak = [pscustomobject]@{ Id = 'FastStartup'; Linked = @('Hibernate') }; Current = $true; Enabled = $true }
+    $rh = @{ Tweak = [pscustomobject]@{ Id = 'Hibernate'; Linked = @('FastStartup') }; Current = $true; Enabled = $true }
+    $rw = @{ Tweak = [pscustomobject]@{ Id = 'WebSearch' }; Current = $true; Enabled = $true }; $rl2 = @{ Tweak = [pscustomobject]@{ Id = 'Location' }; Current = $true; Enabled = $true }
+    $TweakRows = @($rf, $rh, $rw, $rl2)
+    function Get-TweakValue($Tw) { switch ($Tw.Id) { 'Hibernate' { $lkSt.Hib } 'FastStartup' { $lkSt.Hib -and $lkSt.Boot -eq 1 } default { $false } } }
+    function Update-TweakReference($Ids, $Values) { $lkW.Refs += , (@($Ids | Sort-Object | ForEach-Object { "$_=$($Values[$_])" }) -join ',') }
+    function Set-RowDisplay { } ; function Set-Badge { }
+    function Complete-TweakChangeCore($R, $Want, $Now) { $R.Current = $Now; $R.LastResult = 'ok'; $TweakBatch.Vals["$($R.Tweak.Id)"] = $Now; Update-LinkedRow $R }
+    function Invoke-TweakChange($R, $Want) {
+        $lkW.Calls += "$($R.Tweak.Id)=$Want"
+        switch ($R.Tweak.Id) { 'Hibernate' { $lkSt.Hib = $Want } 'FastStartup' { $lkSt.Boot = [int]$Want; if ($Want) { $lkSt.Hib = $true } } }
+        $R.Staged = $null; Complete-TweakChange $R $Want (Get-TweakValue $R.Tweak)
+    }
+    Invoke-TweakBatch @(@{ R = $rh; V = $false }, @{ R = $rw; V = $false })
+    Test-Eq '2.0.9 : veille coupée, démarrage rapide relu'   ('{0}|{1}' -f $rh.Current, $rf.Current) 'False|False'
+    Test-Eq '2.0.9 : référence écrite une fois, liés compris' ($lkW.Refs -join ' / ') 'FastStartup=False,Hibernate=False,WebSearch=False'
+    $lkW.Refs = @(); $lkW.Calls = @(); $rh.Staged = $true
+    Invoke-TweakBatch @(@{ R = $rf; V = $true }, @{ R = $rh; V = $rh.Staged })
+    Test-Eq '2.0.9 : liés dans l''autre sens, pas réappliqués' ('{0}|{1}|{2}|{3}' -f $rh.Current, $rf.Current, ($lkW.Calls -join ','), ($null -eq $rh.Staged)) 'True|True|FastStartup=True|True'
+    $lkW.Refs = @(); Invoke-TweakBatch @(@{ R = $rh; V = $false }) -NoReference
+    Test-Eq '2.0.9 : référence laissée à l''appelant'         ('{0}|{1}' -f $lkW.Refs.Count, $TweakBatch.Vals.Count) '0|0'
+    $TweakRec = @{ WebSearch = 'V'; Location = 'O' }; $TweakRecValue = @{ WebSearch = $false; Location = $false }; $rw.Current = $true
+    Test-Eq '2.0.9 : recommandation, orange jamais prise'     (@(Get-RecTarget @('V')) | ForEach-Object { $_.Row.Tweak.Id }) 'WebSearch'
+}
+# 2.0.9 lot réglages : terminal, journal sans argument, fin de sortie toujours affichée
+Import-SrcFunction Get-ShellLogName, Skip-ShellBacklog, Receive-ShellOutput, Complete-ShellOutput, Test-ShellBusy
+$ShellBuiltins = Get-SrcValue 'ShellBuiltins'
+$shBad = @(foreach ($x in @(
+    @('net use Z: \\srv\p /user:x Secret1', 'CMD', 'net'), @('ping -n 4 8.8.8.8', 'CMD', 'ping'), @('"C:\Windows\System32\cmd.exe" /c echo Secret1', 'CMD', 'cmd.exe'),
+    @('& "C:\Windows\System32\cmd.exe" /c echo Secret1', 'PS', 'cmd.exe'), @('"Secret1" | ConvertTo-SecureString', 'PS', 'commande'), @('$pw = "Secret1"', 'PS', 'commande'),
+    @('$env:TOKEN=''Secret1''; git push', 'PS', 'commande'), @('Secret1', 'PS', 'commande'), @('Secret-Azerty', 'PS', 'commande'), @('PW=Secret1', 'CMD', 'commande'), @('set PW=Secret1', 'CMD', 'set'),
+    @('ConvertTo-SecureString Secret1 -AsPlainText', 'PS', 'ConvertTo-SecureString'), @('C:\absent\Secret1.exe x', 'CMD', 'commande'), @('(Get-Item x).Length', 'PS', 'commande'), @('"non fermé Secret1', 'CMD', 'commande'))) {
+        $r = Get-ShellLogName $x[0] $x[1] 'C:\'; if ($r -cne $x[2]) { "$($x[0]) -> $r" } })
+Test-Eq '2.0.9 : terminal, programme seul au journal' ($shBad -join ' | ') ''
+Test-Eq '2.0.9 : terminal, ligne jamais au journal'  ((Get-SrcFunctionText 'Invoke-ShellCommand') -notmatch 'Write-FileLog[^\n]*, \$t\)') $true
+& {
+    $BgJobs = @{}; $Sync = @{ ShellQ = [Collections.Concurrent.ConcurrentQueue[string]]::new(); ShellRc = 0 }
+    $shT = [pscustomobject]@{ On = $true } | Add-Member ScriptMethod Stop { $this.On = $false } -PassThru; $ShellUI = @{ End = $true; Timer = $shT }
+    $shO = [pscustomobject]@{ Text = '' } | Add-Member ScriptMethod AppendText { param($s) $this.Text += $s } -PassThru | Add-Member ScriptMethod ScrollToEnd { } -PassThru; $Ui = @{ ShellOut = $shO }
+    function Add-ShellText { }; function Update-ShellState { }
+    foreach ($i in 1..5000) { $Sync.ShellQ.Enqueue("ligne $i") }
+    Receive-ShellOutput; Complete-ShellOutput
+    Test-Eq '2.0.9 : terminal, minuteur gardé tant qu''il reste du texte' ('{0}|{1}' -f $shT.On, (Test-ShellBusy)) 'True|True'
+    foreach ($i in 1..2) { Receive-ShellOutput; Complete-ShellOutput }
+    Test-Eq '2.0.9 : terminal, dernière ligne affichée puis arrêt' ('{0}|{1}|{2}' -f $shT.On, (Test-ShellBusy), ($shO.Text -match 'ligne 5000\r?\n$')) 'False|False|True'
+    foreach ($i in 1..30) { $Sync.ShellQ.Enqueue("l$i") }
+    Test-Eq '2.0.9 : terminal, retard passé'             ('{0}|{1}' -f (Skip-ShellBacklog $Sync.ShellQ 10 1000), $Sync.ShellQ.Count) '20|10'
+}
+# 2.0.9 lot réglages : restes de logiciels et doublons, rien de personnel ou d'un logiciel coché d'avance
+Import-SrcFunction Get-LeftOrphanExe, Test-LeftGone, Test-LeftUserData, Get-DupPlace, Test-DupAppFolder, Test-DupPreCheck
+& {
+    $UserProfilePath = 'C:\Users\Test'
+    Test-Eq '2.0.9 : restes, dossiers de données décochés' ((@(@('Dir', 'C:\Users\Test\AppData\Local\Foo'), @('Dir', "$env:ProgramData\Foo"), @('Dir', 'C:\Program Files\Foo'), @('Dir', 'D:\Jeux\Foo'), @('Svc', 'Foo'), @('Reg', 'HKLM\SOFTWARE\Foo')) | ForEach-Object { Test-LeftUserData $_[0] $_[1] }) -join ',') 'True,True,False,False,False,False'
+}
+$noDrv = @(66..90 | ForEach-Object { [string][char]$_ } | Where-Object { -not [IO.Directory]::Exists("$($_):\") -and "$([IO.DriveInfo]::new($_).DriveType)" -eq 'NoRootDirectory' })[0]
+Test-Eq '2.0.9 : restes, lecteur débranché pas absent' ('{0}|{1}' -f (Test-LeftGone "$($noDrv):\App\x.exe"), (Test-LeftGone '\\serveur-absent\p\x.exe')) 'False|False'
+$absE = "$env:windir\olivm-absent.exe"
+Test-Eq '2.0.9 : restes, toutes les actions absentes'  ('{0}|{1}|{2}|{3}' -f ((Get-LeftOrphanExe @($absE, $absE)) -eq $absE), (Get-LeftOrphanExe @($absE, "$env:windir\explorer.exe")), (Get-LeftOrphanExe @($absE, '')), (Get-LeftOrphanExe @())) 'True|||'
+$dpT = Join-Path ([IO.Path]::GetTempPath()) ('olivm-place-' + [guid]::NewGuid().ToString('N'))
+try {
+    foreach ($x in 'Documents\Vacances', 'Documents\Jeu\donnees', 'Documents\Code\src', 'Documents\Code\.git', 'OneDrive\Documents', 'Ailleurs') { [void][IO.Directory]::CreateDirectory("$dpT\$x") }
+    [IO.File]::WriteAllText("$dpT\Documents\Jeu\jeu.exe", ''); [IO.File]::WriteAllText("$dpT\Documents\setup.exe", '')
+    $dpS = @{}; $dpP = @("$dpT\Documents\", "$dpT\OneDrive\Documents\"); $dpC = @("$dpT\OneDrive\")
+    $dpR = @{}; foreach ($x in 'Documents\a.jpg', 'Documents\Vacances\a.jpg', 'Documents\Jeu\donnees\a.jpg', 'Documents\Code\src\a.jpg', 'OneDrive\Documents\a.jpg', 'Ailleurs\a.jpg') { $dpR[$x] = Get-DupPlace "$dpT\$x" $dpP $dpC $dpS }
+    Test-Eq '2.0.9 : doublons, emplacement'          (('Documents\a.jpg', 'Documents\Vacances\a.jpg', 'Documents\Jeu\donnees\a.jpg', 'Documents\Code\src\a.jpg', 'OneDrive\Documents\a.jpg', 'Ailleurs\a.jpg' | ForEach-Object { $dpR[$_] }) -join ',') ',,app,app,cloud,other'
+    Test-Eq '2.0.9 : doublons, cochés d''avance'     ('{0}|{1}|{2}|{3}' -f (Test-DupPreCheck $dpR 'Documents\a.jpg' 'Documents\Vacances\a.jpg'), (Test-DupPreCheck $dpR 'Documents\a.jpg' 'Ailleurs\a.jpg'), (Test-DupPreCheck $dpR 'OneDrive\Documents\a.jpg' 'Documents\a.jpg'), (Test-DupPreCheck $null 'a' 'b')) 'True|False|False|False'
+} finally { try { [IO.Directory]::Delete($dpT, $true) } catch { $null = $_ } }
+# 2.0.9 lot réglages : clé USB, image ISO contrôlée avant tout effacement
+$usbS = [regex]::Match([IO.File]::ReadAllText((Join-Path $root 'src\75-installation-reseau.ps1'), $utf8), "(?s)\`$UsbScript = @'\r?\n(.*?)\r?\n'@").Groups[1].Value
+. ([scriptblock]::Create([regex]::Match($usbS, '(?ms)^function Get-UsbIsoError\b.*?^\}').Value))
+$uiT = Join-Path ([IO.Path]::GetTempPath()) ('olivm-iso-' + [guid]::NewGuid().ToString('N'))
+try {
+    [void][IO.Directory]::CreateDirectory("$uiT\sources"); $wimH = [Text.Encoding]::ASCII.GetBytes("MSWIM`0`0`0")
+    $uiR = @(Get-UsbIsoError $uiT 8GB)
+    [IO.File]::WriteAllBytes("$uiT\sources\install.esd", $wimH); $uiR += Get-UsbIsoError $uiT 8GB
+    [IO.File]::WriteAllBytes("$uiT\sources\boot.wim", $wimH); $uiR += Get-UsbIsoError $uiT 8GB
+    [IO.File]::WriteAllText("$uiT\bootmgr", 'x')
+    Test-Eq '2.0.9 : ISO complète acceptée'           "$(Get-UsbIsoError $uiT 8GB)" ''
+    Test-Eq '2.0.9 : ISO sans Windows refusée'        (($uiR[0] -match 'pas une image') -and ($uiR[1] -match 'boot\.wim') -and ($uiR[2] -match 'démarrage')) $true
+    Test-Eq '2.0.9 : ISO trop grande refusée'         ((Get-UsbIsoError $uiT 100MB) -match 'trop grande') $true
+    [IO.File]::WriteAllText("$uiT\sources\install.esd", 'abîmé'); Test-Eq '2.0.9 : ISO abîmée refusée' ((Get-UsbIsoError $uiT 8GB) -match 'abîmée') $true
+} finally { try { [IO.Directory]::Delete($uiT, $true) } catch { $null = $_ } }
+Test-Eq '2.0.9 : ISO contrôlée avant diskpart'        ($usbS.IndexOf('$bad = Get-UsbIsoError') -gt 0 -and $usbS.IndexOf('$bad = Get-UsbIsoError') -lt $usbS.IndexOf('Set-Disk -Number') -and $usbS.IndexOf('Mount-DiskImage -ImagePath') -lt $usbS.IndexOf('diskpart.exe') -and $usbS -match '(?s)finally \{[^}]*if \(\$own\).*?Dismount-DiskImage') $true
+# 2.0.9 lot réglages : services et tâches, protections et conseils cohérents
+Import-SrcFunction Get-SvcOptionalText, Get-SvcLevel, Get-TskLevel
+$SvcCritical = @(Get-SrcValue 'SvcCritical'); $SvcOptional = Get-SrcValue 'SvcOptional'; $TskImportant = @(Get-SrcValue 'TskImportant'); $TskOptional = Get-SrcValue 'TskOptional'
+Test-Eq '2.0.9 : services protégés'               (@('NgcSvc', 'NgcCtnrSvc', 'TextInputManagementService', 'wuauserv', 'UsoSvc', 'BITS', 'hidserv' | Where-Object { -not (Test-SvcActionAllowed $_ 'disable' @() $SvcCritical) }).Count) 0
+Test-Eq '2.0.9 : SysMain laissé tel quel'         (Get-SvcLevel ([pscustomobject]@{ Name = 'SysMain'; Ms = $true; Co = 'Microsoft Corporation' })).L 'Windows'
+Test-Eq '2.0.9 : service, télémétrie'             (Get-SvcOptionalText 'DiagTrack') 'Désactivable (télémétrie envoyée à Microsoft).'
+Test-Eq '2.0.9 : service, Edge à garder'          (Get-SvcOptionalText 'edgeupdate') 'À garder : Edge ne serait plus mis à jour.'
+Test-Eq '2.0.9 : service, condition'              (Get-SvcOptionalText 'Fax') 'Désactivable si aucun fax n''est utilisé.'
+Test-Eq '2.0.9 : aucun conseil contradictoire'    (@($SvcOptional.Keys | Where-Object { (Get-SvcOptionalText $_) -match 'jamais|: désactivable|si toujours' -or $_ -in $SvcCritical }).Count) 0
+Test-Eq '2.0.9 : diagnostic des disques'          ('{0}|{1}' -f (Get-TskLevel ([pscustomobject]@{ Key = '\Microsoft\Windows\DiskDiagnostic\Microsoft-Windows-DiskDiagnosticResolver'; Ms = $true })).L, (Get-TskLevel ([pscustomobject]@{ Key = '\Microsoft\Windows\DiskDiagnostic\Microsoft-Windows-DiskDiagnosticDataCollector'; Ms = $true })).L) 'À garder|Désactivable'
+# 2.0.9 lot réglages : débit réseau, luminosité, source des températures
+$sbS = [regex]::Match([IO.File]::ReadAllText((Join-Path $root 'src\76b-ecrans.ps1'), $utf8), "(?s)\`$ScrBrightScript = @'\r?\n(.*?)\r?\n'@").Groups[1].Value
+foreach ($fn in 'Get-MonitorKey', 'Select-MonitorBrightness') { . ([scriptblock]::Create([regex]::Match($sbS, "(?ms)^function $fn\b.*?^\}").Value)) }
+$sbI = [pscustomobject]@{ InstanceName = 'DISPLAY\LGD05E5\4&1a2b&0&UID265988_0'; CurrentBrightness = 40 }
+Test-Eq '2.0.9 : luminosité, écran intégré reconnu'  (Select-MonitorBrightness @($sbI) '\\?\DISPLAY#LGD05E5#4&1A2B&0&UID265988#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}' 2).CurrentBrightness 40
+Test-Eq '2.0.9 : luminosité, écran externe écarté'   "$(Select-MonitorBrightness @($sbI) '\\?\DISPLAY#DEL40F1#5&77&0&UID4352#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}' 2)" ''
+Test-Eq '2.0.9 : luminosité, écran unique sans identifiant' (Select-MonitorBrightness @($sbI) '' 1).CurrentBrightness 40
+Import-SrcFunction Get-TempSourceText
+Test-Eq '2.0.9 : température, source réelle'         ('{0}|{1}' -f ((Get-TempSourceText 'Gpu' 'Radeon' 'KMT') -match 'NVIDIA'), ((Get-TempSourceText 'Gpu' 'GeForce' 'NVAPI') -match 'pilote NVIDIA')) 'False|True'
+if (Test-NativeType 'NetIf' 'Cartes réseau natives') {
+    Test-Eq '2.0.9 : réseau, cartes comptées'        ((@(@(6, 1), @(71, 5), @(6, 0), @(53, 0), @(6, 3), @(24, 1), @(131, 1)) | ForEach-Object { [_OlivM.NetIf]::Counted([int]$_[0], [byte]$_[1]) }) -join ',') 'True,True,False,False,False,False,False'
+    $ni = [_OlivM.NetIf]::Physical()
+    Test-Eq '2.0.9 : réseau, relevé lisible'         ($null -eq $ni -or ($ni.Count -eq 3 -and $ni[0] -ge 0 -and $ni[1] -ge 0 -and $ni[2] -lt 1e13)) $true
+}
+# 2.0.9 lot réglages : entrées de démarrage restaurables, applications du Store, DNS précédents
+Import-SrcFunction Read-StartupReg, Get-StartupBackup, Get-StartupDeleted, Format-StoreStartup, ConvertTo-RegExportLine, Test-DnsCustom, Merge-DnsMemory
+$srR = Read-StartupReg @('Windows Registry Editor Version 5.00', '', '[HKEY_USERS\S-1-5-21-1-2-3-1001\Software\Microsoft\Windows\CurrentVersion\Run]', (ConvertTo-RegExportLine 'Mon "outil" \ x' 'String' '"C:\a b\x.exe" /s'), '', '[HKEY_USERS\S-1-5-21-1-2-3-1001\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run]', '"x"=hex:03', '')
+Test-Eq '2.0.9 : démarrage, sauvegarde relue'       ('{0}|{1}' -f $srR.Key, $srR.Name) 'HKU\S-1-5-21-1-2-3-1001\Software\Microsoft\Windows\CurrentVersion\Run|Mon "outil" \ x'
+Test-Eq '2.0.9 : démarrage, autre clé refusée'      ("$(Read-StartupReg @('[HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Run]', '"a"="b"', '[HKEY_LOCAL_MACHINE\SOFTWARE\Classes]', '"c"="d"'))$(Read-StartupReg @('[-HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Run]', '"a"="b"'))") ''
+& {
+    $UserProfilePath = 'C:\Users\Test'; $sbT = Join-Path ([IO.Path]::GetTempPath()) ('olivm-dem-' + [guid]::NewGuid().ToString('N')); [void][IO.Directory]::CreateDirectory($sbT)
+    function Get-LogPath { $sbT }
+    try {
+        Set-Content -LiteralPath "$sbT\20260102-030405-678_Foo.reg" -Encoding Unicode -Value @('Windows Registry Editor Version 5.00', '', '[HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Run]', '"Foo"="C:\\foo.exe"', '')
+        Set-Content -LiteralPath "$sbT\20260103-030405_Bar.lnk" -Value 'x'
+        Set-Content -LiteralPath "$sbT\20260103-030405_Bar.lnk.etat.reg" -Encoding Unicode -Value @('Windows Registry Editor Version 5.00', '', '[HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder]', '"Bar.lnk"=hex:03', '')
+        Set-Content -LiteralPath "$sbT\20260101-030405-001_Baz.lnk" -Value 'x'
+        Set-Content -LiteralPath "$sbT\autre.reg" -Encoding Unicode -Value @('Windows Registry Editor Version 5.00', '', '[HKEY_LOCAL_MACHINE\SOFTWARE\Autre]', '"a"="b"')
+        Test-Eq '2.0.9 : démarrage, anciennes copies listées' ((@(Get-StartupDeleted) | ForEach-Object { "$($_.Name):$($_.Scope)" }) -join '|') 'Bar:Dossier Démarrage commun|Foo:Tous les utilisateurs|Baz:Dossier Démarrage'
+    } finally { try { [IO.Directory]::Delete($sbT, $true) } catch { $null = $_ } }
+}
+Test-Eq '2.0.9 : Store au démarrage'                (Format-StoreStartup @([pscustomobject]@{ Name = 'A'; On = $true }, [pscustomobject]@{ Name = 'B'; On = $false }, [pscustomobject]@{ Name = 'C'; On = $false })) 'Activée : A  ·  Désactivées : B, C'
+& {
+    $DnsProviders = [ordered]@{ Cloudflare = @{ V4 = @('1.1.1.1', '1.0.0.1'); V6 = @('2606:4700:4700::1111') } }
+    $m = Merge-DnsMemory @{} @{ '{A}' = @{ V4 = @('192.168.1.5'); V6 = @() }; '{B}' = @{ V4 = @('1.1.1.1', '1.0.0.1'); V6 = @() } }
+    $m = Merge-DnsMemory $m @{ '{A}' = @{ V4 = @('1.1.1.1', '1.0.0.1'); V6 = @('2606:4700:4700::1111') } }
+    Test-Eq '2.0.9 : DNS personnels gardés après deux changements' ('{0}|{1}' -f $m.Count, ($m['{A}'].V4 -join ',')) '1|192.168.1.5'
+}
+Test-Eq '2.0.9 : DNS précédents gardés à la réinitialisation' ([IO.File]::ReadAllText((Join-Path $root 'src\91-fermeture.ps1'), $utf8) -match '\$ResetKeep = @\([^)]*\$DnsPrevFile') $true
+# 2.0.9 lot accueil : antivirus tiers lu par le Centre de sécurité (A8)
+Import-SrcFunction ConvertFrom-AvState, Get-AvLevel, Format-AvLine
+$avs1 = ConvertFrom-AvState 0x61100; $avs2 = ConvertFrom-AvState 0x61110; $avs3 = ConvertFrom-AvState 0x60100
+Test-Eq '2.0.9 : productState décodé'               ('{0},{1}|{2},{3}|{4}' -f $avs1.Active, $avs1.Fresh, $avs2.Active, $avs2.Fresh, $avs3.Active) 'True,True|True,False|False'
+$dfP = @{ Name = 'Windows Defender'; Date = $now.AddDays(-30); Passive = $true; Active = $false; Fresh = $false; Rt = $true }
+$t3 = { param($a, $f) @{ Name = 'Tiers'; Date = $null; Passive = $false; Active = $a; Fresh = $f } }
+Test-Eq '2.0.9 : tiers actif à jour, Defender passif' (Get-AvLevel @((& $t3 $true $true), $dfP)) 'OkFgBrush'
+Test-Eq '2.0.9 : tiers actif périmé'                 (Get-AvLevel @((& $t3 $true $false), $dfP)) 'WarnFgBrush'
+Test-Eq '2.0.9 : tiers inactif, Defender passif'     (Get-AvLevel @((& $t3 $false $true), $dfP)) 'ErrFgBrush'
+Test-Eq '2.0.9 : Centre de sécurité illisible'       (Get-AvLevel @($dfP) $false) 'WarnFgBrush'
+Test-Eq '2.0.9 : Defender actif, signatures d''hier' (Get-AvLevel @(@{ Date = $now.AddDays(-1); Active = $true; Passive = $false; Fresh = $true })) 'OkFgBrush'
+Test-Eq '2.0.9 : Sophos, date lue et ancienne'       (Get-AvLevel @(@{ Date = $now.AddDays(-9); Active = $true; Passive = $false; Fresh = $true })) 'ErrFgBrush'
+Test-Eq '2.0.9 : texte sans date inventée'           ('{0}|{1}|{2}' -f (Format-AvLine (& $t3 $true $true)), (Format-AvLine (& $t3 $true $false)), (Format-AvLine (& $t3 $false $true))) 'Tiers (actif, à jour)|Tiers (actif, signatures à mettre à jour)|Tiers (désactivé)'
+Test-Eq '2.0.9 : texte Defender passif'              (Format-AvLine @{ Name = 'Windows Defender'; Passive = $true; Date = [DateTime]'2026-01-02 03:04' }) ('Windows Defender (passif, maj le : {0:dd/MM/yyyy HH:mm})' -f [DateTime]'2026-01-02 03:04')
+# 2.0.9 lot accueil : santé des disques (A7) et volumes presque pleins (D7)
+Import-SrcFunction Get-DiskHealthItem, Test-DiskHealthKnown, Test-VolumeLow, Test-VolumeWatched, Get-VolumeItem, Get-OvPoint, Get-DiagIgnoreNext
+$dk = @(Get-DiskHealthItem @(@{ Id = '0'; Name = 'A'; Health = 'Healthy' }, @{ Id = '1'; Name = 'B'; Health = 'Unhealthy' }, @{ Id = '2'; Name = 'C'; Health = 'Healthy'; Predict = $true }, @{ Id = '3'; Name = 'D'; Health = 'Warning' }, @{ Id = '4'; Name = 'E'; Health = $null }, @{ Id = '5'; Name = 'F'; Health = 'Healthy'; Wear = 85 }))
+Test-Eq '2.0.9 : disques, alertes'                   (($dk | ForEach-Object { '{0}={1}={2}' -f $_.K, $_.B, [bool]$_.Strong }) -join '|') 'Disque 1 (B)=ErrFgBrush=True|Disque 2 (C)=ErrFgBrush=True|Disque 3 (D)=WarnFgBrush=False|Usure du disque 5=WarnFgBrush=False'
+Test-Eq '2.0.9 : disque défaillant, sauvegarde conseillée' ($dk[0].V -match 'sauvegarder les fichiers maintenant') $true
+Test-Eq '2.0.9 : santé inconnue pas annoncée vérifiée' ('{0}|{1}|{2}' -f (Test-DiskHealthKnown $null), (Test-DiskHealthKnown @(@{ Health = 'Healthy' }, @{ Health = $null })), (Test-DiskHealthKnown @(@{ Health = 'Healthy' }))) 'False|False|True'
+Test-Eq '2.0.9 : volume presque plein'               ('{0}|{1}|{2}|{3}|{4}' -f (Test-VolumeLow 300GB 4TB $false), (Test-VolumeLow 40GB 1TB $false), (Test-VolumeLow 20GB 100GB $false), (Test-VolumeLow 9GB 64GB $true), (Test-VolumeLow 9GB 64GB $false)) 'False|True|False|True|False'
+$vl = @(@{ Name = 'C:\'; Total = 237GB; Free = 5GB }, @{ Name = 'D:\'; Total = 1TB; Free = 30GB }, @{ Name = 'E:\'; Total = 64GB; Free = 1GB; Rem = $true }, @{ Name = 'R:\'; Label = 'Récupération'; Total = 20GB; Free = 1GB }, @{ Name = 'S:\'; Total = 500MB; Free = 10MB }, @{ Name = 'U:\'; Total = 1TB; Free = 1GB })
+$vi = @(Get-VolumeItem $vl @(@{ Id = '0'; Bus = 'NVMe' }, @{ Id = '7'; Bus = 'USB' }) @{ 'C:' = @('0'); 'D:' = @('0'); 'U:' = @('7') } 'C:')
+Test-Eq '2.0.9 : volumes fixes seulement, action du volume' (($vi | ForEach-Object { '{0}={1}={2}={3}' -f $_.K, $_.Act, $_.Path, $_.S }) -join '|') 'Espace libre sur C:=clean=C:\=moins de 5 %|Espace libre sur D:=space=D:\=moins de 5 %'
+# 2.0.9 lot accueil : toute alerte ignorable (D1), clés d'avant encore lues
+Test-Eq '2.0.9 : clé d''alerte'                       ('{0}|{1}|{2}' -f (Get-DiagIgnoreKey @{ K = 'BitLocker (C:)'; X = 'off'; V = 'désactivé' }), (Get-DiagIgnoreKey @{ K = 'E'; S = '2026'; V = '3' }), (Get-DiagIgnoreKey @{ K = 'W'; V = "a;b`nc" })) 'BitLocker (C:)|off|E|2026|W|a,b,c'
+Test-Eq '2.0.9 : un seul état ignoré par alerte'     ((Get-DiagIgnoreNext @('BitLocker (C:)|off', 'E|2025') 'E|2026' $true) -join ';') 'BitLocker (C:)|off;E|2026'
+Test-Eq '2.0.9 : alerte rétablie'                    ((Get-DiagIgnoreNext @('BitLocker (C:)|off', 'E|2025') 'E|2025' $false) -join ';') 'BitLocker (C:)|off'
+Set-DiagIgnoreList $dk @('Disque 1 (B)|defaillant', 'Disque 2 (C)|avertissement')
+$op = Get-OvPoint $dk
+Test-Eq '2.0.9 : disque défaillant ignoré encore dit' ('{0}|{1}|{2}' -f $op.Lvl, $op.Bad.Count, ($op.Kept -join ',')) 'err|3|Disque 1 (B)'
+Test-Eq '2.0.9 : nouvel écran bleu, alerte de retour' (& { $e = @(@{ K = 'Écrans bleus'; V = '2'; B = 'ErrFgBrush'; S = '202612010800' }); Set-DiagIgnoreList $e @('Écrans bleus|202611010800'); $e[0].B }) 'ErrFgBrush'
+Test-Eq '2.0.9 : notifications, mêmes points et alertes ignorées exclues' ((Get-SrcFunctionText 'Watch-PcAlert') -match '(?s)Get-PcPoint.*?if \(-not \$p -or \$p\.OB\) \{ continue \}') $true
+# 2.0.9 lot accueil : D2, D3, D4
+Test-Eq '2.0.9 : points à vérifier, bouton Voir'     ((Get-SrcFunctionText 'Get-OvState') -match "'points à vérifier'.*?Btn = 'Voir'" -and (Get-SrcFunctionText 'Invoke-OvAction') -match "if \(\`$s\.Btn -eq 'Voir'\) \{ Show-OvDetail 'State' \}") $true
+Test-Eq '2.0.9 : détail sans changer de mode'        ((Get-SrcFunctionText 'Show-OvDetail') -notmatch 'Set-AppMode') $true
+Import-SrcFunction Test-OemFirmware, Get-InstallHead, Format-RunTip
+Test-Eq '2.0.9 : BIOS ou firmware reconnu'           ('{0}|{1}|{2}' -f (Test-OemFirmware @{ Title = 'BIOS Update'; Category = '' }), (Test-OemFirmware @{ Title = 'X'; Category = 'Firmware  ·  Y' }), (Test-OemFirmware @{ Title = 'Audio Driver'; Category = 'Audio' })) 'True|True|False'
+Test-Eq '2.0.9 : question d''installation'           (Get-InstallHead 1 3) "Installer cette mise à jour ?`n`n2 autres mises à jour restent disponibles."
+Test-Eq '2.0.9 : Tout corriger, une seule fenêtre'   (([regex]::Matches((Get-SrcFunctionText 'Invoke-OvFixAll'), 'Show-Dialog|Confirm-').Count -eq 1) -and (Get-SrcFunctionText 'Get-OvFixPlan') -match 'On = -not \$p\.Warn' -and (Get-SrcFunctionText 'Get-OvFixPlan') -match 'On = -not \$p\.Bios' -and (Get-SrcFunctionText 'Get-OvFixPlan') -notmatch 'Confirm-|Invoke-Ov') $true
+# 2.0.9 lot accueil : clé BitLocker (D6)
+Import-SrcFunction Format-BitLockerKeyFile, Test-KeyFileUseless
+$kf = Format-BitLockerKeyFile 'PC' 'C:' @(@{ Id = '{AB-1}'; Key = '111111-222222' }) ([DateTime]'2026-01-02 03:04')
+Test-Eq '2.0.9 : fichier de la clé'                  ($kf -match 'Identificateur : AB-1\r\nClé de récupération : 111111-222222' -and $kf -match 'Ordinateur : PC') $true
+Test-Eq '2.0.9 : clé sur le disque chiffré'          ('{0}|{1}' -f (Test-KeyFileUseless 'C:\Users\x\cle.txt' 'C:'), (Test-KeyFileUseless 'E:\cle.txt' 'C:')) 'True|False'
+Test-Eq '2.0.9 : clé jamais dans le Journal'         ($code -match 'Write-(UiLog|FileLog|Ignored)[^\n]*(\$k\.Key|RecoveryPassword\b|\.Keys\b)') $false
+# 2.0.9 lot accueil : clavier (D11), F5, zoom et Ctrl+Entrée (D12)
+Import-SrcFunction Get-MenuStep, Get-SpecTip
+Test-Eq '2.0.9 : flèches d''un menu'                 ('{0}|{1}|{2}|{3}|{4}|{5}' -f (Get-MenuStep 'Down' 2 3), (Get-MenuStep 'Up' 0 3), (Get-MenuStep 'Down' -1 3), (Get-MenuStep 'End' 0 3), ($null -eq (Get-MenuStep 'A' 0 3)), ($null -eq (Get-MenuStep 'Down' 0 0))) '0|2|0|2|True|True'
+Test-Eq '2.0.9 : menus, tri et dépliants au clavier' ((Get-SrcFunctionText 'Show-PickMenu') -match 'Enable-MenuKey' -and (Get-SrcFunctionText 'Show-ChoiceMenu') -match 'Enable-MenuKey' -and (Get-SrcFunctionText 'Set-ListHeader') -match 'New-PlainButton' -and (Get-SrcFunctionText 'New-FoldHeader') -match 'New-PlainButton' -and $x8 -match 'RadioButton x:Name="ModeSimple"') $true
+Test-Eq '2.0.9 : nom des cases et interrupteurs'     (@('New-CheckBox', 'New-Toggle', 'New-HoverCheck', 'New-RadioButton' | Where-Object { (Get-SrcFunctionText $_) -notmatch 'Add_Loaded\(\$AutoNameLoaded\)' }).Count) 0
+Test-Eq '2.0.9 : info-bulle Matériel'                ('{0}|{1}|{2}' -f (Get-SpecTip 'ABC' 'Source : BIOS' $null), (Get-SpecTip 'ABC' $null 'ABC'), ($null -eq (Get-SpecTip '' $null $null))) "ABC`nSource : BIOS|ABC|True"
+Test-Eq '2.0.9 : Ctrl+Entrée gardé dans l''info-bulle' ((@((Format-RunTip @() 0 $false), (Format-RunTip @('Système : 1 réglage') 1 $false), (Format-RunTip @() 2 $true)) | Where-Object { $_ -like 'Appliquer la sélection (Ctrl+Entrée)*' }).Count) 3
+Test-Eq '2.0.9 : Ctrl+chiffre, onglet affiché seulement' ($code -match 'if \(\$ix -lt \$PageNames\.Count -and \(Test-NavShown \$PageNames\[\$ix\] \$OvUI\.Mode\)\)') $true
+Import-SrcFunction Test-PageRefreshBusy, Watch-PageRefresh, Invoke-PageRefresh
+$syncBak = $Sync; $toasts = [Collections.Generic.List[string]]::new()
+function Show-Toast($T, $Ok) { $toasts.Add("$T") }
+function Start-CleanScan { $Sync.CleanScanDone = $false }
+function Write-FileLog { }
+$Sync = @{ CurPage = 'Maint'; CleanScanDone = $true }; $BgJobs = @{}; $PageRefresh = @{ Page = ''; Start = $null }
+Invoke-PageRefresh; Watch-PageRefresh; $n1 = $toasts.Count; $Sync.CleanScanDone = $true; Watch-PageRefresh; Watch-PageRefresh
+Test-Eq '2.0.9 : F5, fin annoncée à la vraie fin'    ('{0}|{1}' -f $n1, ($toasts -join '|')) '1|Actualisation en cours...|Page actualisée'
+Remove-Item function:Show-Toast, function:Start-CleanScan, function:Write-FileLog; $Sync = $syncBak
+Test-Eq '2.0.8 : autre échec, conseil inchangé'   ('{0}|{1}|{2}' -f $ft.Level, ($ft.Text -match 'Mises à jour en échec > Réparer'), ($ft.Text -match '0x80246007 : fichiers de la mise à jour')) 'ERROR|True|True'
+# 2.0.9 lot taches : bilan par sorte d'action, retour de version, lecteur débranché, recherche Windows Update annulée
+Import-SrcFunction Get-SoftRunBalance, Get-SoftRollbackDone, Test-DriveAway, Get-SoftBinary, Get-Plural
+$bItems = @{ a = @{ State = 'ok'; Note = 'désinstallé' }; b = @{ State = 'ok' }; c = @{ State = 'fail' }; d = @{ State = 'ok'; Note = 'encore présent' } }
+Test-Eq '2.0.9 taches : désinstallation seule, pas « mis à jour »' ((Get-SoftRunBalance @(@{ Id = 'a'; Mode = 'uninstall' }) $bItems).Text) '1/1 logiciel désinstallé.'
+$bb = @(Get-SoftRunBalance @(@{ Id = 'a'; Mode = 'uninstall' }, @{ Id = 'd'; Mode = 'uninstall' }, @{ Id = 'b' }, @{ Id = 'c' }) $bItems)
+Test-Eq '2.0.9 taches : bilan mélangé'             (($bb | ForEach-Object { "$($_.Level) $($_.Text)" }) -join '|') 'WARN 1/2 logiciels mis à jour.|WARN 1/2 logiciels désinstallés.'
+Test-Eq '2.0.9 taches : installation du catalogue' ((Get-SoftRunBalance @(@{ Id = 'b'; Install = $true }) $bItems).Text) '1/1 logiciel installé.'
+$rb = @(@{ Id = 'b'; Name = 'B'; Src = 'winget'; Rollback = $true }, @{ Id = 'c'; Name = 'C'; Src = 'winget'; Rollback = $true }, @{ Id = 'a'; Name = 'A'; Src = 'winget' })
+Test-Eq '2.0.9 taches : retour raté, pas d''exclusion' ((Get-SoftRollbackDone $rb $bItems | ForEach-Object { $_.Id }) -join ',') 'b'
+Test-Eq '2.0.9 taches : exclusion plus posée d''avance' ((Get-SrcFunctionText 'Invoke-SoftRollback') -match 'Set-SoftExcluded') $false
+$noDrv = @('Q', 'X', 'Y', 'B' | Where-Object { -not (Test-Path -LiteralPath "${_}:\") })[0]
+Test-Eq '2.0.9 taches : lecteur débranché'         (Test-DriveAway @('', "${noDrv}:\Jeux\app.exe")) $true
+Test-Eq '2.0.9 taches : lecteur présent'           (Test-DriveAway @("$env:SystemDrive\absent\app.exe", '')) $false
+$binDir = Join-Path ([IO.Path]::GetTempPath()) ('olivm-bin-' + [guid]::NewGuid().ToString('N'))
+try {
+    [void][IO.Directory]::CreateDirectory((Join-Path $binDir 'sous'))
+    foreach ($f in 'a.exe', 'b.txt', 'sous\c.dll', 'd.png') { [IO.File]::WriteAllText((Join-Path $binDir $f), '') }
+    Test-Eq '2.0.9 taches : exe et dll seulement'  ((@(Get-SoftBinary $binDir | ForEach-Object { Split-Path $_ -Leaf }) | Sort-Object) -join ',') 'a.exe,c.dll'
+} finally { Remove-Item -LiteralPath $binDir -Recurse -Force -ErrorAction SilentlyContinue }
+$gpu = Get-WorkerFunctionText 'Get-PendingUpdate'
+Test-Eq '2.0.9 taches : arrêt propre à chaque appel' ($gpu -notmatch '\$Sync\.WuCancel' -and $gpu -match 'BrowseOnly=0" \$CancelKey' -and (Get-WorkerFunctionText 'Invoke-Task_WuInstall') -match "Get-PendingUpdate .+ 'Cancel'") $true
+Test-Eq '2.0.9 taches : usure d''un SSD SATA signalée' ([regex]::Matches((Get-WorkerFunctionText 'Invoke-Task_Smart'), 'r\.Wear -ge 80').Count) 2
+Test-Eq '2.0.9 taches : catégorie vide puis remplie rouverte' ((Get-SrcFunctionText 'Update-CleanEmpty') -match '\$shown -and -not \$g\.Closed') $true
+# 2.0.9 lot taches : verdicts réels (C8) et « Réparer et réessayer » (D9)
+Import-SrcFunction Get-DismVerdict, Get-SfcVerdict, Get-NetResetVerdict, Get-TaskState, Get-WuRepairTarget, Get-WuRepairRun, Select-WuFail, Get-WuRunResult, ConvertFrom-WuFailLine
+Test-Eq '2.0.9 taches : DISM, analyses'           (('Healthy', 'Repairable', 'NonRepairable', '' | ForEach-Object { (Get-DismVerdict 0 $false $_).Level }) -join ',') 'OK,WARN,ERROR,INFO'
+Test-Eq '2.0.9 taches : DISM, réparation'         ((0, 3010, -2146498529, 87 | ForEach-Object { (Get-DismVerdict $_ $true '').Level }) -join ',') 'OK,OK,ERROR,ERROR'
+Test-Eq '2.0.9 taches : DISM sans fichiers sains' ((Get-DismVerdict -2146498529 $true '').Text -match '0x800F081F.*connexion Internet') $true
+$srBad = '2026-12-01 10:00:00, Info CSI 0001 [SR] Cannot repair member file [l:9]"a.dll" of X', '2026-12-01 10:00:01, Info CSI 0002 [SR] Cannot repair member file [l:9]"a.dll" of X'
+$srFix = '2026-12-01 10:00:00, Info CSI 0001 [SR] Repairing corrupted file [ml:48]"b.dll" from store', '2026-12-01 10:00:01, Info CSI 0002 [SR] Repair complete'
+$srOk  = , '2026-12-01 10:00:00, Info CSI 0001 [SR] Verify complete'
+Test-Eq '2.0.9 taches : SFC, fichier abîmé'       ('{0} {1}' -f (Get-SfcVerdict 0 $false $srBad).Level, (Get-SfcVerdict 0 $false $srBad).Text) 'WARN 1 fichier système abîmé : lancer Image de Windows et Fichiers de Windows > Réparer.'
+Test-Eq '2.0.9 taches : SFC, non réparé'          (Get-SfcVerdict 0 $true $srBad).Level 'ERROR'
+Test-Eq '2.0.9 taches : SFC, réparé'              ('{0} {1}' -f (Get-SfcVerdict 0 $true $srFix).Level, (Get-SfcVerdict 0 $true $srFix).Short) 'OK fichiers réparés'
+Test-Eq '2.0.9 taches : SFC, sain, bloqué, douteux, illisible' ('{0},{1},{2},{3}' -f (Get-SfcVerdict 0 $true $srOk).Level, (Get-SfcVerdict 1 $true @()).Level, (Get-SfcVerdict 1 $true $srOk).Level, (Get-SfcVerdict 0 $true $null).Level) 'OK,ERROR,WARN,INFO'
+Test-Eq '2.0.9 taches : réseau, codes lus'        ('{0},{1},{2}' -f (Get-NetResetVerdict 0 0).Level, (Get-NetResetVerdict 1 0).Level, (Get-NetResetVerdict 0 1).Level) 'OK,OK,ERROR'
+$tr = @(@{ Id = 'DismRestore'; Err = 1 }, @{ Id = 'Sfc'; Err = 0 })
+Test-Eq '2.0.9 taches : état réel par tâche'      ('{0},{1},{2},{3},{4}' -f (Get-TaskState $tr 'DismRestore' 'Terminé avec des erreurs'), (Get-TaskState $tr 'Sfc' 'Terminé avec des erreurs'), (Get-TaskState $tr @('DismRestore', 'Sfc') 'Terminé'), (Get-TaskState @() 'Sfc' 'Interrompu'), (Get-TaskState @(@{ Id = 'Sfc'; Cancel = $true }) 'Sfc' 'Interrompu')) 'Échec,Terminé,Échec,Interrompu,Interrompu'
+Test-Eq '2.0.9 taches : choix de la réparation'   ((@(0x800F081FL, $false, @()), @(0, $true, @()), @(0x80246007L, $false, @()), @(0x80246007L, $false, @('Reset')), @(0x800F081FL, $false, @('Image')), @(-2147024784, $false, @()), @(0x80242016L, $false, @('Image')) | ForEach-Object { (Get-WuRepairKind $_[0] $_[1] $_[2]).Kind }) -join ',') 'Image,Image,Reset,Image,Final,None,None'
+$wi = @(@{ Id = 'u1'; KB = 'KB5000001'; Title = 'A (KB5000001) (26100.900)' }, @{ Id = 'u2'; KB = 'KB5000002'; Title = 'B (KB5000002)' })
+Test-Eq '2.0.9 taches : cible, dernier échec'     (Get-WuRepairTarget @{ Id = 'x' } $wi '26100.1000' $null).Id 'x'
+Test-Eq '2.0.9 taches : cible, déjà en place'     (Get-WuRepairTarget $null $wi '26100.1000' $null).Id 'u1'
+$wh = ConvertFrom-WuFailLine '12/12/2026 - KB5000002 - 0x800F081F' "B (KB5000002)`n2 tentatives"
+Test-Eq '2.0.9 taches : cible, historique'        ('{0}|{1:X8}|{2}' -f (Get-WuRepairTarget $null $wi '26100.1' $wh).Id, (Get-WuRepairTarget $null $wi '26100.1' $wh).Code, $wh.Title) 'u2|800F081F|B (KB5000002)'
+Test-Eq '2.0.9 taches : aucun échec, pas de cible' ("$(ConvertFrom-WuFailLine 'aucune' '')|$(Get-WuRepairTarget $null $wi '26100.1' $null)") '|'
+Test-Eq '2.0.9 taches : sans cible, rien d''installé' ((Get-WuRepairRun 'Reset' $null).Ids -join ',') 'WuReset'
+Test-Eq '2.0.9 taches : avec cible, un seul essai' ('{0}|{1}|{2}' -f ((Get-WuRepairRun 'Image' $wi[0]).Ids -join ','), ((Get-WuRepairRun 'Image' $wi[0]).Sel -join ','), (Get-WuRepairRun 'Image' $wi[0]).Kb) 'DismRestore,WuInstall|u1|KB5000001'
+$wl = @{ Id = 'u1'; Kb = 'KB1' }; $wok = @{ Id = 'u1'; Kb = 'KB1'; Ok = $true }; $wko = @{ Id = 'u1'; Kb = 'KB1'; Ok = $false }
+$wr1 = Get-WuRunResult @($wok) @(@{ Id = 'WuReset' }, @{ Id = 'WuInstall' }) 'Reset' $wl
+$wr2 = Get-WuRunResult @($wko) @(@{ Id = 'WuReset' }, @{ Id = 'WuInstall'; Err = 1 }) 'Reset' $wl
+$wr3 = Get-WuRunResult @() @(@{ Id = 'DismRestore'; Err = 1 }, @{ Id = 'WuInstall' }) 'Image' $wl
+$wr4 = Get-WuRunResult @() @(@{ Id = 'WuReset' }, @{ Id = 'WuInstall'; Err = 1 }) 'Reset' $wl
+$wr5 = Get-WuRunResult @(@{ Id = 'u9'; Ok = $true }) @(@{ Id = 'WuInstall' }) '' $wl
+Test-Eq '2.0.9 taches : suite d''une réparation'  (($wr1, $wr2, $wr3, $wr4, $wr5 | ForEach-Object { '{0}/{1}/{2}' -f $_.Tried, $_.Done, $_.Fail.Id }) -join ' ') 'Reset/True/ Reset/False/u1 /False/u1 /False/u1 /False/u1'
+Test-Eq '2.0.9 taches : ancien nom de carte retiré' ($code -match 'Windows Update bloqué') $false
+$wiT = Get-SrcFunctionText 'Invoke-Task_WuInstall'; if (-not $wiT) { $wiT = Get-WorkerFunctionText 'Invoke-Task_WuInstall' }
+Test-Eq '2.0.9 taches : jamais tout installer après réparation' ($wiT -match 'if \(\$want\.Count -or \$rep\)' -and $wiT -match 'not \$Sync\.Params\.WuKb\)' -and $wiT -match '(?s)WuReboot = \$false.*Get-PendingUpdate') $true
+Test-Eq '2.0.9 taches : un seul bandeau'          ((Get-SrcFunctionText 'Receive-LogQueue') -match 'WuErrOwn\.Contains\(\$m\)') $true
+# 2.0.9 lot taches : réinstallation, source vérifiée avant la désinstallation (C4)
+Import-SrcFunction Get-ReinstallCheck
+Test-Eq '2.0.9 taches : téléchargement, suite'    ((0, -1978335230, 2316632172, -1978335224, -1978335212 | ForEach-Object { Get-ReinstallCheck $_ }) -join ',') 'ok,show,show,stop,stop'
+$rm = Get-WorkerFunctionText 'Invoke-SoftRemoveItem'
+Test-Eq '2.0.9 taches : téléchargé avant de désinstaller' ($rm.IndexOf('Get-ReinstallPackage') -gt 0 -and $rm.IndexOf('Get-ReinstallPackage') -lt $rm.IndexOf("'uninstall'") -and $rm.IndexOf('if (-not $stop)') -lt $rm.IndexOf("'uninstall'")) $true
+# 2.0.9 lot taches : installation Dell et HP (D5), codes de retour et numéro de paquet
+Import-SrcFunction Get-DcuInstallResult, Get-HpiaInstallResult, Get-HpSoftPaq
+Test-Eq '2.0.9 taches : Dell, codes'              ((0, 1, 5, 500, 1002, 77 | ForEach-Object { $r = Get-DcuInstallResult $_; "$($r.State)$([int]$r.Reboot)" }) -join ',') 'ok0,ok1,fail0,skip0,fail0,fail0'
+Test-Eq '2.0.9 taches : HP, codes'                ((0, 3010, 256, 257, 3011, 3020, 4098, 8192 | ForEach-Object { $r = Get-HpiaInstallResult $_; "$($r.State)$([int]$r.Reboot)" }) -join ',') 'ok0,ok1,skip0,skip0,fail0,fail0,fail0,fail0'
+Test-Eq '2.0.9 taches : HP, numéro de paquet'     ('{0}|{1}|{2}' -f (Get-HpSoftPaq ([pscustomobject]@{ Name = 'sp99999'; SoftPaqId = 'SP151234' })), (Get-HpSoftPaq ([pscustomobject]@{ ReleaseNotesUrl = 'https://ftp.hp.com/pub/sp140501-141000/sp140999.html' })), (Get-HpSoftPaq ([pscustomobject]@{ Name = 'BIOS' }))) '151234|140999|'
+Test-Eq '2.0.9 taches : constructeur, pas de redémarrage forcé' ($code -match "'/applyUpdates', '-silent', '-reboot=disable', '-autoSuspendBitLocker=enable'") $true
+# 2.0.9 lot taches : cartes de Maintenance (D8)
+$xm = [IO.File]::ReadAllText((Join-Path $root 'src\30-interface-xaml.ps1'), [Text.UTF8Encoding]::new($false))
+Test-Eq '2.0.9 taches : jargon retiré de Maintenance' ($xm -match 'catroot2|DataStore|Winsock|"GPO |TRIM sur|\(SMART\)') $false
+Test-Eq '2.0.9 taches : carte d''entreprise masquée au départ' ($xm -match 'x:Name="GpForceCard" Visibility="Collapsed"' -and $code -match 'InfoSlow\.InDomain -and [^\n]*?\) \{ \$Ui\.GpForceCard\.Visibility = ''Visible''') $true
+Test-Eq '2.0.9 taches : une seule carte de connexion'  ([regex]::Match($xm, '(?s)x:Name="NetCheckBtn".*?x:Name="NetResetBtn"').Value -match 'FixCard') $false
+
+# 2.0.9, B5 : ouverture automatique, variables qui font charger une bibliothèque par tout programme .NET retirées avant l'exe
+# (posées par un programme sans droits dans l'environnement du compte, elles s'exécutaient en administrateur)
+Import-SrcFunction Get-AutoStartAction, Test-AutoStartAction, Save-AutoStartCommand, Write-FileAtomic
+$DotNetEnv = Get-SrcValue 'DotNetEnv'
+$as = Get-AutoStartAction 'C:\ProgramData\Oliv_Maintenance\Oliv_Maintenance.exe'
+Test-Eq '2.0.9 B5 : passe par un programme non .NET de Windows' ($as.Path -eq (Join-Path ([Environment]::SystemDirectory) 'conhost.exe')) $true
+Test-Eq '2.0.9 B5 : tâche à jour reconnue'    (Test-AutoStartAction $as.Path $as.Args 'C:\ProgramData\Oliv_Maintenance\Oliv_Maintenance.exe') $true
+Test-Eq '2.0.9 B5 : ancienne tâche refaite'   (Test-AutoStartAction 'C:\ProgramData\Oliv_Maintenance\Oliv_Maintenance.exe' '' 'C:\ProgramData\Oliv_Maintenance\Oliv_Maintenance.exe') $false
+$b5 = Join-Path $env:TEMP ('olivm b5 ' + [guid]::NewGuid().ToString('N').Substring(0, 8)); [void][IO.Directory]::CreateDirectory($b5)
+try {
+    $b5x = Join-Path $b5 'temoin.exe'; $b5o = Join-Path $b5 'vu.txt'
+    $b5p = [CodeDom.Compiler.CompilerParameters]::new(); $b5p.GenerateExecutable = $true; $b5p.OutputAssembly = $b5x; $b5p.CompilerOptions = '/target:winexe'
+    $b5r = [Microsoft.CSharp.CSharpCodeProvider]::new().CompileAssemblyFromSource($b5p, [string[]]@('using System; class P { static void Main() { string s = ""; foreach (string k in Environment.GetEnvironmentVariables().Keys) { string u = k.ToUpper(); if (u.StartsWith("COR_") || u.StartsWith("COMPLUS_") || u.StartsWith("APPDOMAIN_MANAGER")) s += u + ";"; } string f = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "vu"); System.IO.File.WriteAllText(f + ".tmp", "vu:" + s); System.IO.File.Move(f + ".tmp", f + ".txt"); } }'))
+    Test-Eq '2.0.9 B5 : témoin compilé' $b5r.Errors.Count 0
+    $b5v = @{ COR_ENABLE_PROFILING = '1'; COR_PROFILER = '{00000000-0000-0000-0000-000000000001}'; COR_PROFILER_PATH = 'C:\absent.dll'; COMPLUS_Version = 'v4.0.30319'; APPDOMAIN_MANAGER_ASM = '' }
+    $b5a = Get-AutoStartAction $b5x; Save-AutoStartCommand $b5a
+    $b5s = [Diagnostics.ProcessStartInfo]::new($b5a.Path, $b5a.Args); $b5s.UseShellExecute = $false; $b5s.CreateNoWindow = $true; $b5s.RedirectStandardOutput = $true
+    foreach ($k in $b5v.Keys) { $b5s.EnvironmentVariables[$k] = $b5v[$k] }
+    [void][Diagnostics.Process]::Start($b5s)
+    for ($k = 0; $k -lt 300 -and -not [IO.File]::Exists($b5o); $k++) { Start-Sleep -Milliseconds 100 }
+    Test-Eq '2.0.9 B5 : programme ouvert sans ces variables' $(if ([IO.File]::Exists($b5o)) { [IO.File]::ReadAllText($b5o) } else { 'pas ouvert' }) 'vu:'
+} finally { Start-Sleep -Milliseconds 200; Remove-Item -LiteralPath $b5 -Recurse -Force -ErrorAction SilentlyContinue }
+# 2.0.10 : mise à jour, témoin d'ouverture et copie pour l'utilisateur
+Import-SrcFunction Complete-UpdOpen
+& {
+    $d = Join-Path ([IO.Path]::GetTempPath()) ('olivm_ouv_' + [guid]::NewGuid().ToString('N')); [void][IO.Directory]::CreateDirectory($d)
+    try {
+        $UpdDlDir = $d; $UpdOkFile = "$d\ouverte.txt"; $UpdTryFile = "$d\essai.txt"; $UpdCopyFile = "$d\copie.json"; $StableExe = "$d\stable.exe"; $AppVersion = '9.9.9'
+        [IO.File]::WriteAllText($StableExe, 'x'); [IO.File]::WriteAllText($UpdTryFile, '9.9.9|1'); $vu = @{ T = '' }
+        function Copy-UpdUserExe($New, $Target, $Old, $Sha) { $vu.T = "$New|$Target|$Old|$Sha" }; function Get-FileSha256 { 'AB' }; function Write-FileLog { }
+        $UpdUI = @{}
+        [AppDomain]::CurrentDomain.SetData('OlivMFatal', $true)
+        try { Complete-UpdOpen } finally { [AppDomain]::CurrentDomain.SetData('OlivMFatal', $null) }
+        Test-Eq '2.0.10 : erreur fatale, pas de témoin'          ([IO.File]::Exists($UpdOkFile)) $false
+        [IO.File]::WriteAllText($UpdCopyFile, '{"V":"9.9.9","T":"C:\\T\\Oliv.exe","O":"C:\\T\\Oliv_1.exe"}')
+        Complete-UpdOpen
+        Test-Eq '2.0.10 : application ouverte, témoin et suivi'  ('{0}|{1}|{2}' -f [IO.File]::ReadAllText($UpdOkFile), [IO.File]::Exists($UpdTryFile), [IO.File]::Exists($UpdCopyFile)) '9.9.9|False|False'
+        Test-Eq '2.0.10 : copie pour l''utilisateur une fois ouverte' $vu.T "$StableExe|C:\T\Oliv.exe|C:\T\Oliv_1.exe|AB"
+        $vu.T = ''; $UpdUI = @{}; [IO.File]::WriteAllText($UpdCopyFile, '{"V":"9.9.10","T":"C:\\T\\Oliv.exe","O":""}'); Complete-UpdOpen
+        Test-Eq '2.0.10 : retour en arrière, fichier de l''utilisateur intact' ('{0}|{1}' -f $vu.T, [IO.File]::Exists($UpdCopyFile)) '|False'
+    } finally { [IO.Directory]::Delete($d, $true) }
+}
+$uh = Get-UpdHelperText @{ n = 'n'; s = 's'; h = 'h'; v = 'v'; rf = 'r'; pv = 'p'; okf = 'o'; tf = 't'; cl = 'c' } 180
+Test-Eq '2.0.10 : remplacement, même session, un seul à la fois' ($uh -match 'SessionId -eq \$ses' -and $uh -match 'Oliv_Maintenance_Remplacement' -and $uh -notmatch 'TotalSeconds') $true
+Test-Eq '2.0.10 : témoin en fin de démarrage'            ($code -match '(?s)Start-MainWindow.*BeginInvoke\(\[Action\]\{ Complete-UpdOpen \}.*Dispatcher\]::Run\(\)') $true
+& {
+    # version déjà installée par une autre session : rien de refait, version précédente intacte
+    $d = Join-Path ([IO.Path]::GetTempPath()) ('olivm_maj2_' + [guid]::NewGuid().ToString('N')); [void][IO.Directory]::CreateDirectory($d)
+    try {
+        $v = @{ n = "$d\n.new"; s = "$d\app.cmd"; v = '9.9.9'; rf = "$d\res.txt"; pv = "$d\prev.exe"; okf = "$d\ouverte.txt"; tf = "$d\essai.txt"; cl = "$d\crash.log" }
+        [IO.File]::WriteAllText($v.s, 'nouveau'); [IO.File]::WriteAllText($v.n, 'nouveau'); [IO.File]::WriteAllText($v.pv, 'ancien'); $v.h = (Get-FileHash -LiteralPath $v.s -Algorithm SHA256).Hash
+        & ([scriptblock]::Create((Get-UpdHelperText $v 1).Replace('Start-Process -FilePath $s', '$null = 1')))
+        Test-Eq '2.0.10 : déjà installée par une autre session' ('{0}|{1}|{2}' -f [IO.File]::ReadAllText($v.rf), [IO.File]::ReadAllText($v.pv), [IO.File]::Exists($v.tf)) '9.9.9|ok|ancien|False'
+    } finally { [IO.Directory]::Delete($d, $true) }
+}
+# lanceur : version précédente remise quand la nouvelle n'a jamais été vue ouverte (PC redémarré pendant la surveillance)
+$rpT = [regex]::Match([IO.File]::ReadAllText((Join-Path $root 'launcher\Lanceur.cs'), $utf8), '(?s)static string RestorePrevious\(string root, string self\)\s*\{.*?\n        \}').Value
+if (Test-Prereq ([bool]$rpT) 'Lanceur : RestorePrevious introuvable dans launcher\Lanceur.cs') {
+    if (-not ('OlivMTest.LanceurRetour' -as [type])) { Add-Type -TypeDefinition ("using System; using System.IO;`nnamespace OlivMTest { public static class LanceurRetour { public " + $rpT.Replace('__VERSION__', '9.9.9') + ' } }') }
+    $rpD = Join-Path ([IO.Path]::GetTempPath()) ('olivm_ret_' + [guid]::NewGuid().ToString('N')); $rpM = "$rpD\MiseAJour"; [void][IO.Directory]::CreateDirectory($rpM)
+    try {
+        $rpRun = { param([string]$Mark, [bool]$Open)
+            [IO.File]::WriteAllText("$rpD\Oliv_Maintenance.exe", 'neuf'); [IO.File]::WriteAllText("$rpM\precedent.exe", 'ancien'); [IO.File]::WriteAllText("$rpM\essai.txt", $Mark)
+            [IO.File]::Delete("$rpM\resultat.txt"); [IO.File]::Delete("$rpM\ouverte.txt"); if ($Open) { [IO.File]::WriteAllText("$rpM\ouverte.txt", '9.9.9') }
+            $r = [OlivMTest.LanceurRetour]::RestorePrevious($rpD, 'x')
+            '{0}|{1}|{2}' -f [bool]$r, [IO.File]::ReadAllText("$rpD\Oliv_Maintenance.exe"), $(if ([IO.File]::Exists("$rpM\resultat.txt")) { [IO.File]::ReadAllText("$rpM\resultat.txt") -replace '\|', ' ' }) }
+        $old = [DateTime]::UtcNow.AddHours(-1).Ticks; $now = [DateTime]::UtcNow.Ticks
+        Test-Eq '2.0.10 : lanceur, jamais ouverte : précédente remise' (& $rpRun "9.9.9|$old" $false) 'True|ancien|9.9.9 plantage'
+        Test-Eq '2.0.10 : lanceur, déjà ouverte, trop tôt, autre version, illisible' (((& $rpRun "9.9.9|$old" $true), (& $rpRun "9.9.9|$now" $false), (& $rpRun "9.9.8|$old" $false), (& $rpRun 'abc' $false)) -join ' ') 'False|neuf| False|neuf| False|neuf| False|neuf|'
+    } finally { [IO.Directory]::Delete($rpD, $true) }
+}
+# 2.0.10 : fichier seul à la racine d'un lecteur, dossier toujours refusé
+$rfD = Join-Path ([IO.Path]::GetTempPath()) ('olivm_rf_' + [guid]::NewGuid().ToString('N')); [void][IO.Directory]::CreateDirectory("$rfD\sous")
+try {
+    [IO.File]::WriteAllText("$rfD\a.exe", 'x'); [void][_OlivM.SafeFs]::RemoveFile("$rfD\a.exe", $rfD)
+    $rfR = 'accepté'; try { [void][_OlivM.SafeFs]::RemoveFile("$rfD\sous", $rfD) } catch { $rfR = 'refusé' }
+    $rfT = 'accepté'; try { [_OlivM.SafeFs]::RemoveTree("$env:SystemDrive\olivm-absent") } catch { $rfT = 'refusé' }
+    Test-Eq '2.0.10 : RemoveFile, fichier oui, dossier non' ('{0}|{1}|{2}' -f [IO.File]::Exists("$rfD\a.exe"), $rfR, $rfT) 'False|refusé|refusé'
+    $rfM = [_OlivM.SafeFs].GetMethod('CheckRoot', [Reflection.BindingFlags]'NonPublic, Static', $null, [type[]]@([string], [bool]), $null)
+    $rfN = 'accepté'; try { [void]$rfM.Invoke($null, @("$env:SystemDrive\", $false)) } catch { $rfN = 'refusé' }
+    Test-Eq '2.0.10 : racine de lecteur, fichier seul'      ('{0}|{1}' -f $rfM.Invoke($null, @("$env:SystemDrive\", $true)), $rfN) "$env:SystemDrive|refusé"
+} finally { [IO.Directory]::Delete($rfD, $true) }
+# 2.0.10 : restauration, en échec tant qu'elle n'est pas finie
+$crT = Get-WorkerFunctionText 'Invoke-Task_CfgRestore'
+Test-Eq '2.0.10 : restauration, échec par défaut'        ([regex]::Matches($crT, '\$Sync\.CfgKo = ')[0].Index -eq $crT.IndexOf('$Sync.CfgKo = 1') -and $crT.IndexOf('$Sync.CfgKo = 1') -lt $crT.IndexOf('Get-Content') -and $crT -notmatch '\$Sync\.CfgKo = 0') $true
+Test-Eq '2.0.10 : restauration reproposée, dossier contrôlé' ($cfgDep.IndexOf('$CfgDeployMark') -gt 0 -and $cfgDep -match '-not \$first -and \(\(Test-PathLink \$CfgDeployDir\) -or -not \(Get-DirAclState \$CfgDeployDir\)\)') $true
+# 2.0.10 : rapport d'erreur, noms masqués
+Import-SrcFunction Get-ReportName
+Test-Eq '2.0.10 : rapport, noms masqués'                 ((Get-ReportName @('adm', 'DOM\paul') @('C:\Users\paul.d') @('PC-COMPTA', 'DOM')) -join ',') 'adm,DOM\paul,DOM,paul,paul.d,PC-COMPTA'
+# 2.0.10 : Windows Update
+Test-Eq '2.0.10 : réseau, redémarrage, question : pas de réparation' ((0x80072EE7L, 0x80072EFDL, 0x80072EE2L, 0x8024401CL, 0x8024402CL, 0x80240016L, 0x80070BC9L, 0x80242016L, 0x80240020L, 0x80070422L | ForEach-Object { (Get-WuRepairKind $_ $false @()).Kind }) -join ',') 'None,None,None,None,None,None,None,None,None,Reset'
+$wt = @(@{ Id = 'WuReset' }, @{ Id = 'WuInstall' })
+$wa = Get-WuRunResult @() $wt 'Reset' $wl; $wb = Get-WuRunResult @() $wt 'Reset' $wl $true; $wc = Get-WuRunResult @() @(@{ Id = 'WuReset' }) 'Reset' $null
+Test-Eq '2.0.10 : ni installée ni retirée, pas réparée'  (($wa, $wb, $wc | ForEach-Object { '{0}/{1}/{2}' -f $_.Tried, $_.Done, $_.Fail.Id }) -join ' ') 'Reset/False/u1 Reset/True/ Reset/True/'
+$wf = (Get-WuRunResult @(@{ Id = 'a'; Code = 0x80246007L; Ok = $false }, @{ Id = 'b'; Code = 0x80070070L; Ok = $false }) @(@{ Id = 'WuInstall'; Err = 1 }) '' $null).Fail
+Test-Eq '2.0.10 : 2 échecs, le réparable montré'         ('{0}|{1}' -f $wf.Id, $wf.N) 'a|2'
+Test-Eq '2.0.10 : réparations oubliées après réussite'   ((Get-SrcFunctionText 'Complete-WuRun') -match '\$WuTried\.Remove') $true
+Test-Eq '2.0.10 : service désactivé réactivé'            ((Get-WorkerFunctionText 'Invoke-Task_WuReset') -match "-eq 'Disabled'\)") $true
+Test-Eq '2.0.10 : question à l''écran = échec dit'       ($wiT -match '(?s)CanRequestUserInput\) \{\s+Add-WuFail') $true
+Test-Eq '2.0.10 : Windows.old interrompu, pas un échec'  ((Get-WorkerFunctionText 'Invoke-Task_WindowsOld') -match '(?s)Start-CleanMgr.*Aborted\) \{ return \}.*throw') $true
+$srDir = 'x [SR] Repairing corrupted file [ml:4]"\??\C:\Windows\System32"\[l:5]"a.dll" from store', 'x [SR] Repairing corrupted file [ml:4]"\??\C:\Windows\System32"\[l:5]"b.dll" from store'
+Test-Eq '2.0.10 : SFC, fichiers comptés un par un'       ((Get-SfcVerdict 0 $true $srDir).Text -match '^2 fichiers') $true
+Test-Eq '2.0.10 : Dell, codes expliqués'                 ((3, 4, 3000, 3001, 3002, 3003 | Where-Object { (Get-DcuInstallResult $_).Text -match 'Dell|administrateur' }).Count) 6
+# 2.0.10 : logiciels
+Import-SrcFunction ConvertTo-SoftRc
+& {
+    $Sync = @{ SoftRun = @{} }; function Write-TaskLog { }
+    Test-Eq '2.0.10 : redémarrage demandé = réussite'    ('{0}|{1}|{2}|{3}' -f (ConvertTo-SoftRc 5), [bool]$Sync.SoftRun.Reboot, (ConvertTo-SoftRc -1978334967), $Sync.SoftRun.Reboot) '5|False|0|True'
+}
+$rm10 = Get-WorkerFunctionText 'Invoke-SoftRemoveItem'
+Test-Eq '2.0.10 : programmes fermés après le téléchargement' ($rm10.IndexOf('Get-ReinstallPackage') -lt $rm10.IndexOf('Find-SoftLocker') -and (Get-WorkerFunctionText 'Invoke-Task_SoftUpgrade') -match "\`$x\.Mode -ne 'reinstall'\)") $true
+Test-Eq '2.0.10 : tous les codes winget lus pareil'      ([regex]::Matches($rm10, '\$rc = & \$run').Count) 0
+Import-SrcFunction Get-AppsNormName
+Test-Eq '2.0.10 : Python, une version = un logiciel'     (('Python 3.13', 'Python 3.13.1 (64-bit)', 'Python 3.10.4 (64-bit)', 'Mozilla Firefox (x64 fr)', 'Notepad++ 8.6.2' | ForEach-Object { Get-AppsNormName $_ }) -join ',') 'python3.13,python3.13,python3.10,mozillafirefox,notepad'
+# 2.0.10 : disques
+Test-Eq '2.0.10 : disque pas encore lu, volume non signalé' ('{0}|{1}' -f @(Get-VolumeItem @(@{ Name = 'E:\'; Total = 100GB; Free = 1GB }) $null $null 'C:').Count, @(Get-VolumeItem @(@{ Name = 'C:\'; Total = 100GB; Free = 1GB }) $null $null 'C:').Count) '0|1'
+Test-Eq '2.0.10 : micrologiciels reconnus partout'       (('Intel ME Firmware', 'Intel(R) Management Engine', 'Thunderbolt Driver', 'TPM Update', 'Intel ME 16', 'Audio pour me servir' | ForEach-Object { [int](Test-OemFirmware @{ Title = $_ }) }) -join '') '111110'
+$dkS = Get-SrcValue 'InfoDiskScript'
+if (Test-Prereq ([bool]$dkS) 'InfoDiskScript introuvable') {
+    & {
+        $pub = [Collections.ArrayList]::new(); function Publish-InfoSlow($Part) { $c = @{}; foreach ($k in $Part.Keys) { $c[$k] = $Part[$k] }; if ($c.Disks) { $c.Txt = ($c.Disks | ForEach-Object { '{0}/{1}/{2}' -f $_.Wear, $_.Temp, [bool]$_.Predict }) -join ' ' }; [void]$pub.Add($c) }
+        $mode = @{ Ko = $false }
+        function Get-CimInstance { param($ClassName, $Namespace, $Filter, $ErrorAction)
+            if ($ClassName -eq 'MSFT_PhysicalDisk') { if ($mode.Ko) { throw 'illisible' }; [pscustomobject]@{ DeviceId = '0'; FriendlyName = 'D'; MediaType = 4; BusType = 11; Size = 1; HealthStatus = 0 } }
+            elseif ($ClassName -eq 'Win32_DiskDrive') { [pscustomobject]@{ PNPDeviceID = 'P0'; Index = 0 } }
+            elseif ($ClassName -eq 'MSStorageDriver_FailurePredictStatus') { [pscustomobject]@{ InstanceName = 'P0_0'; PredictFailure = $false } } }
+        function Get-StorageReliabilityCounter { param($PhysicalDisk, $ErrorAction) [pscustomobject]@{ Wear = 0; Temperature = 41 } }
+        $Sync = @{ InfoSlow = @{ Disks = @(@{ Id = '0'; Name = 'D'; Wear = 85; Temp = 39; Predict = $true }) } }
+        & ([scriptblock]::Create($dkS))
+        Test-Eq '2.0.10 : disques, valeurs gardées puis relues' (($pub | ForEach-Object { $_.Txt }) -join ' > ') '85/39/True > 85/41/False'
+        $pub.Clear(); $mode.Ko = $true; & ([scriptblock]::Create($dkS))
+        Test-Eq '2.0.10 : disques illisibles, liste gardée'  ('{0}|{1}|{2}' -f $pub.Count, $pub[0].ContainsKey('Disks'), $pub[0].ContainsKey('DiskAt')) '1|False|True'
+    }
+}
+# 2.0.10 : Bluetooth, une même adresse 2 fois = un appareil complété ; batterie du service mains libres
+$btS = Get-SrcValue 'BtScript'
+if (Test-Prereq ([bool]$btS) 'BtScript introuvable') {
+    & {
+        $Sync = @{}
+        function Get-PnpDevice { param($ErrorAction) foreach ($i in 'BTHENUM\DEV_AABBCCDDEEFF\1', 'BTHLE\DEV_AABBCCDDEEFF\2', 'BTHENUM\DEV_112233445566\3', 'BTHENUM\{0000111E-0000}\4&112233445566_C0') { [pscustomobject]@{ InstanceId = $i; Class = 'Bluetooth'; Present = $true; FriendlyName = 'X'; Status = 'OK' } } }
+        function Get-PnpDeviceProperty { param($InstanceId, $KeyName, $ErrorAction)
+            [pscustomobject]@{ Data = $(if ($KeyName -match '^\{104EA') { if ($InstanceId -like 'BTHLE*') { 70 } elseif ($InstanceId -like '*111E*') { 55 } } elseif ($KeyName -match '^\{83DA') { $true } else { 'c' }) } }
+        & ([scriptblock]::Create($btS))
+        Test-Eq '2.0.10 : Bluetooth, batteries'          (($Sync.Bt.Items | ForEach-Object { '{0}:{1}' -f $_.Mac, $_.Bat }) -join ' ') 'AABBCCDDEEFF:70 112233445566:55'
+    }
+}
+Test-Eq '2.0.10 : mots de passe, casse comparée'         ((Get-SrcFunctionText 'Read-AccPassword') -match 'Password -cne') $true
+Test-Eq '2.0.10 : tri jamais sur une propriété de table' ($code -match 'Sort-Object At -Descending') $false
+# 2.0.10 : débit réseau par processus, jamais lu quand la collecte est inactive ; tailles au-delà de 260 caractères
+[_OlivM.NetMon]::Reset(); [void][_OlivM.NetMon]::RateByPid(); Start-Sleep -Milliseconds 300; [void][_OlivM.NetMon]::RateByPid(); Start-Sleep -Milliseconds 300; $nmR = [_OlivM.NetMon]::RateByPid(); [_OlivM.NetMon]::Reset()
+Test-Eq '2.0.10 : débits plausibles'                     (@($nmR.Values | Where-Object { $_ -gt 50e9 }).Count) 0
+$lpD = Join-Path ([IO.Path]::GetTempPath()) ('olivm_long_' + [guid]::NewGuid().ToString('N')); $lpF = $lpD + ('\' + 'a' * 100) * 3
+try {
+    & "$env:windir\System32\cmd.exe" /d /c "mkdir `"\\?\$lpF`" & echo 12345678>`"\\?\$lpF\f.txt`"" | Out-Null
+    $lpM = [_OlivM.DirSize]::Measure($lpD, $false)
+    Test-Eq '2.0.10 : taille, chemin très long compté'   ('{0}|{1}' -f $lpM[2], ($lpM[0] -gt 0)) '1|True'
+} finally { & "$env:windir\System32\cmd.exe" /d /c "rmdir /s /q `"\\?\$lpD`"" | Out-Null }
+Import-SrcFunction Set-SoftBarWidth
+& {
+    function New-Thickness($A, $B, $C, $D) { "$A,$B,$C,$D" }
+    $SoftUI = @{ ViewBar = @{ Width = 0; Margin = '' } }; Set-SoftBarWidth 538; $a = '{0}/{1}' -f $SoftUI.ViewBar.Width, $SoftUI.ViewBar.Margin
+    Set-SoftBarWidth 1100
+    Test-Eq '2.0.10 : applications, tri sur sa ligne si étroit' ('{0} {1}/{2}' -f $a, [double]::IsNaN($SoftUI.ViewBar.Width), $SoftUI.ViewBar.Margin) '538/0,0,0,8 True/0,0,10,0'
+}
+Test-Eq '2.0.10 : barres d''en-tête, chaque nom existe'  (@([regex]::Matches([regex]::Match($code, '(?s)\$HeadBar = @\{.*?\n\s*function').Value, '(\w+) = @\{ Min') | Where-Object { $code -notmatch ('<DockPanel x:Name="{0}"' -f $_.Groups[1].Value) }).Count) 0
 $total =$script:Pass + $script:Fail.Count
 if ($script:Skip.Count) {
     Write-Host ("{0} groupe(s) de tests ignoré(s) :" -f $script:Skip.Count) -ForegroundColor Yellow

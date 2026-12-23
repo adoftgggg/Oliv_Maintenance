@@ -59,9 +59,9 @@ function Set-ListHeader($Head, $Cols, $ListUI, [scriptblock]$Apply) {
             $ar = New-Text ''; $ar.FontFamily = [Windows.Media.FontFamily]::new('Segoe Fluent Icons, Segoe MDL2 Assets'); $ar.FontSize = 9; $ar.Margin = New-Thickness 6 2 0 0; $ar.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'AccentBrush')
             [void]$sp.Children.Add($t); [void]$sp.Children.Add($ar)
             if ($c.K) {
-                $sp.Cursor = [Windows.Input.Cursors]::Hand; $sp.ToolTip = 'Trier sur cette colonne (nouveau clic : ordre inverse)'
-                $sp.Tag = @{ K = $c.K; U = $ListUI; A = $Apply }
-                $sp.Add_MouseLeftButtonUp({ param($s, $e) $x = $s.Tag; if ($x.U.SortKey -eq $x.K) { $x.U.SortDesc = -not $x.U.SortDesc } else { $x.U.SortKey = $x.K; $x.U.SortDesc = $false }; & $x.A })
+                $sp = New-PlainButton $sp { param($s, $e) $x = $s.Tag; if ($x.U.SortKey -eq $x.K) { $x.U.SortDesc = -not $x.U.SortDesc } else { $x.U.SortKey = $x.K; $x.U.SortDesc = $false }; & $x.A } @{ K = $c.K; U = $ListUI; A = $Apply } "Trier par $($c.T)"
+                $sp.HorizontalAlignment = 'Left'; $sp.Padding = New-Thickness 4 2 4 2; $sp.Margin = New-Thickness -4 -2 0 -2
+                $sp.ToolTip = 'Trier sur cette colonne (nouveau clic : ordre inverse)'
                 $ListUI.HeadCells[$c.K] = $ar
             }
             [Windows.Controls.Grid]::SetColumn($sp, $i); [void]$Head.Children.Add($sp)

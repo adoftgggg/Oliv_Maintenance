@@ -39,13 +39,14 @@ function Save-TweakReference {
 }
 # changement fait par l'application (réglage, mode jeu, restauration) : valeurs relues et reportées tout de suite dans la
 # référence, même avant la comparaison de l'ouverture (sinon la volonté de l'utilisateur était signalée comme un écart)
-function Update-TweakReference([string[]]$Ids) {
+# $Values : valeurs déjà lues (identifiant > valeur), pas relues ; sinon valeurs lues ici
+function Update-TweakReference([string[]]$Ids, $Values) {
     $ref = Read-TweakReference
     if (-not $ref) { if ($TweakWatch.Checked) { Save-TweakReference }; return }
     $vals = [ordered]@{}; foreach ($p in $ref.Values.PSObject.Properties) { $vals[$p.Name] = $p.Value }
     foreach ($id in $Ids) {
         $tw = @($Tweaks | Where-Object { "$($_.Id)" -eq $id })[0]; if (-not $tw) { continue }
-        try { $v = Get-TweakValue $tw; if ($null -ne $v) { $vals[$id] = $v } } catch { Write-Ignored 'Réglages de référence' $_ }
+        try { $v = $(if ($Values -and $Values.ContainsKey($id)) { $Values[$id] } else { Get-TweakValue $tw }); if ($null -ne $v) { $vals[$id] = $v } } catch { Write-Ignored 'Réglages de référence' $_ }
     }
     # écart déjà signalé pour ces réglages : retiré du bandeau
     if ($TweakWatch.Diff) { $TweakWatch.Diff = @($TweakWatch.Diff | Where-Object { "$($_.R.Tweak.Id)" -notin $Ids }); if (-not $TweakWatch.Diff.Count) { Close-TweakDriftBanner } }
@@ -110,7 +111,8 @@ function Restore-TweakReference {
     if ($Sync.Running) { Show-Info 'Une tâche est en cours : rétablir les réglages une fois terminée.'; return }
     if (-not (Confirm-List ('Rétablir {0} {1} ?' -f $diff.Count, (Get-Plural $diff.Count 'réglage' 'réglages')) (@($diff | ForEach-Object { $_.Line }) + @(Get-TweakDataLossLine $diff | ForEach-Object { 'Attention : ' + $_ })) 'Valeur actuelle > valeur rétablie (celle du dernier passage de l''application). Un instantané des réglages actuels est enregistré avant.' 'Rétablir')) { return }
     Save-TweakSnapshot 'Avant le rétablissement des réglages modifiés hors de l''application' @($diff | ForEach-Object { $_.Line })
-    foreach ($d in $diff) { Invoke-TweakChange $d.R $d.V }
+    # référence enregistrée une fois, plus bas (Save-TweakReference garde les écarts non rétablis)
+    Invoke-TweakBatch $diff -NoReference
     Update-ApplyButton
     # réglages refusés (stratégie de domaine, logiciel tiers) ou relus différents : gardés dans l'écart (leur valeur de
     # référence est conservée, l'écart sera de nouveau signalé) ; avant, « N rétablis » annoncé et l'écart oublié

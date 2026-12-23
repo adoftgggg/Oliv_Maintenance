@@ -12,7 +12,7 @@ $CfgParts = [ordered]@{
     Reglages  = @('Réglages de Windows', 'Réglages faits avec l''application : confidentialité, interface, performances, mises à jour...', 'ui')
     Interface = @('Paramètres de l''application', 'Thème, taille, démarrage, ouverture de session, onglets et cartes masqués, ordre des cartes', 'ui')
     Apps      = @('Applications', 'Réinstallées automatiquement par winget ou le Microsoft Store (liste ci-dessous)', 'ui')
-    Browsers  = @('Navigateurs', 'Chrome, Edge, Brave, Opera, Vivaldi, Firefox : favoris, mots de passe, historique, préférences (fermés pendant la copie)', 'file')
+    Browsers  = @('Navigateurs', 'Chrome, Edge, Brave, Opera, Vivaldi, Firefox : favoris, historique, préférences (fermés pendant la copie). Mots de passe : garantis seulement par la synchronisation ou l''export du navigateur', 'file')
     Wifi      = @('Réseaux Wi-Fi', 'Réseaux enregistrés avec leur clé, reconnectés automatiquement', 'file')
     Printers  = @('Imprimantes', 'Imprimantes, pilotes et ports (PrintBrm, outil de Microsoft), imprimantes partagées', 'file')
     Pst       = @('Fichiers PST d''Outlook', 'PST rattachés aux profils Outlook et ceux des dossiers habituels (Outlook fermé pendant la copie)', 'file')
@@ -21,7 +21,26 @@ $CfgParts = [ordered]@{
 }
 # 2.0 b20 : icône de chaque élément dans la fenêtre de choix
 $CfgPartGlyph = @{ Self = 0xE90F; Reglages = 0xE713; Interface = 0xE771; Apps = 0xE71D; Browsers = 0xE774; Wifi = 0xE701; Printers = 0xE749; Pst = 0xE715; AppData = 0xE8D7; Folders = 0xE8B7 }
-$CfgFolders = [ordered]@{ Desktop = @('Bureau', $true); Documents = @('Documents', $true); Pictures = @('Images', $true); Music = @('Musique', $false); Videos = @('Vidéos', $false); Downloads = @('Téléchargements', $false) }
+# nom affiché, coché par défaut, valeur de User Shell Folders (même table que $BkFolders du script des tâches)
+$CfgFolders = [ordered]@{ Desktop = @('Bureau', $true, 'Desktop'); Documents = @('Documents', $true, 'Personal'); Pictures = @('Images', $true, 'My Pictures'); Music = @('Musique', $false, 'My Music'); Videos = @('Vidéos', $false, 'My Video'); Downloads = @('Téléchargements', $false, '{374DE290-123F-4565-9164-39C4925E467B}') }
+# case « Dossiers personnels » cochée à l'ouverture : oui, sauf sur la clé d'installation (32 Go au plus). Avant : décochée
+# partout alors que Bureau, Documents et Images paraissaient cochés dessous : rien n'était sauvegardé
+function Test-CfgPartDefault([string]$Part, [string]$Mode) { $Part -ne 'Folders' -or $Mode -ne 'Deploy' }
+# destination de la sauvegarde : 'inside' = dans un dossier sauvegardé, 'system' = sur le disque de Windows, '' = correcte
+function Get-CfgDestIssue([string]$Dest, [string[]]$Source, [string]$SysDrive) {
+    try { $d = [IO.Path]::GetFullPath($Dest).TrimEnd('\') + '\' } catch { return '' }
+    foreach ($s in @($Source | Where-Object { $_ })) { if ($d.StartsWith($s.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { return 'inside' } }
+    if ($SysDrive -and $d.StartsWith($SysDrive.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { return 'system' }
+    ''
+}
+# dossiers personnels du compte (déplacés vers OneDrive ou un autre disque compris) et données des logiciels
+function Get-CfgSourcePath([string[]]$Folders) {
+    foreach ($f in $Folders) {
+        $v = "$(Get-ItemProperty -LiteralPath "Registry::HKEY_USERS\$UserSid\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders" -Name $CfgFolders[$f][2] -ErrorAction SilentlyContinue | ForEach-Object { $_.($CfgFolders[$f][2]) })"
+        [Environment]::ExpandEnvironmentVariables($(if ($v) { $v -replace '(?i)%USERPROFILE%', $UserProfilePath } else { Join-Path $UserProfilePath $f }))
+    }
+    Join-Path $UserProfilePath 'AppData'
+}
 # décochés seulement les composants déjà fournis par Windows 11 ou réinstallés tout seuls avec les applications du Store
 # (App Installer, Edge, OneDrive, VCLibs, UI.Xaml, Windows App Runtime, .NET Native, WebView2) ; les runtimes dont
 # dépendent les logiciels et les jeux (Visual C++, .NET Desktop Runtime, DirectX, XNA, PhysX...) restent cochés : avant,
@@ -197,8 +216,8 @@ function Show-CfgDialog([string]$Mode, $Man, [string]$Title, [string]$Intro) {
             $sh = New-Text $(if ($kind -eq 'file') { 'Fichiers et données' } else { 'Réglages et applications' }); $sh.FontSize = 15; $sh.FontWeight = [Windows.FontWeights]::SemiBold
             $sh.Margin = New-Thickness 0 $(if ($lastKind) { 16 } else { 4 }) 0 2; $sh.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'HeadBrush'); [void]$u.Body.Children.Add($sh); $lastKind = $kind
         }
-        # coché par défaut : tout sauf les dossiers personnels (volumineux) ; restauration d'un déploiement : choix faits sur la clé
-        $on = $(if ($Man -and $Man.Deploy) { @($Man.Deploy.Parts) -contains $k } else { $k -ne 'Folders' })
+        # restauration d'un déploiement : choix faits sur la clé
+        $on = $(if ($Man -and $Man.Deploy) { @($Man.Deploy.Parts) -contains $k } else { Test-CfgPartDefault $k $Mode })
         $sub = $CfgParts[$k][1]
         if ($k -eq 'Reglages' -and $Mode -eq 'Restore') { $sub = '{0} réglages enregistrés, seuls ceux qui diffèrent de ce PC sont modifiés (instantané pris avant)' -f @($Man.Reglages.PSObject.Properties).Count }
         if ($k -eq 'Self' -and $Mode -eq 'Deploy') { $sub = 'Toujours copiée sur la clé (elle lance la restauration) ; cochée : installée sur le nouveau PC avec ses raccourcis' }
@@ -210,12 +229,12 @@ function Show-CfgDialog([string]$Mode, $Man, [string]$Title, [string]$Intro) {
             $fl = $(if ($Mode -eq 'Restore') { @($Man.Dossiers) } else { @($CfgFolders.Keys) })
             foreach ($f in $fl) {
                 if (-not $CfgFolders.Contains("$f")) { continue }
-                $fc = New-CfgCheck; $fc.Content = (New-CfgLabel $CfgFolders["$f"][0]); $fc.IsChecked = ($Mode -eq 'Restore' -or $CfgFolders["$f"][1]); $fc.Margin = New-Thickness 0 2 18 2
-                $fc.SetResourceReference([Windows.Controls.Control]::ForegroundProperty, 'FgBrush'); $fc.Add_Click({ Update-CfgSum })
+                $fc = New-CfgCheck; $fc.Content = (New-CfgLabel $CfgFolders["$f"][0]); $fc.IsChecked = ($on -and ($Mode -eq 'Restore' -or $CfgFolders["$f"][1])); $fc.Margin = New-Thickness 0 2 18 2
+                $fc.SetResourceReference([Windows.Controls.Control]::ForegroundProperty, 'FgBrush'); $fc.Add_Click({ Sync-CfgFolderCheck $false; Update-CfgSum })
                 if ($Mode -eq 'Restore') { $fc.IsEnabled = $false }
                 [void]$wp.Children.Add($fc); $u.Fold["$f"] = $fc
             }
-            [void]$u.Body.Children.Add($wp)
+            [void]$u.Body.Children.Add($wp); $cb.Add_Click({ Sync-CfgFolderCheck $true; Update-CfgSum })
         }
         if ($k -eq 'Apps') {
             $box = [Windows.Controls.Border]::new(); $box.Margin = New-Thickness 28 2 0 8; $box.Padding = New-Thickness 10 8 10 8; $box.CornerRadius = [Windows.CornerRadius]::new(6); $box.BorderThickness = New-Thickness 1 1 1 1
@@ -269,7 +288,10 @@ function Show-CfgDialog([string]$Mode, $Man, [string]$Title, [string]$Intro) {
         }
     }
     if (-not $u.Checks.Count) { Show-Info 'Rien à restaurer dans cette sauvegarde.' 'Warn'; return $null }
-    [void](New-NoteText $(if ($Mode -eq 'Restore') { 'Les fichiers du même nom sont remplacés (favoris, mots de passe et profils des navigateurs compris). Navigateurs et Outlook sont fermés pendant la copie.' } else { 'La sauvegarde contient des mots de passe (navigateurs, Wi-Fi, identifiants) : la garder en lieu sûr.' }) 'Warn' (New-Thickness 0 10 0 0) $u.Body)
+    # sauvegarde incomplète : ce qui manque est dit avant de restaurer
+    $lack = @(if ($Mode -eq 'Restore') { if ($Man.Interrompue) { 'sauvegarde interrompue avant la fin' }; @($Man.Manquants) | Where-Object { $_ } })
+    if ($lack.Count) { [void](New-NoteText ("Cette sauvegarde est incomplète :`n" + ((@($lack | Select-Object -First 10 | ForEach-Object { '- ' + $_ }) + $(if ($lack.Count -gt 10) { '- ...' })) -join "`n")) 'Warn' (New-Thickness 0 10 0 0) $u.Body) }
+    [void](New-NoteText $(if ($Mode -eq 'Restore') { 'Les fichiers du même nom sont remplacés (favoris, mots de passe et profils des navigateurs compris). Navigateurs et Outlook sont fermés pendant la copie.' } else { 'La sauvegarde contient des mots de passe (navigateurs, Wi-Fi, identifiants) : la garder en lieu sûr. Après une réinstallation de Windows, les mots de passe des navigateurs peuvent rester illisibles : activer leur synchronisation ou les exporter avant.' }) 'Warn' (New-Thickness 0 10 0 0) $u.Body)
     $u.Cancel.Add_Click({ $CfgUI.D.Win.Close() })
     $u.Ok.Add_Click({
         $d = $CfgUI.D; $r = Get-CfgSelection
@@ -277,6 +299,11 @@ function Show-CfgDialog([string]$Mode, $Man, [string]$Title, [string]$Intro) {
         if ($r.Parts -contains 'Apps' -and -not $r.Apps.Count) { $r.Parts = @($r.Parts | Where-Object { $_ -ne 'Apps' }) }
         if ($r.Parts -contains 'Folders' -and -not $r.Folders.Count) { $r.Parts = @($r.Parts | Where-Object { $_ -ne 'Folders' }) }
         if ($d.Mode -eq 'Save' -and -not $r.Dest) { Show-Toast 'Choisir la destination de la sauvegarde' $false; return }
+        if ($d.Mode -eq 'Save') {
+            $bad = Get-CfgDestIssue $r.Dest @(Get-CfgSourcePath @($r.Folders)) $env:SystemDrive
+            if ($bad -eq 'inside') { Show-Info 'Cette destination est dans un dossier à sauvegarder. Choisir une clé USB, un disque externe ou un partage réseau.' 'Warn'; return }
+            if ($bad -eq 'system' -and -not (Confirm-Action "Cette destination est sur le disque de Windows ($env:SystemDrive) : la sauvegarde sera effacée si Windows est réinstallé.`n`nSauvegarder quand même ici ?")) { return }
+        }
         $d.Res = $r; $d.Win.Close()
     })
     Update-CfgSum
@@ -287,6 +314,14 @@ function Show-CfgDialog([string]$Mode, $Man, [string]$Title, [string]$Intro) {
 # cases et grilles de la fenêtre : même style partout, 2 colonnes de largeur fixe, une ligne par nom (coupé avec « ... »,
 # nom complet au survol) : lignes de hauteur égale et colonnes alignées (avant : grille uniforme, hauteur de ligne prise
 # sur l'élément le plus haut, décalages entre les listes)
+# case « Dossiers personnels » et cases des dossiers toujours d'accord : décochée = aucun dossier ; cochée = au moins un
+function Sync-CfgFolderCheck([bool]$FromPart) {
+    $d = $CfgUI.D; if (-not $d -or -not $d.Checks.Contains('Folders')) { return }
+    $p = $d.Checks['Folders']; $n = @($d.Fold.Values | Where-Object { $_.IsChecked }).Count
+    if (-not $FromPart) { $p.IsChecked = $n -gt 0 }
+    elseif (-not $p.IsChecked) { foreach ($c in $d.Fold.Values) { $c.IsChecked = $false } }
+    elseif (-not $n) { foreach ($k in $d.Fold.Keys) { $d.Fold[$k].IsChecked = ($d.Mode -eq 'Restore' -or $CfgFolders["$k"][1]) } }
+}
 function New-CfgCheck {
     New-CheckBox $null $false
 }
@@ -326,7 +361,7 @@ function Get-CfgOtherName {
 }
 function Start-SoftExtra {
     if ($BgJobs.ContainsKey('SoftExtra') -or -not $Sync.WgResult) { return }
-    $todo = @(Get-CfgOtherName | Where-Object { $x = $Sync.SoftExtra[$_]; -not $x -or "$($x.Kind)" -eq 'err' -or ("$($x.File)" -and -not [IO.File]::Exists("$($x.File)")) })
+    $todo = @(Get-CfgOtherName | Where-Object { $x = $Sync.SoftExtra[$_]; -not $x -or "$($x.Kind)" -eq 'err' -or "$($x.How)" -eq 'installeur trouvé sur ce PC' -or ("$($x.File)" -and -not [IO.File]::Exists("$($x.File)")) })
     if (-not $todo.Count) { return }
     $Sync.SoftExtraIn = $todo; $Sync.SoftExtraComp = $CfgScanComp; $Sync.CfgScanComp = $CfgScanComp; $Sync.SoftExtraTot = $todo.Count; $Sync.SoftExtraIdx = 0; $Sync.SoftExtraCur = ''
     $Sync.SoftExtraProf = $UserProfilePath; $Sync.SoftExtraSid = $UserSid
@@ -437,9 +472,9 @@ foreach ($n in @($Sync.SoftExtraIn)) {
         $w = @(Get-NameWord $n)
         if ($w.Count) {
             # nom de fichier contenant les mots du logiciel (tous, sinon le plus long), le plus récent ; désinstalleurs écartés
-            $c = @($files | Where-Object { $fn = [IO.Path]::GetFileName($_) -replace '[^\p{L}\p{N}]', ''; $fn -notmatch '(?i)^unins' -and @($w | Where-Object { $fn -notmatch [regex]::Escape($_) }).Count -eq 0 })
-            if (-not $c.Count) { $lw = @($w | Sort-Object Length -Descending)[0]; if ($lw.Length -ge 5) { $c = @($files | Where-Object { ([IO.Path]::GetFileName($_) -replace '[^\p{L}\p{N}]', '') -match [regex]::Escape($lw) -and [IO.Path]::GetFileName($_) -notmatch '(?i)^unins' }) } }
-            if ($c.Count) { $o.File = @($c | Sort-Object { [IO.File]::GetLastWriteTime($_) } -Descending)[0]; $o.How = 'installeur trouvé sur ce PC' }
+            $sure = $true; $c = @($files | Where-Object { $fn = [IO.Path]::GetFileName($_) -replace '[^\p{L}\p{N}]', ''; $fn -notmatch '(?i)^unins' -and @($w | Where-Object { $fn -notmatch [regex]::Escape($_) }).Count -eq 0 })
+            if (-not $c.Count) { $lw = @($w | Sort-Object Length -Descending)[0]; if ($lw.Length -ge 5) { $sure = $false; $c = @($files | Where-Object { ([IO.Path]::GetFileName($_) -replace '[^\p{L}\p{N}]', '') -match [regex]::Escape($lw) -and [IO.Path]::GetFileName($_) -notmatch '(?i)^unins' }) } }
+            if ($c.Count) { $o.File = @($c | Sort-Object { [IO.File]::GetLastWriteTime($_) } -Descending)[0]; $o.How = $(if ($sure) { 'trouvé par son nom sur ce PC' } else { 'nom approchant : à vérifier' }) }
         }
     }
     $o.Kind = $(if ($wgOk) { 'none' } else { 'err' }); $out[$n] = $o
@@ -526,7 +561,7 @@ function Update-CfgManualRow($M) {
     # case cochée seulement quand la ligne devient installable (avant : recochée à chaque passage, un choix « décoché » fait
     # pendant l'analyse était annulé à la fin de la tâche SoftExtra et l'installeur joint à la sauvegarde)
     $M.Cb.IsEnabled = [bool]$M.Src
-    if (-not $M.Src) { $M.Cb.IsChecked = $false } elseif (-not $was) { $M.Cb.IsChecked = $true }
+    if (-not $M.Src) { $M.Cb.IsChecked = $false } elseif (-not $was) { $M.Cb.IsChecked = $M.How -ne 'nom approchant : à vérifier' }
     Update-CfgOtherHead; Update-CfgSum
 }
 function Get-CfgSelection {
@@ -574,10 +609,29 @@ function New-CfgBackupParam($R, [string]$Dest, [bool]$Exact) {
        Manual = $(if ($R.Parts -contains 'Apps') { @($R.Manual) } else { @() })
        Exe = $(if ($R.Parts -contains 'Self' -or $Exact) { Get-SelfExe } else { '' }) }
 }
+# verdict de la sauvegarde : complète, incomplète (éléments nommés), interrompue ou non faite. Avant : « Sauvegarde
+# terminée » dans tous les cas, alors que l'étape suivante est souvent la réinstallation de Windows
+function Get-CfgVerdict([bool]$Done, [bool]$Stop, [string[]]$Miss, [bool]$Usb) {
+    $m = @($Miss | Where-Object { $_ }); $end = 'Ne pas réinstaller Windows avant d''avoir refait la sauvegarde ou copié ces éléments à la main.'
+    if (-not $Done) { return @{ State = 'error'; Open = $false; Short = 'non faite'; Text = "La sauvegarde n'a pas été faite.`n`nDétail dans le Journal. Ne pas réinstaller Windows avant de l'avoir refaite." } }
+    if (-not $Stop -and -not $m.Count) { return @{ State = 'ok'; Open = $true; Short = 'complète'; Text = '' } }
+    $l = (@($m | Select-Object -First 10 | ForEach-Object { '- ' + $_ }) + $(if ($m.Count -gt 10) { '- ... (suite dans le Journal)' })) -join "`n"
+    if ($Stop) { return @{ State = 'warn'; Open = $true; Short = 'interrompue'; Text = "Sauvegarde interrompue : elle est incomplète.$(if ($l) { "`n`nDéjà signalé :`n$l" })`n`n$end" } }
+    @{ State = 'warn'; Open = $true; Short = "incomplète ($($m.Count))"; Text = "$(if ($Usb) { 'Clé USB prête, mais la sauvegarde qu''elle contient est incomplète.' } else { 'Sauvegarde incomplète.' })`n`nÀ savoir :`n$l`n`n$end" }
+}
 # fin de la sauvegarde (83-execution.ps1) : dossier ouvert
 function Complete-CfgBackup {
-    $d = "$($Sync.CfgDone)"; if (-not $d -or -not [IO.Directory]::Exists($d)) { return }
-    if ($Sync.CfgDeploy) { $Sync.CfgDeploy = $null; Show-Info "Clé USB prête, avec la configuration à remettre.`n`nDémarrer le PC à installer sur la clé : à la 1re ouverture de session, Oliv_Maintenance s'ouvre et propose la restauration." 'Ok'; return }
+    # clé d'installation reconnue aux paramètres de la tâche (avant : indicateur resté posé après une tâche refusée, la
+    # sauvegarde suivante annonçait « Clé USB prête »)
+    $d = "$($Sync.CfgDone)"; $usb = [bool]$Sync.Params.Cfg.Exact
+    $v = Get-CfgVerdict ([bool]($d -and [IO.Directory]::Exists($d))) ([bool]($Sync.CfgStop -or $Sync.Cancel -or $Sync.Aborted)) @($Sync.CfgMiss) $usb
+    if ($v.State -ne 'ok') {
+        Add-SessionEvent 'Configuration' 'Sauvegarde de la configuration' $v.Short $v.State
+        $btn = @(@{ T = 'Fermer'; V = 'x'; C = $true }); if ($v.Open) { $btn = @(@{ T = 'Ouvrir le dossier'; V = 'open' }) + $btn }
+        if ((Show-Dialog $v.Text 'Warn' $btn) -eq 'open') { Start-Process explorer.exe -ArgumentList "`"$d`"" }
+        return
+    }
+    if ($usb) { Show-Info "Clé USB prête, avec la configuration à remettre.`n`nDémarrer le PC à installer sur la clé : à la 1re ouverture de session, Oliv_Maintenance s'ouvre et propose la restauration." 'Ok'; return }
     Add-SessionEvent 'Configuration' 'Sauvegarde de la configuration' $d 'ok'
     if ((Show-Dialog "Sauvegarde terminée.`n`n$d`n`nDétail dans le Journal. Pour la remettre : bouton Restaurer une configuration, puis choisir le fichier sauvegarde.json de ce dossier." 'Ok' @(@{ T = 'Ouvrir le dossier'; V = 'open' }, @{ T = 'Fermer'; V = 'x'; C = $true })) -eq 'open') { Start-Process explorer.exe -ArgumentList "`"$d`"" }
 }
@@ -596,6 +650,8 @@ function Show-CfgRestore([string]$File, $Deploy) {
     if ("$($man.Application)" -ne 'Oliv_Maintenance') { if ("$($man.Type)" -like 'Oliv_Maintenance.*') { Import-PcConfig; return }; Show-Info 'Ce fichier n''est pas une sauvegarde Oliv_Maintenance.' 'Error'; return }
     $src = [IO.Path]::GetDirectoryName($File); $full = "$($man.Type)" -eq 'Sauvegarde'
     if ($full -and [IO.File]::Exists((Join-Path $src 'Oliv_Maintenance.exe'))) { $man | Add-Member -NotePropertyName Exe -NotePropertyValue $true -Force }
+    # parties déjà remises en place lors d'un passage précédent : plus proposées (leur copie a été retirée du PC)
+    if ($Deploy -and @($Deploy.Faits).Count) { $man.Parties = @(@($man.Parties) | Where-Object { @($Deploy.Faits) -notcontains $_ }) }
     if ($Deploy) { $man | Add-Member -NotePropertyName Deploy -NotePropertyValue $Deploy -Force }
     if (-not $AppsUI.Built) { try { New-AppsPage } catch { Write-Ignored 'Catalogue Applications' $_ } }
     if (-not $Sync.WgResult) { try { [void](Test-AppsInventoryReady) } catch { Write-Ignored 'Inventaire des applications' $_ } }
@@ -613,7 +669,7 @@ function Invoke-CfgRestore($Man, [string]$Src, $R, [bool]$Deploy) {
         $diff = @(Get-SnapshotDiff ([pscustomobject]@{ Values = $Man.Reglages }))
         if ($diff.Count) {
             Save-TweakSnapshot "Avant la configuration de $($Man.Poste)" @($diff | ForEach-Object { $_.Line })
-            foreach ($d in $diff) { Invoke-TweakChange $d.R $d.V }
+            Invoke-TweakBatch $diff
             Update-ApplyButton
         }
         $done += "$($diff.Count) $(Get-Plural $diff.Count 'réglage modifié' 'réglages modifiés')"
@@ -674,7 +730,6 @@ function Start-CfgDeploy([string]$Root) {
         $dep = [ordered]@{ Application = 'Oliv_Maintenance'; Type = 'Deploiement'; Date = (Get-Date).ToString('o'); Poste = $env:COMPUTERNAME; Etat = 'a faire'; Parts = @($r.Parts); Apps = @($r.Apps | ForEach-Object { "$($_.Id)" }) }
         [IO.File]::WriteAllText((Join-Path $dir 'deploiement.json'), (ConvertTo-Json -InputObject $dep -Depth 4), [Text.UTF8Encoding]::new($false))
         $p = New-CfgBackupParam $r (Join-Path $dir 'Sauvegarde') $true
-        $Sync.CfgDeploy = $dir
         [void](Request-Run @{ Kind = 'Worker'; Ids = @('CfgBackup'); Params = @{ Cfg = $p }; Label = 'Sauvegarde de la configuration sur la clé USB' })
         Write-UiLog "Déploiement préparé sur la clé : $dir (sauvegarde en cours, détail dans le Journal)." 'APP'
         $true
@@ -685,21 +740,30 @@ function Start-CfgDeploy([string]$Root) {
 # dossier à la racine de C:\, un C:\Oliv_Deploiement déposé par un compte standard ne doit pas faire proposer une
 # restauration (installeurs compris) en administrateur à chaque lancement. Droits du dossier ensuite réservés aux
 # administrateurs (même mise en conformité que le dossier de l'application, par handle, liens retirés), refus si elle échoue
+# Restauration annulée ou en erreur : reproposée ensuite par l'exe installé (raccourcis, ouverture de session), seulement si le
+# marqueur posé au premier passage dans le dossier protégé de l'application est là et si C:\Oliv_Deploiement a gardé ses droits.
+# Avant : promise « au prochain lancement », mais l'exe de C:\Oliv_Deploiement n'est lancé qu'une fois
+$CfgDeployMark = Join-Path $env:ProgramData 'Oliv_Maintenance\deploiement-en-attente.txt'
+function Clear-CfgDeployMark { try { if ([IO.File]::Exists($CfgDeployMark)) { [IO.File]::Delete($CfgDeployMark) } } catch { Write-Ignored 'Déploiement : marqueur' $_ } }
 function Test-CfgDeploy {
-    if ("$env:_OLIVM_EXE" -ine (Join-Path $CfgDeployDir 'Oliv_Maintenance.exe')) { return }
-    $f = Join-Path $CfgDeployDir 'deploiement.json'; if (-not [IO.File]::Exists($f)) { return }
+    $first = "$env:_OLIVM_EXE" -ieq (Join-Path $CfgDeployDir 'Oliv_Maintenance.exe')
+    if (-not $first -and -not ($AppDirSafe -and "$env:_OLIVM_EXE" -ieq $StableExe -and [IO.File]::Exists($CfgDeployMark))) { return }
+    $f = Join-Path $CfgDeployDir 'deploiement.json'; if (-not [IO.File]::Exists($f)) { if (-not $first) { Clear-CfgDeployMark }; return }
     $why = ''
+    # dossier remplacé depuis le premier passage (droits perdus) : ignoré, jamais remis en conformité
+    if (-not $first -and ((Test-PathLink $CfgDeployDir) -or -not (Get-DirAclState $CfgDeployDir))) { Clear-CfgDeployMark; Write-UiLog "Déploiement ignoré : droits de $CfgDeployDir modifiés." 'WARN'; return }
     try {
         if (Test-PathLink $CfgDeployDir) { $why = 'lien' }
         else { $bad = [_OlivM.AppDir]::Fix($CfgDeployDir); if ($bad) { $why = "$bad élément(s) non traité(s)" } elseif (-not (Get-DirAclState $CfgDeployDir)) { $why = 'droits non conformes' } }
     } catch { $why = $_.Exception.Message }
     if ($why) { Write-UiLog "Déploiement ignoré : droits de $CfgDeployDir non sécurisés ($why)." 'WARN'; return }
     $dep = try { Get-Content -LiteralPath $f -Raw -Encoding UTF8 | ConvertFrom-Json } catch { $null }
-    if (-not $dep -or "$($dep.Etat)" -ne 'a faire') { return }
+    if (-not $dep -or "$($dep.Etat)" -ne 'a faire') { Clear-CfgDeployMark; return }
+    if ($AppDirSafe) { try { [IO.File]::WriteAllText($CfgDeployMark, $CfgDeployDir) } catch { Write-Ignored 'Déploiement : marqueur' $_ } }
     $man = Join-Path $CfgDeployDir 'Sauvegarde\sauvegarde.json'
     if (-not [IO.File]::Exists($man)) { Write-UiLog "Déploiement : sauvegarde absente de $CfgDeployDir." 'WARN'; return }
     # état laissé « a faire » tant que la restauration n'est pas terminée sans erreur (tâche CfgRestore) : reproposée au
     # lancement suivant si elle est annulée ou en erreur
     Write-UiLog "Déploiement préparé sur la clé USB trouvé ($CfgDeployDir) : restauration proposée." 'APP'
-    Show-CfgRestore $man @{ Parts = @($dep.Parts); Apps = @($dep.Apps) }
+    Show-CfgRestore $man @{ Parts = @($dep.Parts); Apps = @($dep.Apps); Faits = @($dep.Faits | Where-Object { $_ }) }
 }

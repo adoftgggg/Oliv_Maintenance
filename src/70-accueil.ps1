@@ -113,6 +113,9 @@ function Push-ActValue($T, [double]$V, [double]$V2) {
     if ($T.Line2) { $T.H2.Add($V2); if ($T.H2.Count -gt $Act.N) { $T.H2.RemoveAt(0) } }
 }
 function Get-NetByteCount {
+    # cartes matérielles comptées par Windows (comme le moniteur de ressources) ; liste filtrée par nom en repli
+    $p = $null; try { $p = [_OlivM.NetIf]::Physical() } catch { $p = $null }
+    if ($p) { return @($p[0], $p[1]) }
     $rx = [double]0; $tx = [double]0
     # cartes retenues relues toutes les 5 s seulement (énumération et filtre de chaque carte : avant, à chaque seconde)
     if (-not $Act.Nics -or ([DateTime]::UtcNow - $Act.NicsAt).TotalSeconds -ge 5) {
@@ -197,6 +200,7 @@ function Initialize-Activity {
             $Act.Press = $null
             try { Show-ResourceMonitor "$($s.Tag)" } catch { Write-UiLog "Moniteur de ressources : $($_.Exception.Message)" 'ERROR' }
         })
+        Enable-KeyClick $b { param($s) try { Show-ResourceMonitor "$($s.Tag)" } catch { Write-UiLog "Moniteur de ressources : $($_.Exception.Message)" 'ERROR' } }
     }
     $Act.Tiles.Net.Border.ToolTip = "Courbe : réception (vert), envoi (orange) ; cartes physiques uniquement`nClic : détail par processus (moniteur de ressources)"
     Update-Activity
@@ -241,10 +245,20 @@ function New-SpecTile($Field, $Icon) {
     & $bind $lab ([Windows.Controls.TextBlock]::TextProperty) $key 'Text'
     & $bind $val ([Windows.Controls.TextBox]::TextProperty) $Field 'Text'
     & $bind $val ([Windows.Controls.Control]::ForegroundProperty) $Field 'Foreground'
-    & $bind $val ([Windows.FrameworkElement]::ToolTipProperty) $Field 'Text'
     & $bind $b ([Windows.UIElement]::VisibilityProperty) $row 'Visibility'
-    & $bind $b ([Windows.FrameworkElement]::ToolTipProperty) $Field.Parent 'ToolTip'
+    # info-bulle : valeur complète et précision de la ligne (nom entier du processeur, source du n° de série, pilote...),
+    # sur le texte comme autour (avant : le texte seul, qui cachait la précision posée sur la ligne masquée)
+    & $bind $b ([Windows.FrameworkElement]::ToolTipProperty) $val 'ToolTip'
+    $Field.Resources['_tile'] = $val; $upd = [EventHandler]{ param($s, $e) $fd = $(if ($s -is [Windows.Controls.TextBox]) { $s } else { $s.Children[1] }); $fd.Resources['_tile'].ToolTip = Get-SpecTip "$($fd.Text)" $fd.ToolTip $fd.Parent.ToolTip }
+    $tp = [Windows.FrameworkElement]::ToolTipProperty
+    [ComponentModel.DependencyPropertyDescriptor]::FromProperty($tp, [Windows.Controls.TextBox]).AddValueChanged($Field, $upd)
+    [ComponentModel.DependencyPropertyDescriptor]::FromProperty($tp, [Windows.Controls.Grid]).AddValueChanged($Field.Parent, $upd)
+    [ComponentModel.DependencyPropertyDescriptor]::FromProperty([Windows.Controls.TextBox]::TextProperty, [Windows.Controls.TextBox]).AddValueChanged($Field, $upd)
     @{ Root = $b; Grid = $g; Value = $val; Body = $st; Label = $lab }
+}
+function Get-SpecTip([string]$Text, $Tip, $Full) {
+    $t = @(@($Text, "$Full", "$Tip") | Where-Object { $_.Trim() } | Select-Object -Unique) -join "`n"
+    $(if ($t) { $t } else { $null })
 }
 # 2.0.1 : tuiles Matériel en grille (2 colonnes, 1 si la carte est étroite), tuiles masquées sautées ; tuile Mémoire
 # dépliée = étendue sur toute la largeur, détail de la mémoire dedans (avant : UniformGrid, détail sous les tuiles)
@@ -285,6 +299,7 @@ function New-PcHero {
     $lb.Add_MouseEnter({ param($s, $e) $s.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'BtnHoverBrush') })
     $lb.Add_MouseLeave({ param($s, $e) $s.SetResourceReference([Windows.Controls.Border]::BackgroundProperty, 'BgBrush') })
     $lb.Add_MouseLeftButtonUp({ Start-Process explorer.exe -ArgumentList ('"{0}"' -f $LogDir); Show-Toast 'Dossier des journaux ouvert' })
+    Enable-KeyClick $lb { Start-Process explorer.exe -ArgumentList ('"{0}"' -f $LogDir); Show-Toast 'Dossier des journaux ouvert' }
     Set-HeroChip $h.Logs 'Journaux' '' ('Ouvrir le dossier des journaux' + [Environment]::NewLine + $LogDir)
     $h
 }
@@ -424,10 +439,9 @@ function Set-HeroLayout([bool]$Stack) {
                 $x = $(if ($x -is [Windows.Media.Visual]) { [Windows.Media.VisualTreeHelper]::GetParent($x) } else { [Windows.LogicalTreeHelper]::GetParent($x) })
             }
         } catch { $null = $_ }
-        $op = -not $InfoUI.RamOpen; $InfoUI.RamOpen = $op
-        try { Update-SpecLayout } catch { Write-Ignored 'Tuiles Matériel' $_ }
-        # dépliage animé comme les autres dépliants (Set-Fold), chevron commun
-        Set-Fold $InfoUI.RamPanel $op; Set-FoldChevron $InfoUI.RamChev $op }, $true)    # détail des barrettes déjà lu (passe initiale terminée avant la construction de la page) : affiché tout de suite
+        Switch-RamDetail }, $true)
+    Enable-KeyClick $mr { Switch-RamDetail }; $mr.Focusable = $false
+    # détail des barrettes déjà lu (passe initiale terminée avant la construction de la page) : affiché tout de suite
     if ($Sync.RamMods) { try { Show-RamModule } catch { Write-Ignored 'Détail de la mémoire' $_ } }
     # températures (processeur, carte graphique) : relevé demandé toutes les 2 s au fil des capteurs quand l'Accueil est
     # affiché (même relevé que le moniteur d'activité), relevé arrivé affiché au contrôle suivant (1 s ; capteurs relus à la seconde) ; ligne masquée si
@@ -461,7 +475,8 @@ function Set-HeroLayout([bool]$Stack) {
     $InfoUI.DiagPanel = [Windows.Controls.StackPanel]::new(); [void]$c.Body.Children.Add($InfoUI.DiagPanel)
     [void](Add-TileKV $InfoUI.DiagPanel 'État' 'analyse en cours...' '' 0xE895 -Inline)
     $InfoUI.DiagAge = Add-CardLabel $c
-    [void](Add-CardIcon $c 0xE72C 'Actualiser' { Start-DiagCollector; Write-FileLog 'Diagnostic rapide relancé.' 'APP' })
+    $InfoUI.DiagCard = $c.Card
+    [void](Add-CardIcon $c 0xE72C 'Actualiser' { Start-DiagCollector; $Sync.DiskRequest = $true; Write-FileLog 'Diagnostic rapide relancé.' 'APP' })
     Add-InfoCard $c $Ui.InfoMid
 
     $c = New-Card 'Connexion' '' ([string][char]0xE968)
@@ -487,23 +502,15 @@ function Set-HeroLayout([bool]$Stack) {
     $wr = [Windows.Controls.StackPanel]::new(); $wr.Orientation = 'Horizontal'; $wr.VerticalAlignment = 'Center'
     $InfoUI.WuRefreshBtn = [Windows.Controls.Button]::new(); $InfoUI.WuRefreshBtn.Style = $Window.FindResource('IconBtn'); $InfoUI.WuRefreshBtn.Content = [string][char]0xE72C; $InfoUI.WuRefreshBtn.Width = 32
     $InfoUI.WuRefreshBtn.ToolTip = 'Rechercher de nouveau les mises à jour Windows'; $InfoUI.WuRefreshBtn.Add_Click({ Start-WuOnlineSearch })
-    $InfoUI.WuPauseBtn = New-Button 'Suspendre'; $InfoUI.WuPauseBtn.Margin = New-Thickness 4 0 0 0; $InfoUI.WuPauseBtn.Padding = New-Thickness 12 0 12 0; $InfoUI.WuPauseBtn.Add_Click({ Switch-WuPause })
+    $InfoUI.WuPauseBtn = New-Button 'Suspendre'; $InfoUI.WuPauseBtn.Margin = New-Thickness 4 0 0 0; $InfoUI.WuPauseBtn.Padding = New-Thickness 12 0 12 0; $InfoUI.WuPauseBtn.Add_Click({ Switch-WuPause; Show-WuPending; Request-OvUpdate })
     [void]$wr.Children.Add($InfoUI.WuRefreshBtn); [void]$wr.Children.Add($InfoUI.WuPauseBtn)
     $InfoUI.WuAge = Add-UpdSection $c.Body 'Windows Update' $false $wr
     $InfoUI.WuPanel = [Windows.Controls.StackPanel]::new(); [void]$c.Body.Children.Add($InfoUI.WuPanel)
     $bar = [Windows.Controls.WrapPanel]::new(); $bar.Margin = New-Thickness 46 6 16 0
     $InfoUI.WuBtn = New-Button 'Installer tout' 'PrimaryBtn'; $InfoUI.WuBtn.IsEnabled = $false
     $InfoUI.WuBtn.Add_Click({
-        $selU = @(Get-WuSelection); $n = $selU.Count; if (-not $n) { return }
-        $tot = @($Sync.WuPending.Items).Count
-        $msg = $(if ($n -eq 1) { 'Installer cette mise à jour ?' } else { "Installer ces $n mises à jour ?" })
-        if ($n -lt $tot) {
-            $msg += "`n`n{0} {1} disponible{2}." -f ($tot - $n), (Get-Plural ($tot - $n) 'autre mise à jour reste' 'autres mises à jour restent'), $(if ($tot - $n -gt 1) { 's' } else { '' })
-        }
-        if (-not (Confirm-List $msg @($selU | ForEach-Object { $_.Title }) 'Un redémarrage du poste peut être nécessaire à la fin.' 'Installer' 'ActionBtn')) {
-            return
-        }
-        [void](Request-Run @{ Kind = 'Worker'; Ids = @('WuInstall'); WuSel = @($selU | Where-Object { $_.Id } | ForEach-Object { $_.Id }); Label = 'Mises à jour Windows' })
+        $p = Get-WuInstallPlan
+        if ($p -and (Confirm-List $p.Head $p.Lines $p.Foot 'Installer' 'ActionBtn')) { [void](Request-Run $p.Item) }
     })
     $InfoUI.WuSearchBtn = New-Button 'Rechercher' 'PrimaryBtn'
     $InfoUI.WuSearchBtn.Add_Click({ Start-WuOnlineSearch })
@@ -524,18 +531,8 @@ function Set-HeroLayout([bool]$Stack) {
     $InfoUI.OemBtn.Add_Click({ Start-OemScan })
     $InfoUI.OemInstBtn = New-Button 'Installer tout' 'PrimaryBtn'; $InfoUI.OemInstBtn.IsEnabled = $false
     $InfoUI.OemInstBtn.Add_Click({
-        $ids = @(Get-OemInstallId)
-        if (-not $ids.Count) { return }
-        $names = @($Sync.OemResult.Items | Where-Object { $ids -contains $_.Id } | ForEach-Object { '{0}{1}{2}' -f $_.Title, $(if ($_.Version) { "  ·  version $($_.Version)" } else { '' }), $(if ($_.Unattended) { '' } else { '  (interactive)' }) })
-        $tot = @($Sync.OemResult.Items | Where-Object { $_ -and $_.Id }).Count; $n = $ids.Count
-        $msg = $(if ($n -eq 1) { 'Installer cette mise à jour ?' } else { "Installer ces $n mises à jour ?" })
-        if ($n -lt $tot) {
-            $msg += "`n`n{0} {1} disponible{2}." -f ($tot - $n), (Get-Plural ($tot - $n) 'autre mise à jour reste' 'autres mises à jour restent'), $(if ($tot - $n -gt 1) { 's' } else { '' })
-        }
-        if (-not (Confirm-List $msg $names 'Un redémarrage du poste peut être nécessaire à la fin. BIOS et firmware : sur un portable, brancher le secteur avant l''installation.' 'Installer' 'ActionBtn')) {
-            return
-        }
-        [void](Request-Run @{ Kind = 'Oem'; Ids = @($ids); Label = 'Mises à jour constructeur' })
+        $p = Get-OemInstallPlan
+        if ($p -and (Confirm-List $p.Head $p.Lines $p.Foot 'Installer' 'ActionBtn')) { [void](Request-Run $p.Item) }
     })
     [void]$bar.Children.Add($InfoUI.OemInstBtn)
     $InfoUI.OemToolBtn = New-Button 'Installer l''outil' 'PrimaryBtn'; $InfoUI.OemToolBtn.Visibility = 'Collapsed'
@@ -565,6 +562,28 @@ function Set-HeroLayout([bool]$Stack) {
     [void]$Window.Dispatcher.BeginInvoke([Action]{ if ($Sync.ShownPage -ne 'Info') { try { Update-InfoFast -Force } catch { Write-Ignored 'Accueil' $_ } } }, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
 }
 
+# installation des mises à jour (Windows, constructeur) : question, liste, précisions et demande à lancer ; servies par le
+# bouton de la carte et par « Tout corriger » (70b)
+function Get-InstallHead([int]$N, [int]$Total) {
+    $msg = $(if ($N -eq 1) { 'Installer cette mise à jour ?' } else { "Installer ces $N mises à jour ?" })
+    if ($N -lt $Total) {
+        $msg += "`n`n{0} {1} disponible{2}." -f ($Total - $N), (Get-Plural ($Total - $N) 'autre mise à jour reste' 'autres mises à jour restent'), $(if ($Total - $N -gt 1) { 's' } else { '' })
+    }
+    $msg
+}
+function Get-WuInstallPlan {
+    $sel = @(Get-WuSelection); if (-not $sel.Count) { return }
+    @{ Head = (Get-InstallHead $sel.Count @($Sync.WuPending.Items).Count); Lines = @($sel | ForEach-Object { $_.Title }); Foot = 'Un redémarrage du poste peut être nécessaire à la fin.'
+       Item = @{ Kind = 'Worker'; Ids = @('WuInstall'); WuSel = @($sel | Where-Object { $_.Id } | ForEach-Object { $_.Id }); Label = 'Mises à jour Windows' } }
+}
+function Get-OemInstallPlan {
+    $ids = @(Get-OemInstallId); if (-not $ids.Count) { return }
+    $its = @($Sync.OemResult.Items | Where-Object { $ids -contains $_.Id })
+    $names = @($its | ForEach-Object { '{0}{1}{2}' -f $_.Title, $(if ($_.Version) { "  ·  version $($_.Version)" } else { '' }), $(if ($_.Unattended) { '' } else { '  (interactive)' }) })
+    @{ Head = (Get-InstallHead $ids.Count @($Sync.OemResult.Items | Where-Object { $_ -and $_.Id }).Count); Lines = $names; Bios = [bool]@($its | Where-Object { Test-OemFirmware $_ }).Count
+       Foot = 'Un redémarrage du poste peut être nécessaire à la fin. BIOS et firmware : sur un portable, brancher le secteur avant l''installation.'
+       Item = @{ Kind = 'Oem'; Ids = @($ids); Label = 'Mises à jour constructeur' } }
+}
 function Set-InfoStatic {
     $f = $InfoUI.F
     $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
@@ -798,7 +817,7 @@ function Update-StorageLayoutCore {
         $disks = @($s.Disks | Sort-Object { $(if ("$($_.Id)" -match '^\d+$') { [int]$_.Id } else { 999 }) })
         if ($s.VolDisk) { $vd = $s.VolDisk }
     }
-    $sig = (@($vols | ForEach-Object { "$($_.Name)|$($_.Total)" }) + @($disks | ForEach-Object { "$($_.Id)|$($_.Name)|$($_.Health)|$($_.Wear)" }) + @($vd.Keys | Sort-Object | ForEach-Object { "$_=$(@($vd[$_]) -join '+')" })) -join ','
+    $sig = (@($vols | ForEach-Object { "$($_.Name)|$($_.Total)" }) + @($disks | ForEach-Object { "$($_.Id)|$($_.Name)|$($_.Health)|$($_.Predict)|$($_.Wear)" }) + @($vd.Keys | Sort-Object | ForEach-Object { "$_=$(@($vd[$_]) -join '+')" })) -join ','
     if ($sig -eq $InfoUI.VolSig) { return }
     $InfoUI.VolSig = $sig
     $InfoUI.VolPanel.Children.Clear(); $InfoUI.Vols = @{}
@@ -807,14 +826,15 @@ function Update-StorageLayoutCore {
     # une ligne discrète par volume : disque, modèle, type ; état coloré (sain en vert, avertissement en orange, défaillant en rouge)
     $diskLine = {
         param($Parent, $D, [bool]$WithSize)
-        $h = $HealthFr["$($D.Health)"]; if (-not $h) { $h = @("$($D.Health)", 'WarnFgBrush') }
+        $h = $HealthFr["$($D.Health)"]; if (-not $h) { $h = @('santé non communiquée', 'MutedBrush') }
+        if ($D.Predict) { $h = $HealthFr['Unhealthy'] }
         $wp = [Windows.Controls.WrapPanel]::new(); $wp.Margin = New-Thickness 0 4 0 0
         $parts = @($(if ("$($D.Id)" -match '^\d+$') { "Disque $($D.Id)" } else { 'Disque' }), "$($D.Name)".Trim(), ("$($D.Media) $($D.Bus)").Trim())
         if ($WithSize) { $parts += ('{0:N0} Go' -f ($D.Size / 1GB)) }
         $t = New-SelText ((@($parts | Where-Object { $_ }) -join $sep) + $sep) 'MutedBrush'; $t.FontSize = 12
         # état coloré comme partout : sain = vert, avertissement = orange, défaillant = rouge
         $st = New-SelText $h[0] $h[1]; $st.FontSize = 12
-        if ($h[1] -ne 'OkFgBrush') { $st.FontWeight = [Windows.FontWeights]::SemiBold }
+        if ($h[1] -notin 'OkFgBrush', 'MutedBrush') { $st.FontWeight = [Windows.FontWeights]::SemiBold }
         [void]$wp.Children.Add($t); [void]$wp.Children.Add($st)
         # usure (orange dès 80 %, rouge dès 100 %), lecture seule ; la température des disques n'est pas affichée ici (carte
         # Températures et alerte « Disque chaud ») ; une erreur ici ne fait jamais disparaître la ligne du disque
@@ -1005,10 +1025,17 @@ function Add-InfoLine($El, $Sb) {
 # barrettes mémoire : lues par la passe initiale de l'Accueil ($InfoScript, même requête Win32_PhysicalMemory que le
 # total ; avant : tâche RamMods à part, lancée pendant la préparation de la fenêtre), affichées à sa fin
 $BgJobDone['Info'] = { $Sync.InfoBaseDone = $true; try { Show-RamModule } catch { Write-Ignored 'Détail de la mémoire' $_ } }
+function Switch-RamDetail {
+    if (-not $InfoUI.RamFoldOn) { return }
+    $op = -not $InfoUI.RamOpen; $InfoUI.RamOpen = $op
+    try { Update-SpecLayout } catch { Write-Ignored 'Tuiles Matériel' $_ }
+    # dépliage animé comme les autres dépliants (Set-Fold), chevron commun
+    Set-Fold $InfoUI.RamPanel $op; Set-FoldChevron $InfoUI.RamChev $op
+}
 # ligne Mémoire dépliable seulement si le détail existe (machine virtuelle, Win32_PhysicalMemory vide : ni chevron ni main)
 function Set-RamFold([bool]$On) {
     $InfoUI.RamFoldOn = $On; $mr = $InfoUI.RamRow; if (-not $mr) { return }
-    $mr.Cursor = $(if ($On) { [Windows.Input.Cursors]::Hand } else { $null })
+    $mr.Cursor = $(if ($On) { [Windows.Input.Cursors]::Hand } else { $null }); $mr.Focusable = $On
     $mr.ToolTip = $(if ($On) { 'Cliquer pour afficher ou masquer le détail de la mémoire' } else { $null })
     if ($InfoUI.RamChev) { $InfoUI.RamChev.Visibility = $(if ($On) { 'Visible' } else { 'Hidden' }) }
     if (-not $On) { $InfoUI.RamPanel.Visibility = 'Collapsed'; if ($InfoUI.RamOpen) { $InfoUI.RamOpen = $false; Update-SpecLayout; Set-FoldChevron $InfoUI.RamChev $false } }
@@ -1027,7 +1054,8 @@ function Show-RamModule {
         $parts -join '  ·  ' }
     # mémoire soudée (LPDDR) : le SMBIOS déclare une entrée par canal ou par puce, pas des barrettes ; une seule ligne
     if ($mods.Count -and @($mods | Where-Object { $_.Type -in 29, 30, 35 -or $_.Ff -notin 8, 12 }).Count -eq $mods.Count) {
-        $tot = [int](($mods | Measure-Object -Property Gb -Sum).Sum)
+        # tables de hachage : Measure-Object -Property échoue sous Windows PowerShell 5.1 (détail jamais affiché avant)
+        $tot = 0; foreach ($m in $mods) { $tot += [int]$m.Gb }
         $v = Add-KV $p 'Type' ('Soudée sur la carte mère (non remplaçable)  ·  ' + (& $desc $mods[0] $tot)); $v.FontSize = 12
         $v.ToolTip = 'Windows la décrit en {0} {1} de {2} Go (canaux ou puces), pas en barrettes.' -f $mods.Count, (Get-Plural $mods.Count 'bloc' 'blocs'), $mods[0].Gb
         foreach ($x in $p.Children) { $x.Margin = New-Thickness 0 }

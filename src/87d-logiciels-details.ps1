@@ -127,7 +127,7 @@ foreach ($x in @($Sync.SoftMetaIn)) {
             }
         }
     } catch { $null = $_ }
-    $out["$($x.K)"] = $m
+    $m.Ver = "$($x.Ver)"; $out["$($x.K)"] = $m
 }
 # détails sérialisés ici (ConvertTo-Json de toutes les entrées : avant fait sur le fil d'interface), enregistrés à la fin
 try { $o = @{}; foreach ($k in @($out.Keys)) { $o[$k] = $out[$k] }; $Sync.SoftMetaJson = ConvertTo-Json -InputObject $o -Depth 3 } catch { $Sync.SoftMetaJson = $null }
@@ -135,8 +135,9 @@ try { $o = @{}; foreach ($k in @($out.Keys)) { $o[$k] = $out[$k] }; $Sync.SoftMe
 # détails manquants (logiciels nouveaux) lus en arrière-plan ; résultat enregistré, vue redessinée
 function Start-SoftMeta {
     if ($BgJobs.ContainsKey('SoftMeta') -or -not $Sync.WgResult) { return }
-    # absents, ou lus par une version précédente sans logo (sources d'icônes ajoutées depuis : V < 2)
-    $todo = @(@($Sync.WgResult.Apps) | Where-Object { $_ -and ($null -eq ($m = $Sync.SoftMeta[(Get-SoftKey $_)]) -or ([int]$m.V -lt 2 -and -not "$($m.Icon)") -or ([int]$m.V -lt 4 -and "$($_.Pfn)")) } | ForEach-Object { @{ K = (Get-SoftKey $_); Name = "$($_.Name)"; LocalId = (Get-SoftLocalId $_); Pfn = "$($_.Pfn)" } })
+    # absents, ou lus par une version précédente sans logo (sources d'icônes ajoutées depuis : V < 2), ou
+    # version du logiciel changée depuis (taille et date à relire)
+    $todo = @(@($Sync.WgResult.Apps) | Where-Object { $_ -and ($null -eq ($m = $Sync.SoftMeta[(Get-SoftKey $_)]) -or ([int]$m.V -lt 2 -and -not "$($m.Icon)") -or ([int]$m.V -lt 4 -and "$($_.Pfn)") -or "$($m.Ver)" -ne "$($_.From)") } | ForEach-Object { @{ K = (Get-SoftKey $_); Name = "$($_.Name)"; Ver = "$($_.From)"; LocalId = (Get-SoftLocalId $_); Pfn = "$($_.Pfn)" } })
     if (-not $todo.Count) { return }
     $Sync.SoftMetaIn = $todo; $Sync.SoftIconDir = $SoftIconDir; $Sync.SoftMetaSid = $UserSid; $Sync.SoftMetaProf = $UserProfilePath
     Start-BgJob 'SoftMeta' $SoftMetaScript
@@ -250,6 +251,13 @@ function Initialize-SoftViewBar {
     }
     [void]$sp.Children.Add($vb)
     $host2.Children.Insert(0, $sp); $SoftUI.ViewBar = $sp
+    # page étroite : tri et affichage sur leur propre ligne (avant : champ de filtre coupé à droite)
+    $bar = $host2.Parent; $bar.Add_SizeChanged({ param($s, $e) if ($e.WidthChanged) { Set-SoftBarWidth $e.NewSize.Width } }); Set-SoftBarWidth $bar.ActualWidth
+}
+function Set-SoftBarWidth([double]$Width) {
+    if ($Width -le 0) { return }
+    $nar = $Width -lt 780; $SoftUI.ViewBar.Width = $(if ($nar) { $Width } else { [double]::NaN })
+    $SoftUI.ViewBar.Margin = $(if ($nar) { New-Thickness 0 0 0 8 } else { New-Thickness 0 0 10 0 })
 }
 function Update-SoftViewBar {
     if (-not $SoftUI.ViewBar) { Initialize-SoftViewBar }
@@ -308,6 +316,29 @@ function Show-SoftAdvanced($App) {
     if ($sp.Parent) { $sp.Parent.Content = $null }
     $SoftUI.AdvCells = $null
 }
+# Réparer / Réinitialiser une application du Store, en tâche de fond (avant : fenêtre figée pendant l'opération)
+$SoftFixScript = @'
+$q = $Sync.SoftFix
+try {
+    if ($q.Mode -eq 'repair') { Add-AppxPackage -Register (Join-Path $q.Dir 'AppxManifest.xml') -DisableDevelopmentMode -ForceApplicationShutdown -ErrorAction Stop }
+    else { Reset-AppxPackage -Package $q.Full -ErrorAction Stop }
+    $q.Ok = $true
+} catch { $q.Msg = $_.Exception.Message }
+'@
+function Start-SoftFix([string]$Mode, $Pk, [string]$Name, $Btn) {
+    $Sync.SoftFix = [hashtable]::Synchronized(@{ Mode = $Mode; Dir = "$($Pk.InstallLocation)"; Full = "$($Pk.PackageFullName)"; Name = $Name; Ok = $false; Msg = 'opération interrompue' })
+    $SoftUI.FixBtn = @{ B = $Btn; T = $Btn.Content }; $Btn.IsEnabled = $false; $Btn.Content = $(if ($Mode -eq 'repair') { 'Réparation en cours...' } else { 'Réinitialisation en cours...' })
+    Start-BgJob 'SoftFix' $SoftFixScript
+}
+$BgJobDone['SoftFix'] = {
+    $q = $Sync.SoftFix; $x = $SoftUI.FixBtn; $SoftUI.FixBtn = $null
+    if ($x) { $x.B.Content = $x.T; $x.B.IsEnabled = $true }
+    if (-not $q) { return }
+    if ($q.Ok) {
+        Write-UiLog ('{0} : application {1}.' -f $q.Name, $(if ($q.Mode -eq 'repair') { 'réparée (réinscription du paquet)' } else { 'réinitialisée (données supprimées)' })) 'OK'
+        Show-Toast ('{0} {1}' -f $q.Name, $(if ($q.Mode -eq 'repair') { 'réparé' } else { 'réinitialisé' }))
+    } else { Write-UiLog "$($q.Name) : $($q.Msg)" 'ERROR'; Invoke-OutOfTick { param($a) Show-Info $a.M 'Error' } @{ M = "$($q.Name) : action impossible.`n`n$($q.Msg)" } }
+}
 function Invoke-SoftAdvancedAction($T, $Btn) {
     $pk = $T.P; $nm = $T.N
     try {
@@ -319,15 +350,15 @@ function Invoke-SoftAdvancedAction($T, $Btn) {
                 Write-UiLog ('{0} : {1} processus {2}.' -f $nm, $ps.Count, (Get-Plural $ps.Count 'arrêté' 'arrêtés')) 'OK'; Show-Toast $(if ($ps.Count) { "$nm fermé" } else { "$nm n'était pas ouvert" })
             }
             'repair' {
+                if ($BgJobs.ContainsKey('SoftFix') -or -not (Test-SameUser $nm 'Paramètres > Applications installées > Options avancées')) { return }
                 if (-not (Confirm-Action "Réparer $nm ?`n`nL'application est fermée puis réinscrite ; ses données sont gardées.")) { return }
-                Add-AppxPackage -Register (Join-Path $pk.InstallLocation 'AppxManifest.xml') -DisableDevelopmentMode -ForceApplicationShutdown -ErrorAction Stop
-                Write-UiLog "$nm : application réparée (réinscription du paquet)." 'OK'; Show-Toast "$nm réparé"
+                Start-SoftFix 'repair' $pk $nm $Btn
             }
             'reset' {
+                if ($BgJobs.ContainsKey('SoftFix') -or -not (Test-SameUser $nm 'Paramètres > Applications installées > Options avancées')) { return }
                 if (-not (Confirm-Action "Réinitialiser $nm ?`n`nLes données de l'application (réglages, connexions, contenus enregistrés par elle) sont supprimées.")) { return }
                 if (-not (Get-Command Reset-AppxPackage -ErrorAction SilentlyContinue)) { Start-Process 'ms-settings:appsfeatures'; Show-Info 'Réinitialisation non disponible sur cette version de Windows : Paramètres > Applications installées > ... > Options avancées > Réinitialiser.'; return }
-                Reset-AppxPackage -Package $pk.PackageFullName -ErrorAction Stop
-                Write-UiLog "$nm : application réinitialisée (données supprimées)." 'OK'; Show-Toast "$nm réinitialisé"
+                Start-SoftFix 'reset' $pk $nm $Btn
             }
             'settings' { Start-Process 'ms-settings:appsfeatures' }
         }

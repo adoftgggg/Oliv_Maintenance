@@ -42,6 +42,8 @@ $SearchPageNames = @{ Info = 'Accueil'; Maint = 'Maintenance'; Perf = 'Système'
 # parcours des pages : cartes (Tag « card:... » ou titre de section) et lignes (styles de ligne, lignes clé / valeur)
 function Add-SearchUnit($Root, [string]$Page, [string]$Card, $List) {
     if ($null -eq $Root -or $Root -isnot [Windows.DependencyObject]) { return }
+    # carte des PC d'entreprise, invisible sur les autres (avant : résultat qui n'ouvrait rien)
+    if ($Root -eq $Ui.GpForceCard -and "$($Root.Visibility)" -ne 'Visible') { return }
     $Card = $Card
     if ($Root -is [Windows.Controls.Border]) {
         $tag = "$($Root.Tag)"; $st = $Root.Style
@@ -268,6 +270,8 @@ function Open-SearchResult([int]$I) {
 }
 function Set-SearchFlash($El) {
     if ($El -isnot [Windows.Controls.Border]) { return }
+    # déjà surligné (2e demande avant la fin) : la couleur d'origine serait lue sur le surlignage et jamais rendue
+    if ($SearchUI.Flash -eq $El) { return }; $SearchUI.Flash = $El
     $bp = [Windows.Controls.Border]::BackgroundProperty
     $orig = $El.ReadLocalValue($bp)
     $El.SetResourceReference($bp, 'PendBgBrush')
@@ -275,7 +279,7 @@ function Set-SearchFlash($El) {
     $tm.Tag = @{ El = $El; Orig = $orig }
     $tm.Add_Tick({ param($s, $e)
         $s.Stop()
-        $d = $s.Tag
+        $d = $s.Tag; if ($SearchUI.Flash -eq $d.El) { $SearchUI.Flash = $null }
         if ($d.Orig -eq [Windows.DependencyProperty]::UnsetValue) { $d.El.ClearValue([Windows.Controls.Border]::BackgroundProperty) } else { $d.El.SetValue([Windows.Controls.Border]::BackgroundProperty, $d.Orig) }
     })
     $tm.Start()

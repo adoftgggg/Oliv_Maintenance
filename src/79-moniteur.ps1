@@ -287,7 +287,7 @@ $nvN = @($Sync.GpuNames | Where-Object { $_ -match 'NVIDIA' }); $anyN = @($Sync.
 $r.Smi = ''
 if ($Sync.NvapiNone) { $r.NvDiag = 'pas de pilote NVIDIA' }
 else {
-    try { $k = 0; $r.Gpu = @([_OlivM.NvTemp]::Read() | ForEach-Object { @{ N = $(if ($nvN.Count -gt $k) { $nvN[$k] } else { 'NVIDIA' }); T = [int]$_ }; $k++ }) } catch { $null = $_ }
+    try { $k = 0; $r.GpuSrc = 'NVAPI'; $r.Gpu = @([_OlivM.NvTemp]::Read() | ForEach-Object { @{ N = $(if ($nvN.Count -gt $k) { $nvN[$k] } else { 'NVIDIA' }); T = [int]$_ }; $k++ }) } catch { $null = $_ }
     $r.NvDiag = "$([_OlivM.NvTemp]::Diag)"; if ($r.NvDiag -eq 'pas de pilote NVIDIA') { $Sync.NvapiNone = $true }
 }
 # nvidia-smi, seulement si NVAPI ne donne rien : System32 (pilotes récents), dossier NVSMI (anciens), sinon magasin de
@@ -317,12 +317,12 @@ if (-not @($r.Gpu).Count -and -not $Sync.NvapiNone) {
                 } finally { $smiProc.Dispose() }
             } catch { $null = $_ }
         }
-        $r.Gpu = @($Sync.SmiGpu | Where-Object { $_ } | ForEach-Object { $_.Clone() })
+        $r.GpuSrc = 'SMI'; $r.Gpu = @($Sync.SmiGpu | Where-Object { $_ } | ForEach-Object { $_.Clone() })
     }
 }
 # carte graphique sans NVAPI ni nvidia-smi (AMD, Intel) : données de performance du pilote, comme le Gestionnaire des
 # tâches (_OlivM.GpuTemp)
-if (-not @($r.Gpu).Count) { try { $k = 0; $r.Gpu = @([_OlivM.GpuTemp]::Read() | ForEach-Object { @{ N = $(if ($anyN.Count -gt $k) { $anyN[$k] } else { 'Carte graphique' }); T = [int]$_ }; $k++ }) } catch { $null = $_ }; $r.KmtDiag = "$([_OlivM.GpuTemp]::Diag)" }
+if (-not @($r.Gpu).Count) { try { $k = 0; $r.GpuSrc = 'KMT'; $r.Gpu = @([_OlivM.GpuTemp]::Read() | ForEach-Object { @{ N = $(if ($anyN.Count -gt $k) { $anyN[$k] } else { 'Carte graphique' }); T = [int]$_ }; $k++ }) } catch { $null = $_ }; $r.KmtDiag = "$([_OlivM.GpuTemp]::Diag)" }
 # disques : liste par CIM (Win32_DiskDrive + MSFT_PhysicalDisk, sans charger le module Storage, lent au 1er appel),
 # lue une fois par session ; NVMe = journal de santé (IOCTL), autres = compteur de fiabilité associé ; relevé toutes les
 # 30 s, dernière valeur reprise entre deux (avant : à chaque relevé, commande SMART ou NVMe envoyée au disque toutes les 2 s,
@@ -394,6 +394,12 @@ function Request-TempReading {
 }
 # relevé arrivé (nouveau numéro) : carte Températures de l'Accueil et en-tête du moniteur ; appelé par les minuteurs des
 # températures (Accueil, moniteur) toutes les 500 ms
+# source réelle d'une température, pour l'infobulle (avant : « pilote NVIDIA » écrit pour toute carte graphique, AMD et Intel
+# comprises)
+function Get-TempSourceText([string]$Kind, [string]$Name, [string]$Src) {
+    if ($Kind -eq 'Cpu') { return $(if ($Src -eq 'PawnIO') { 'Processeur : capteurs internes, lus par le pilote PawnIO.' } else { '' }) }
+    'Carte graphique : {0} ({1}).' -f $Name, $(switch ($Src) { 'NVAPI' { 'lue par le pilote NVIDIA' } 'SMI' { 'lue par l''outil nvidia-smi du pilote NVIDIA' } default { 'donnée par le pilote à Windows, comme dans le Gestionnaire des tâches' } })
+}
 function Show-TempReading {
     $r = $Sync.MonTemp; if (-not $r -or "$($r.Seq)" -eq "$($script:TempShown)") { return }
     $script:TempShown = $r.Seq
@@ -412,9 +418,9 @@ function Show-TempReading {
         $l = [Windows.Documents.Run]::new("$Lab "); $l.SetResourceReference([Windows.Documents.TextElement]::ForegroundProperty, 'MutedBrush'); $t.Inlines.Add($l)
         $run = [Windows.Documents.Run]::new("$Deg °C"); $run.FontWeight = [Windows.FontWeights]::SemiBold
         $run.SetResourceReference([Windows.Documents.TextElement]::ForegroundProperty, $(if ($Deg -ge 90) { 'ErrFgBrush' } elseif ($Deg -ge 75) { 'WarnFgBrush' } else { 'OkFgBrush' })); $t.Inlines.Add($run) }
-    if ($null -ne $r.Cpu) { & $add 'Processeur' $r.Cpu; $tip += $(if ($r.CpuSrc -eq 'PawnIO') { 'Processeur : capteurs internes, lus par le pilote PawnIO.' } else { '' }) }
-    foreach ($g in @($r.Gpu)) { & $add 'Carte graphique' $g.T; $tip += "Carte graphique : $($g.N) (pilote NVIDIA)." }
-    $t.ToolTip = $(if ($tip.Count) { ($tip + 'Orange dès 75 °C, rouge dès 90 °C.') -join "`n" } else { $null })
+    if ($null -ne $r.Cpu) { & $add 'Processeur' $r.Cpu; $tip += Get-TempSourceText 'Cpu' '' $r.CpuSrc }
+    foreach ($g in @($r.Gpu)) { & $add 'Carte graphique' $g.T; $tip += Get-TempSourceText 'Gpu' $g.N $r.GpuSrc }
+    $tip = @($tip | Where-Object { $_ }); $t.ToolTip = $(if ($tip.Count) { ($tip + 'Orange dès 75 °C, rouge dès 90 °C.') -join "`n" } else { $null })
 }
 # en-tête : Nom puis, par colonne, total du poste (grand, teinté) et libellé ; clic = tri (nouveau clic : sens inverse)
 function New-MonHead {
@@ -584,18 +590,26 @@ function Update-MonPerf($Tot, $Mem, [double]$Bits, [double]$Speed) {
         Update-MonGraph $t
     }
 }
+# octets échangés et vitesse de liaison des cartes matérielles (_OlivM.NetIf) ; à défaut, cartes actives qui ont une passerelle.
+# Avant : toutes les cartes actives, un même trafic compté deux fois avec un VPN, Hyper-V ou un pont
+function Get-MonNet {
+    $p = $null; try { $p = [_OlivM.NetIf]::Physical() } catch { Write-Ignored 'Moniteur de ressources (cartes réseau)' $_ }
+    if ($p) { return @(($p[0] + $p[1]), $p[2]) }
+    $bytes = [double]0; $speed = [double]0
+    foreach ($n in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+        if ("$($n.OperationalStatus)" -ne 'Up' -or "$($n.NetworkInterfaceType)" -in 'Loopback', 'Tunnel') { continue }
+        try { if (-not $n.GetIPProperties().GatewayAddresses.Count) { continue }; $st = $n.GetIPStatistics(); $bytes += [double]$st.BytesReceived + [double]$st.BytesSent; if ($n.Speed -gt 0) { $speed += [double]$n.Speed } } catch { Write-Ignored 'Moniteur de ressources (carte réseau)' $_ }
+    }
+    @($bytes, $speed)
+}
 function Update-MonData {
     if (-not $MonUI.Win) { return }
     $procs = [_OlivM.ProcMon]::Sample()
     $tot = @{ Cpu = [_OlivM.ProcMon]::SystemCpu; Disk = [_OlivM.DiskMon]::Busy() }
     $m = $null; try { $m = [_OlivM.Perf]::Mem() } catch { Write-Ignored 'Moniteur de ressources (mémoire)' $_ }
     if ($m) { $MonUI.RamTotal = [double]$m[0]; $tot.Mem = 100 * ([double]$m[0] - [double]$m[1]) / [math]::Max([double]1, [double]$m[0]) }
-    # réseau : débit total des cartes actives / somme de leurs vitesses de liaison
-    $now = [DateTime]::UtcNow; $bytes = [double]0; $speed = [double]0
-    foreach ($n in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
-        if ("$($n.OperationalStatus)" -ne 'Up' -or "$($n.NetworkInterfaceType)" -in 'Loopback', 'Tunnel') { continue }
-        try { $st = $n.GetIPStatistics(); $bytes += [double]$st.BytesReceived + [double]$st.BytesSent; if ($n.Speed -gt 0) { $speed += [double]$n.Speed } } catch { Write-Ignored 'Moniteur de ressources (carte réseau)' $_ }
-    }
+    # réseau : débit total des cartes matérielles / somme de leurs vitesses de liaison
+    $now = [DateTime]::UtcNow; $nt = Get-MonNet; $bytes = [double]$nt[0]; $speed = [double]$nt[1]
     $pv = $MonUI.NetPrev; $MonUI.NetPrev = @($now, $bytes)
     $tot.Net = $(if ($pv -and $speed -gt 0) { $dt = ($now - $pv[0]).TotalSeconds; $(if ($dt -gt 0.2) { [math]::Min([double]100, 100 * 8 * [math]::Max([double]0, $bytes - $pv[1]) / $dt / $speed) } else { -1 }) } else { -1 })
     $MonUI.Totals = $tot

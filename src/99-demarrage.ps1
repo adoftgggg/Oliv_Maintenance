@@ -8,7 +8,8 @@ try {
 } catch {
     Write-Ignored 'Lecture de l''onglet de démarrage' $_
 }
-if ($sp -notin $PageNames) { $sp = 'Info' }
+# onglet de démarrage choisi en mode Expert : Accueil en mode Simple (son onglet n'y est pas affiché)
+if ($sp -notin $PageNames -or -not (Test-PageAllowed $sp $OvUI.Mode)) { $sp = 'Info' }
 Show-Page $sp
 $Sync.TimeUi = $AppClock.Elapsed.TotalSeconds
 # redimensionnement : repositionnement direct, sauf juste après un changement d'onglet (l'animation est alors recalée)
@@ -60,7 +61,7 @@ elseif (-not $AppDirSafe) { Write-UiLog ("Droits du dossier $env:ProgramData\Oli
 foreach ($w in $EarlyWarn) { Write-FileLog $w 'WARN' }; $EarlyWarn.Clear()
 # boucle de messages du répartiteur (et non ShowDialog) : la fenêtre peut être masquée dans la zone de notification sans
 # terminer l'application ; fin de la boucle à la fermeture de la fenêtre
-$Window.Add_Closed({ $Window.Dispatcher.InvokeShutdown() })
+$Window.Add_Closed({ Complete-UpdOpen; $Window.Dispatcher.InvokeShutdown() })
 # erreur non interceptée dans un gestionnaire d'interface (clic, minuteur) : consignée dans le journal, l'application reste
 # ouverte au lieu de se fermer en erreur fatale
 $Window.Dispatcher.Add_UnhandledException({
@@ -76,5 +77,7 @@ Write-PerfMark 'ready'
 Start-MainWindow
 # surveillance des blocages de l'interface (fil de fond, 95-activites)
 try { Start-BgJob 'Watchdog' $WatchdogScript } catch { Write-Ignored 'Surveillance de l''interface' $_ }
+# démarrage terminé : dernière action mise en file, exécutée par la boucle de messages (témoin de la mise à jour)
+[void]$Window.Dispatcher.BeginInvoke([Action]{ Complete-UpdOpen }, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
 [Windows.Threading.Dispatcher]::Run()
 Exit-App 0

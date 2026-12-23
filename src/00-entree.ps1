@@ -46,6 +46,12 @@ if (-not $isAdmin -or $need64 -or $isCore -or $notSta) {
     $psExe = if ($need64) { "$env:windir\sysnative\WindowsPowerShell\v1.0\powershell.exe" } else { "$env:windir\System32\WindowsPowerShell\v1.0\powershell.exe" }
     if (-not $SelfPath) { Write-Warning 'Lancer Oliv_Maintenance par double-clic sur Oliv_Maintenance.cmd.'; return }
     try {
+        # lecteur réseau (Z:) : le processus administrateur ne voit pas les lecteurs de l'utilisateur, rien ne s'ouvrait et sans
+        # message ; chemin complet du partage donné à la place
+        if ($SelfPath -match '^([A-Za-z]:)\\' -and [IO.DriveInfo]::new($Matches[1]).DriveType -eq 'Network') {
+            $unc = "$(([wmi]"Win32_LogicalDisk.DeviceID='$($Matches[1])'").ProviderName)"
+            if ($unc) { $SelfPath = $unc.TrimEnd('\') + $SelfPath.Substring(2) }
+        }
         $argLine = Get-RelaunchCommand $SelfPath
         $con = "$env:windir\System32\conhost.exe"
         if (Test-Path -LiteralPath $con) { $exe = $con; $al = "`"$psExe`" $argLine" } else { $exe = $psExe; $al = $argLine }
@@ -77,6 +83,9 @@ if ('é'.Length -ne 1) {
 }
 
 trap {
+    # erreur fatale : aucun témoin d'ouverture à écrire (94-mise-a-jour). La fenêtre d'erreur ci-dessous fait tourner la file
+    # d'attente de l'interface : le témoin partait quand même, une version en panne passait pour bonne
+    [AppDomain]::CurrentDomain.SetData('OlivMFatal', $true)
     $err = $_
     $msg = "ERREUR FATALE {0:yyyy-MM-dd HH:mm:ss}`r`nLigne {1} : {2}`r`n{3}`r`n" -f (Get-Date), $err.InvocationInfo.ScriptLineNumber, "$($err.InvocationInfo.Line)".Trim(), $err.Exception.ToString()
     try {

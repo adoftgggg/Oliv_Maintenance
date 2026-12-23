@@ -50,6 +50,9 @@ namespace _OlivM
                 if (!Protect(root))
                     return Fail("Les droits du dossier " + root + " n'ont pas pu être sécurisés : lancement annulé.\n\nVérifier le propriétaire et les droits du dossier (icacls \"" + root + "\").");
 
+                string previous = RestorePrevious(root, self);
+                if (previous != null) { Process.Start(new ProcessStartInfo(previous) { UseShellExecute = false }); return 0; }
+
                 Directory.CreateDirectory(app);
                 string ps1 = Path.Combine(app, "Oliv_Maintenance.ps1");
                 // script écrit dans un fichier temporaire propre à ce lancement puis substitué d'un coup (File.Replace) : un
@@ -113,6 +116,35 @@ namespace _OlivM
             {
                 return Fail("Lancement impossible : " + ex.Message);
             }
+        }
+
+        // Version mise en place par une mise à jour et jamais vue ouverte (essai.txt : « version|heure UTC en ticks », écrit par
+        // le script de remplacement, effacé par l'application une fois ouverte) : ce script surveille l'ouverture, mais un
+        // redémarrage du PC l'arrête. Lancement suivant, plus de 20 min après : version précédente remise en place et lancée.
+        // Fichiers du dossier protégé seulement (droits contrôlés juste avant). Renvoie l'exe à lancer, null sinon.
+        static string RestorePrevious(string root, string self)
+        {
+            string dir = Path.Combine(root, "MiseAJour"), mark = Path.Combine(dir, "essai.txt"), prev = Path.Combine(dir, "precedent.exe");
+            string stable = Path.Combine(root, "Oliv_Maintenance.exe");
+            try
+            {
+                if (!File.Exists(mark)) return null;
+                string[] f = File.ReadAllText(mark).Trim().Split('|'); long ticks;
+                if (f.Length != 2 || f[0] != "__VERSION__" || !long.TryParse(f[1], out ticks)) return null;
+                double min = (DateTime.UtcNow.Ticks - ticks) / (double)TimeSpan.TicksPerMinute;
+                if (min >= 0 && min < 20) return null;
+                File.Delete(mark);
+                if (File.Exists(Path.Combine(dir, "ouverte.txt")) || !File.Exists(prev)) return null;
+                // exe en cours d'exécution : renommé (permis par Windows), jamais écrasé
+                string old = stable + ".retire", tmp = stable + ".maj";
+                if (File.Exists(old)) File.Delete(old);
+                File.Copy(prev, tmp, true);
+                if (File.Exists(stable)) File.Move(stable, old);
+                try { File.Move(tmp, stable); } catch { if (File.Exists(old)) File.Move(old, stable); throw; }
+                File.WriteAllText(Path.Combine(dir, "resultat.txt"), "__VERSION__|plantage");
+                return stable;
+            }
+            catch { return null; }
         }
 
         static int Fail(string text)
