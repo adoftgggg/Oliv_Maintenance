@@ -141,6 +141,31 @@ function Test-WuRefetchCode([int64]$Code) {
     if ($Code -lt 0) { $Code += 4294967296 }
     ('{0:X8}' -f $Code) -in '80246007', '8024200D', '80070002'
 }
+# échec dû au magasin de composants de Windows (0x800F081F fichiers sources absents, 0x80073712 magasin endommagé, 0x80073701
+# composant manquant) : seule la réparation de l'image (DISM) peut aider, réinitialiser Windows Update n'y change rien
+function Test-WuStoreCode([int64]$Code) {
+    if ($Code -lt 0) { $Code += 4294967296 }
+    ('{0:X8}' -f $Code) -in '800F081F', '80073712', '80073701'
+}
+# correctif cumulatif déjà en place : le numéro de build de son titre « (26300.10251) » est celui de Windows ou plus ancien.
+# Windows le repropose quand des composants manquent (rapport n° 7 : réinstallation en échec alors que le poste était à jour)
+function Test-WuBuildReached([string]$Title, [string]$Build) {
+    if ($Title -notmatch '\((\d{5})\.(\d+)\)') { return $false }
+    $tb = $Matches[1]; $tr = [int]$Matches[2]
+    if ($Build -notmatch '^(\d{5})\.(\d+)$') { return $false }
+    $Matches[1] -eq $tb -and [int]$Matches[2] -ge $tr
+}
+# message du Journal après un échec d'installation et son niveau : correctif déjà en place = avertissement, pas une erreur
+function Get-WuFailText([int]$Result, [int64]$Code, [bool]$Active, [string]$Build) {
+    if ($Code -lt 0) { $Code += 4294967296 }
+    $hex = '{0:X8}' -f $Code
+    if ($Active) {
+        return @{ Level = 'WARN'; Text = "   Correctif déjà en place sur ce poste (build $Build). Windows le repropose car il lui manque des composants (0x$hex) : Maintenance > Image (DISM) > Réparer, puis nouvel essai." }
+    }
+    $why = @{ '80246007' = 'fichiers de la mise à jour absents ou incomplets'; '80240022' = 'Windows Update a refusé l''installation'; '800F0922' = 'partition système réservée pleine ou connexion coupée pendant l''installation'; '80073701' = 'composants Windows manquants'; '80073712' = 'magasin de composants Windows endommagé'; '800F081F' = 'fichiers sources des composants Windows introuvables'; '80070002' = 'fichiers introuvables' }[$hex]
+    $do = $(if (Test-WuStoreCode $Code) { 'Pour corriger : Maintenance > Image (DISM) > Réparer, puis nouvel essai.' } else { 'Toujours proposée par Windows Update : si l''échec se répète, Maintenance > Dépannage express > Windows Update bloqué > Réparer, puis nouvel essai.' })
+    @{ Level = 'ERROR'; Text = ('   Installation en échec (code {0}, 0x{1}{2}). {3}' -f $Result, $hex, $(if ($why) { " : $why" } else { '' }), $do) }
+}
 function Invoke-Task_WuInstall {
     Write-TaskLog 'Mises à jour disponibles dans Windows Update (hors facultatives et préversions)...'
     $p = Get-PendingUpdate $false
@@ -278,15 +303,18 @@ function Invoke-Task_WuInstall {
                     $ir = & $insRun ' (2e essai)'; $hc = & $codeOf $ir
                 } else { Write-TaskLog ('   Nouveau téléchargement en échec (code {0}, 0x{1:X8}).' -f $dr.ResultCode, (& $codeOf $dr)) 'ERROR' }
             }
+            $active = $false
             if ($ir.ResultCode -in 2, 3) {
                 $ok++
                 Write-TaskLog '   Installée.' 'OK'
             } else {
                 $ko++
-                $why = @{ '80246007' = 'fichiers de la mise à jour absents ou incomplets'; '80240022' = 'Windows Update a refusé l''installation'; '800F0922' = 'partition système réservée pleine ou connexion coupée pendant l''installation'; '80073701' = 'composants Windows manquants (DISM /RestoreHealth puis nouvel essai)'; '800F081F' = 'fichiers sources des composants introuvables (DISM /RestoreHealth)'; '80070002' = 'fichiers introuvables' }['{0:X8}' -f $hc]
-                Write-TaskLog ('   Installation en échec (code {0}, 0x{1:X8}{2}). Toujours proposée par Windows Update : si l''échec se répète, Maintenance > Dépannage express > Windows Update bloqué > Réparer, puis nouvel essai.' -f $ir.ResultCode, $hc, $(if ($why) { " : $why" } else { '' })) 'ERROR'
+                $build = $(try { $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction Stop; '{0}.{1}' -f $cv.CurrentBuild, $cv.UBR } catch { '' })
+                $active = (Test-WuStoreCode $hc) -and (Test-WuBuildReached $u.Title $build)
+                $ft = Get-WuFailText $ir.ResultCode $hc $active $build
+                Write-TaskLog $ft.Text $ft.Level
             }
-            [void]$Sync.WuInstalled.Add(@{ Title = "$($u.Title)"; Kb = $kb; Ok = ($ir.ResultCode -in 2, 3); Code = ('0x{0:X8}' -f $hc) })
+            [void]$Sync.WuInstalled.Add(@{ Title = "$($u.Title)"; Kb = $kb; Ok = ($ir.ResultCode -in 2, 3); Active = $active; Code = ('0x{0:X8}' -f $hc) })
             if ($ir.RebootRequired) { $reboot = $true }
         } catch { $ko++; Write-TaskLog ('   ' + $_.Exception.Message) 'ERROR' }
     }

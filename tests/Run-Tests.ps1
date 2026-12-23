@@ -3108,6 +3108,18 @@ Test-Eq '2.0 b37 : barre UpdProg retirée'            ($x8 -notmatch 'UpdProg' -
 Test-Eq '2.0 b39 : Bluetooth absent gardé masqué'      ((Get-SrcFunctionText 'Update-CardVisibility') -match "PeriUI\.BtNone -and \`$PeriUI\.BtCard\) \{ \`$PeriUI\.BtCard\.Visibility = 'Collapsed'") $true
 Test-Eq '2.0 b39 : carte Wi-Fi ajoutée après coup'     ((Get-SrcFunctionText 'Add-WifiCardLate') -match 'Test-WifiAdapter' -and (Get-SrcFunctionText 'Add-WifiCardLate') -match "Update-CardVisibility 'Net'" -and (Get-SrcFunctionText 'Show-PageCore') -match 'Add-WifiCardLate') $true
 Test-Eq '2.0 b39 : Plus tard sans Annuler'             ($code -notmatch 'UpdLater\.IsEnabled|UpdLater\.Content') $true
+# 2.0.8 (rapport n° 7) : échec dû au magasin de composants, correctif déjà en place
+Import-SrcFunction Test-WuStoreCode, Test-WuBuildReached, Get-WuFailText
+Test-Eq '2.0.8 : codes du magasin de composants'  ('{0}|{1}|{2}|{3}|{4}' -f (Test-WuStoreCode 0x800F081FL), (Test-WuStoreCode ([int64]-2146498529)), (Test-WuStoreCode 0x80073712L), (Test-WuStoreCode 0x80073701L), (Test-WuStoreCode 0x80246007L)) 'True|True|True|True|False'
+$kb7 = '2026-12 Correctif de sécurité (KB5143579) (26300.10251)'
+Test-Eq '2.0.8 : correctif déjà en place'         ('{0}|{1}|{2}|{3}|{4}' -f (Test-WuBuildReached $kb7 '26300.10251'), (Test-WuBuildReached $kb7 '26300.10300'), (Test-WuBuildReached $kb7 '26300.9457'), (Test-WuBuildReached $kb7 '26200.10251'), (Test-WuBuildReached $kb7 '')) 'True|True|False|False|False'
+Test-Eq '2.0.8 : titre sans build, jamais en place' ('{0}|{1}' -f (Test-WuBuildReached '2026-12 .NET Framework Correctif de sécurité (KB5137299)' '26300.10251'), (Test-WuBuildReached 'Windows Security platform - KB5007651 (version 10.0.29628.1000)' '26300.10251')) 'False|False'
+$ft = Get-WuFailText 4 0x800F081FL $true '26300.10251'
+Test-Eq '2.0.8 : déjà en place = avertissement'   ('{0}|{1}' -f $ft.Level, ($ft.Text -match 'déjà en place' -and $ft.Text -match 'Image \(DISM\) > Réparer')) 'WARN|True'
+$ft = Get-WuFailText 4 0x800F081FL $false '26300.9457'
+Test-Eq '2.0.8 : magasin abîmé, conseil DISM'     ('{0}|{1}|{2}' -f $ft.Level, ($ft.Text -match 'Image \(DISM\) > Réparer'), ($ft.Text -match 'Windows Update bloqué')) 'ERROR|True|False'
+$ft = Get-WuFailText 4 0x80246007L $false '26300.9457'
+Test-Eq '2.0.8 : autre échec, conseil inchangé'   ('{0}|{1}|{2}' -f $ft.Level, ($ft.Text -match 'Windows Update bloqué > Réparer'), ($ft.Text -match '0x80246007 : fichiers de la mise à jour')) 'ERROR|True|True'
 $total =$script:Pass + $script:Fail.Count
 if ($script:Skip.Count) {
     Write-Host ("{0} groupe(s) de tests ignoré(s) :" -f $script:Skip.Count) -ForegroundColor Yellow
