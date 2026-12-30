@@ -1,0 +1,4 @@
+dist/
+*.pfx
+CLAUDE.md
+.claude/
